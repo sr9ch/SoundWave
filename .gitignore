@@ -1,0 +1,11 @@
+/target
+*.part
+downloads/
+.playwright-mcp/
+.DS_Store
+ARCHITECTURE.md
+DESIGN.md
+keystore.properties
+*.jks
+*.keystore
+*.p12

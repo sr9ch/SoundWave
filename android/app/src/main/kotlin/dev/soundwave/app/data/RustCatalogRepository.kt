@@ -1,0 +1,1573 @@
+package dev.soundwave.app.data
+
+import android.content.ContentValues
+import android.content.Context
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
+import androidx.compose.ui.graphics.Color
+import androidx.core.content.edit
+import dev.soundwave.app.BuildConfig
+import dev.soundwave.app.domain.ArtistSummary
+import dev.soundwave.app.domain.ArtworkPalette
+import dev.soundwave.app.domain.ArtworkPattern
+import dev.soundwave.app.domain.AudioFormatInfo
+import dev.soundwave.app.domain.CatalogRepository
+import dev.soundwave.app.domain.FeedItem
+import dev.soundwave.app.domain.GenreTile
+import dev.soundwave.app.domain.HomeFeedData
+import dev.soundwave.app.domain.Playlist
+import dev.soundwave.app.domain.SearchResults
+import dev.soundwave.app.domain.TimedComment
+import dev.soundwave.app.domain.Track
+import dev.soundwave.app.domain.formatCompactCount
+import dev.soundwave.app.domain.formatTrackCount
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
+import uniffi.sc_ffi.FfiComment
+import uniffi.sc_ffi.FfiFeedItem
+import uniffi.sc_ffi.FfiHome
+import uniffi.sc_ffi.FfiPlaylist
+import uniffi.sc_ffi.FfiTrack
+import uniffi.sc_ffi.FfiUser
+import uniffi.sc_ffi.ScClient
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.time.Duration
+import java.time.Instant
+import java.time.OffsetDateTime
+import kotlin.math.PI
+import kotlin.math.sin
+
+/**
+ * Real catalog: maps the UniFFI records from `sc-ffi` onto the Compose models.
+ *
+ * One [ScClient] per repository; every call is suspend and already runs on the
+ * Rust tokio runtime, so it is safe to call from `viewModelScope`.
+ */
+class RustCatalogRepository(
+    private val clientProvider: () -> ScClient = { ScClient() },
+    private val oauthToken: String? = null,
+    private val downloadDir: File? = null,
+    private val sessionStore: SessionStore? = null,
+    private val appContext: Context? = null,
+) : CatalogRepository, AutoCloseable {
+
+    // UniFFI/JNA loads a 5 MB native library on first use. Keep that off the
+    // first-frame path; the provider is touched from a background dispatcher.
+    private val clientLazy = lazy { clientProvider() }
+    private val client: ScClient get() = clientLazy.value
+
+    private val homeMutex = Mutex()
+    private val loginMutex = Mutex()
+    private val manifestMutex = Mutex()
+    private var homeCache: FfiHome? = null
+    private var homeCachedAt = 0L
+    private var clientIdSeeded = false
+    private var manifestCache: List<JSONObject>? = null
+    private val streamUrlCache = ConcurrentHashMap<String, Pair<String, Long>>()
+    private var sessionReady = false
+    private var loggedIn = oauthToken != null
+    private var myUserId: ULong? = null
+    private var greetingShown = true
+    private var greetingLoaded = false
+    private val sessionStoreLazy: SessionStore? by lazy {
+        sessionStore ?: appContext?.let { SessionStore(it) }
+    }
+
+    private suspend fun ensureClientIdSeeded() {
+        if (clientIdSeeded) return
+        withContext(Dispatchers.IO) {
+            if (clientIdSeeded) return@withContext
+            clientIdSeeded = true
+            val ctx = appContext ?: return@withContext
+            val prefs = ctx.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE)
+            val cachedId = prefs.getString(KEY_CLIENT_ID, null)?.takeIf { it.length == 32 } ?: return@withContext
+            val cachedAt = prefs.getLong(KEY_CLIENT_ID_AT, 0L)
+            if (System.currentTimeMillis() - cachedAt < CLIENT_ID_TTL_MS) {
+                runCatching { client.setClientId(cachedId) }
+            }
+        }
+    }
+
+    private suspend fun persistClientId() {
+        val ctx = appContext ?: return
+        withContext(Dispatchers.IO) {
+            val id = runCatching { client.clientId() }.getOrNull()?.takeIf { it.length == 32 } ?: return@withContext
+            val prefs = ctx.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE)
+            if (prefs.getString(KEY_CLIENT_ID, null) != id) {
+                prefs.edit {
+                    putString(KEY_CLIENT_ID, id)
+                    putLong(KEY_CLIENT_ID_AT, System.currentTimeMillis())
+                }
+            }
+        }
+    }
+
+    override suspend fun getCachedHome(): Pair<List<Track>, HomeFeedData>? = withContext(Dispatchers.IO) {
+        val ctx = appContext ?: return@withContext null
+        val file = File(ctx.filesDir, HOME_CACHE_FILE)
+        if (!file.isFile) return@withContext null
+        runCatching {
+            val root = JSONObject(file.readText())
+            val savedAt = root.optLong("savedAt", 0L)
+            if (System.currentTimeMillis() - savedAt > HOME_DISK_TTL_MS) return@runCatching null
+            val quick = parseCachedTracks(root.optJSONArray("quickPicks"))
+            val trending = parseCachedTracks(root.optJSONArray("trending"))
+            val all = (quick + trending).distinctBy { it.id }
+            if (all.isEmpty()) return@runCatching null
+            all to HomeFeedData(
+                quickPickTrackIds = quick.map { it.id },
+                stations = emptyList(),
+                trendingTrackIds = trending.map { it.id },
+            )
+        }.getOrNull()
+    }
+
+    private fun saveHomeDiskCache(quickPicks: List<Track>, trending: List<Track>) {
+        val ctx = appContext ?: return
+        runCatching {
+            val root = JSONObject()
+                .put("savedAt", System.currentTimeMillis())
+                .put("quickPicks", encodeCachedTracks(quickPicks.take(8)))
+                .put("trending", encodeCachedTracks(trending.take(40)))
+            val target = File(ctx.filesDir, HOME_CACHE_FILE)
+            val tmp = File(ctx.filesDir, "$HOME_CACHE_FILE.tmp")
+            tmp.writeText(root.toString())
+            if (!tmp.renameTo(target)) {
+                target.writeText(root.toString())
+                tmp.delete()
+            }
+        }
+    }
+
+    private fun ensureGreetingLoaded() {
+        if (greetingLoaded) return
+        greetingLoaded = true
+        greetingShown = sessionStoreLazy?.greetingShown() ?: true
+    }
+
+    /** Call after the WebView hands over fresh `oauth_token`/`oauth_refresh_token` cookies. */
+    override suspend fun login(token: String, refreshToken: String?): String? =
+        loginInternal(token, refreshToken, expiresAt = null)
+
+    override fun consumeLoginGreeting(): Boolean {
+        ensureGreetingLoaded()
+        if (greetingShown) return false
+        greetingShown = true
+        sessionStoreLazy?.markGreetingShown()
+        return true
+    }
+
+    override suspend fun restoreSession(): String? = withContext(Dispatchers.IO) {
+        WebMutationClient.hydrateSession()
+        ensureGreetingLoaded()
+        val stored = sessionStoreLazy?.load()
+        if (stored == null) {
+            if (BuildConfig.DEBUG) android.util.Log.i("SoundWave", "restore: no stored session")
+            return@withContext null
+        }
+        if (BuildConfig.DEBUG) {
+            android.util.Log.i("SoundWave", "restore: stored user=${stored.userId}")
+        }
+        runCatching {
+            loginInternal(stored.accessToken, stored.refreshToken, stored.expiresAt).also {
+                greetingShown = true
+                sessionStoreLazy?.markGreetingShown()
+            }
+        }.getOrElse {
+            sessionStoreLazy?.clear()
+            android.util.Log.w("SoundWave", "stored session rejected", it)
+            null
+        }
+    }
+
+    private suspend fun loginInternal(
+        token: String,
+        refreshToken: String?,
+        expiresAt: Long?,
+    ): String? = withContext(Dispatchers.IO) {
+        loginMutex.withLock {
+            client.setWebCookies(webCookieHeader())
+            val user = client.login(token, refreshToken, expiresAt)
+            if (BuildConfig.DEBUG) {
+                android.util.Log.i("SoundWave", "login: FFI accepted user=${user.id}")
+            }
+            sessionReady = true
+            loggedIn = true
+            myUserId = user.id
+            invalidateHome()
+            persistSessionLocked()
+            user.username
+        }
+    }
+
+    override suspend fun logout() {
+        withContext(Dispatchers.IO) {
+            loginMutex.withLock {
+                if (clientLazy.isInitialized()) {
+                    runCatching { client.logout() }
+                }
+                sessionReady = false
+                loggedIn = false
+                myUserId = null
+                sessionStoreLazy?.clear()
+                streamUrlCache.clear()
+                invalidateHome()
+                appContext?.let { ctx ->
+                    runCatching { File(ctx.filesDir, HOME_CACHE_FILE).delete() }
+                }
+            }
+        }
+    }
+
+    /** Saves the latest (possibly rotated) tokens after the Rust side refreshes them. */
+    private suspend fun persistSessionLocked() {
+        val store = sessionStoreLazy ?: return
+        val session = client.sessionInfo() ?: return
+        store.save(
+            accessToken = session.accessToken,
+            refreshToken = session.refreshToken,
+            expiresAt = session.expiresAt,
+            userId = session.userId?.toLong(),
+        )
+    }
+
+    override suspend fun downloadTrack(trackId: String): String? = withContext(Dispatchers.IO) {
+        val dir = downloadDir ?: error("Папка загрузок недоступна")
+        val id = trackId.toULongOrNull() ?: error("Этот трек уже локальный")
+        if (!dir.exists()) dir.mkdirs()
+        ensureClientIdSeeded()
+        val ffiTrack = client.track(id)
+        val secret = ffiTrack.secretToken
+        val result = client.download(id, dir.absolutePath, secret)
+        val savedFile = File(result)
+        if (!savedFile.isFile || savedFile.length() <= 0L) {
+            runCatching { savedFile.delete() }
+            error("Скачанный файл повреждён или пуст")
+        }
+        if (BuildConfig.DEBUG) {
+            android.util.Log.i("SoundWave", "download: finished (${savedFile.length()} bytes)")
+        }
+        registerDownload(ffiTrack, result)
+        result
+    }
+
+    override suspend fun getDownloads(): List<Track> = withContext(Dispatchers.IO) {
+        val dir = downloadDir ?: return@withContext emptyList()
+        if (!dir.exists()) return@withContext emptyList()
+
+        // Clean up abandoned .part files older than 5 minutes.
+        val now = System.currentTimeMillis()
+        dir.listFiles()?.forEach { file ->
+            if (file.isFile && file.name.endsWith(".part", ignoreCase = true) &&
+                now - file.lastModified() > STALE_PART_MS
+            ) {
+                runCatching { file.delete() }
+            }
+        }
+
+        val validEntries = manifestMutex.withLock {
+            val manifest = readManifestLocked(dir)
+            val entries = manifest.filter { entry ->
+                val f = File(entry.optString("path"))
+                f.isFile && f.length() > 0L
+            }.map { entry ->
+                if (entry.optLong("durationMs", 0L) <= 0L) {
+                    val f = File(entry.optString("path"))
+                    val kbps = entry.optInt("bitrateKbps", 160).coerceAtLeast(64)
+                    val estimatedMs = (f.length() * 8L) / kbps
+                    if (estimatedMs > 0L) {
+                        JSONObject(entry.toString()).put("durationMs", estimatedMs)
+                    } else {
+                        entry
+                    }
+                } else {
+                    entry
+                }
+            }.toMutableList()
+            var manifestChanged = entries.size != manifest.size ||
+                entries.indices.any { idx ->
+                    idx < manifest.size && entries[idx].optLong("durationMs") != manifest[idx].optLong("durationMs")
+                }
+
+            // Discover any existing audio files in Music/ that are missing from .downloads.json.
+            val knownPaths = entries.mapTo(HashSet()) { it.optString("path") }
+            val audioExts = setOf("m4a", "mp3", "ogg", "opus", "flac", "wav")
+            dir.listFiles()?.forEach { file ->
+                if (!file.isFile || file.length() <= 1024L) return@forEach
+                if (file.name.startsWith(".")) return@forEach
+                if (file.extension.lowercase() !in audioExts) return@forEach
+                if (file.absolutePath in knownPaths) return@forEach
+                val discovered = buildOrphanEntry(file)
+                entries.add(discovered)
+                knownPaths.add(file.absolutePath)
+                manifestChanged = true
+            }
+
+            if (manifestChanged) {
+                writeManifestLocked(dir, entries)
+            }
+            entries.toList()
+        }
+
+        validEntries
+            .sortedByDescending { entry ->
+                val f = File(entry.optString("path"))
+                entry.optLong("downloadedAt", f.lastModified())
+            }
+            .mapNotNull { entry ->
+                val file = File(entry.optString("path"))
+                if (!file.isFile || file.length() <= 0L) return@mapNotNull null
+                manifestTrack(entry, file)
+            }
+    }
+
+    private fun buildOrphanEntry(file: File): JSONObject {
+        val rawStem = file.nameWithoutExtension
+        val parts = rawStem.split(" - ", limit = 2)
+        var artist = if (parts.size == 2) parts[0].trim() else "SoundCloud"
+        var title = if (parts.size == 2) parts[1].trim() else rawStem.trim()
+        var durationMs = 0L
+        var genre = "Offline"
+        var bitrateKbps = 160
+
+        runCatching {
+            val mmr = MediaMetadataRetriever()
+            try {
+                mmr.setDataSource(file.absolutePath)
+                mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
+                    ?.trim()?.takeIf { it.isNotEmpty() }?.let { title = it }
+                mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+                    ?.trim()?.takeIf { it.isNotEmpty() }?.let { artist = it }
+                mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE)
+                    ?.trim()?.takeIf { it.isNotEmpty() }?.let { genre = it }
+                mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                    ?.toLongOrNull()?.takeIf { it > 0L }?.let { durationMs = it }
+                mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)
+                    ?.toIntOrNull()?.takeIf { it > 0 }?.let { bitrateKbps = (it / 1000).coerceAtLeast(64) }
+            } finally {
+                runCatching { mmr.release() }
+            }
+        }
+
+        if (durationMs <= 0L && file.length() > 0L) {
+            durationMs = (file.length() * 8L) / bitrateKbps.coerceAtLeast(64)
+        }
+
+        val stableId = "local_${file.name.hashCode().toUInt()}"
+        return JSONObject()
+            .put("trackId", stableId)
+            .put("title", title.ifBlank { rawStem })
+            .put("artist", artist.ifBlank { "SoundCloud" })
+            .put("artistId", "")
+            .put("artistHandle", "@" + slug(artist))
+            .put("verified", false)
+            .put("genre", genre)
+            .put("durationMs", durationMs)
+            .put("plays", 0L)
+            .put("likes", 0L)
+            .put("comments", 0)
+            .put("artworkUrl", "")
+            .put("bitrateKbps", bitrateKbps)
+            .put("tags", JSONArray())
+            .put("path", file.absolutePath)
+            .put("downloadedAt", file.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis())
+    }
+
+    override suspend fun deleteDownload(trackId: String): Boolean = withContext(Dispatchers.IO) {
+        val dir = downloadDir ?: return@withContext false
+        manifestMutex.withLock {
+            val entries = readManifestLocked(dir)
+            val removed = entries.filter { it.optString("trackId") == trackId }
+            if (removed.isEmpty()) return@withLock false
+            removed.forEach { File(it.optString("path")).delete() }
+            writeManifestLocked(dir, entries.filterNot { it.optString("trackId") == trackId })
+            true
+        }
+    }
+
+    /** Copies app-private downloads into the public Music/SoundWave collection. */
+    override suspend fun exportDownloads(): Int = withContext(Dispatchers.IO) {
+        val context = appContext ?: return@withContext 0
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return@withContext 0
+        val dir = downloadDir ?: return@withContext 0
+        val resolver = context.contentResolver
+        var exported = 0
+        val entries = manifestMutex.withLock { readManifestLocked(dir) }
+        for (entry in entries) {
+            val file = File(entry.optString("path"))
+            if (!file.isFile) continue
+            val mime = when (file.extension.lowercase()) {
+                "m4a", "mp4" -> "audio/mp4"
+                "mp3" -> "audio/mpeg"
+                "opus", "ogg" -> "audio/ogg"
+                else -> "audio/*"
+            }
+            val relative = "Music/SoundWave"
+            val existing = resolver.query(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                arrayOf(MediaStore.Audio.Media._ID),
+                "${MediaStore.Audio.Media.DISPLAY_NAME}=? AND ${MediaStore.Audio.Media.RELATIVE_PATH}=?",
+                arrayOf(file.name, "$relative/"),
+                null,
+            )?.use { it.moveToFirst() } ?: false
+            if (existing) {
+                exported++
+                continue
+            }
+            val values = ContentValues().apply {
+                put(MediaStore.Audio.Media.DISPLAY_NAME, file.name)
+                put(MediaStore.Audio.Media.MIME_TYPE, mime)
+                put(MediaStore.Audio.Media.RELATIVE_PATH, relative)
+                put(MediaStore.Audio.Media.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
+                ?: continue
+            val ok = runCatching {
+                resolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } }
+                    ?: error("no output stream")
+            }.isSuccess
+            if (ok) {
+                values.clear()
+                values.put(MediaStore.Audio.Media.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+                exported++
+            } else {
+                resolver.delete(uri, null, null)
+            }
+        }
+        if (BuildConfig.DEBUG) {
+            android.util.Log.i("SoundWave", "export: $exported files to Music/SoundWave")
+        }
+        exported
+    }
+
+    private fun manifestTrack(entry: JSONObject, file: File): Track {
+        val id = entry.optString("trackId")
+        val title = entry.optString("title").ifBlank { file.nameWithoutExtension }
+        val tagsJson = entry.optJSONArray("tags")
+        val tags = buildList {
+            if (tagsJson != null) {
+                for (i in 0 until tagsJson.length()) {
+                    tagsJson.optString(i).takeIf { it.isNotBlank() }?.let(::add)
+                }
+            }
+        }
+        val ext = file.extension.uppercase().ifBlank { "AUDIO" }
+        val seed = id.toLongOrNull() ?: id.hashCode().toLong()
+        return Track(
+            id = id,
+            title = title,
+            artist = entry.optString("artist").ifBlank { "Unknown" },
+            artistHandle = entry.optString("artistHandle").ifBlank { "@unknown" },
+            artistId = entry.optString("artistId").takeIf { it.isNotBlank() },
+            isVerifiedArtist = entry.optBoolean("verified", false),
+            genre = entry.optString("genre").ifBlank { "SoundCloud" },
+            durationMs = entry.optLong("durationMs", 0L),
+            playsCount = entry.optLong("plays", 0L),
+            likesCount = entry.optLong("likes", 0L),
+            commentsCount = entry.optInt("comments", 0),
+            artworkUrl = entry.optString("artworkUrl").takeIf { it.isNotBlank() },
+            artworkPalette = paletteFor(seed, title),
+            waveform = waveformFor(seed),
+            audioFormat = AudioFormatInfo(codec = ext, bitrateKbps = entry.optInt("bitrateKbps", 160)),
+            uploadedAgo = "Скачано",
+            tags = tags,
+            localPath = file.absolutePath,
+        )
+    }
+
+    private suspend fun registerDownload(ffiTrack: FfiTrack, path: String?) {
+        val dir = downloadDir ?: return
+        if (path.isNullOrBlank()) return
+        manifestMutex.withLock {
+            val entries = readManifestLocked(dir)
+            val trackId = ffiTrack.id.toString()
+            entries.filter { it.optString("trackId") == trackId }
+                .map { it.optString("path") }
+                .filter { it != path }
+                .forEach { runCatching { File(it).delete() } }
+            val format = audioFormat(ffiTrack.transcodings)
+            val entry = JSONObject()
+                .put("trackId", trackId)
+                .put("title", ffiTrack.title)
+                .put("artist", ffiTrack.artist)
+                .put("artistId", ffiTrack.artistId?.toString() ?: "")
+                .put("artistHandle", "@" + (ffiTrack.artistHandle ?: "unknown"))
+                .put("verified", ffiTrack.artistVerified)
+                .put("genre", ffiTrack.genre?.takeIf { it.isNotBlank() } ?: "SoundCloud")
+                .put("durationMs", ffiTrack.durationMs.toLong())
+                .put("plays", ffiTrack.playbackCount.toLong())
+                .put("likes", ffiTrack.likesCount.toLong())
+                .put("comments", ffiTrack.commentsCount.toInt())
+                .put("artworkUrl", ffiTrack.artworkUrl ?: "")
+                .put("bitrateKbps", format.bitrateKbps)
+                .put("tags", JSONArray(ffiTrack.tags))
+                .put("path", path)
+                .put("downloadedAt", System.currentTimeMillis())
+            writeManifestLocked(dir, entries.filterNot { it.optString("trackId") == trackId } + entry)
+        }
+    }
+
+    private fun readManifestLocked(dir: File): List<JSONObject> {
+        manifestCache?.let { return it }
+        val file = File(dir, MANIFEST_NAME)
+        val parsed = if (!file.isFile) {
+            emptyList()
+        } else {
+            runCatching {
+                val array = JSONArray(file.readText())
+                buildList {
+                    for (i in 0 until array.length()) array.optJSONObject(i)?.let(::add)
+                }
+            }.getOrDefault(emptyList())
+        }
+        manifestCache = parsed
+        return parsed
+    }
+
+    private fun writeManifestLocked(dir: File, entries: List<JSONObject>) {
+        manifestCache = entries
+        val array = JSONArray()
+        entries.forEach(array::put)
+        val file = File(dir, MANIFEST_NAME)
+        runCatching {
+            val tmp = File(dir, "$MANIFEST_NAME.tmp")
+            tmp.writeText(array.toString())
+            if (!tmp.renameTo(file)) {
+                file.writeText(array.toString())
+                tmp.delete()
+            }
+        }
+    }
+
+    private suspend fun ensureSession() {
+        val token = oauthToken ?: return
+        if (sessionReady) return
+        loginMutex.withLock {
+            if (!sessionReady) {
+                client.login(token, null, null)
+                sessionReady = true
+            }
+        }
+    }
+
+    /** DataDome needs the browser cookies on mutation calls. */
+    private fun webCookieHeader(): String? {
+        val ctx = appContext ?: return null
+        return runCatching {
+            android.util.Log.i("SoundWave", "cookies: reading for ${ctx.packageName}")
+            val manager = android.webkit.CookieManager.getInstance()
+            val cookies = linkedMapOf<String, String>()
+            for (origin in listOf(
+                "https://soundcloud.com",
+                "https://m.soundcloud.com",
+                "https://secure.soundcloud.com",
+            )) {
+                manager.getCookie(origin)?.split(';')?.forEach { raw ->
+                    val part = raw.trim()
+                    val eq = part.indexOf('=')
+                    if (eq > 0) cookies[part.substring(0, eq)] = part
+                }
+            }
+            cookies.values.joinToString("; ").ifBlank { null }.also { header ->
+                if (BuildConfig.DEBUG) {
+                    android.util.Log.i("SoundWave", "cookies: ${cookies.keys.joinToString(",")}")
+                    if (header == null) android.util.Log.w("SoundWave", "cookies: empty")
+                }
+            }
+        }.getOrNull()
+    }
+
+    private fun invalidateHome() {
+        homeCache = null
+        homeCachedAt = 0L
+    }
+
+    override fun invalidateCache() {
+        invalidateHome()
+    }
+
+    private suspend fun home(): FfiHome = homeMutex.withLock {
+        ensureClientIdSeeded()
+        val now = System.currentTimeMillis()
+        val cached = homeCache
+        if (cached != null && now - homeCachedAt < HOME_TTL_MS) return@withLock cached
+        val fresh = client.home(50u)
+        android.util.Log.i(
+            "SoundWave",
+            "home: quick=${fresh.quickPicks.size} trending=${fresh.trending.size} personalized=${fresh.personalized}",
+        )
+        homeCache = fresh
+        homeCachedAt = now
+        persistClientId()
+        saveHomeDiskCache(
+            quickPicks = fresh.quickPicks.map(FfiTrack::toUi),
+            trending = fresh.trending.map(FfiTrack::toUi),
+        )
+        if (loggedIn) persistSessionLocked()
+        fresh
+    }
+
+    private suspend fun webClientId(): String {
+        ensureClientIdSeeded()
+        return runCatching { client.clientId() }.getOrDefault(WebMutationClient.CLIENT_ID)
+    }
+
+    private suspend fun officialUserId(): Long? {
+        val user = WebMutationClient.officialUserJson() ?: return null
+        val direct = user.optLong("id", 0L)
+        if (direct > 0L) return direct
+        return user.optString("urn").substringAfterLast(':').toLongOrNull()
+    }
+
+    override suspend fun getAllTracks(): List<Track> = withContext(Dispatchers.IO) {
+        WebMutationClient.hydrateSession()
+        ensureSession()
+        val home = home()
+        val tracks = (home.quickPicks + home.trending)
+            .distinctBy { it.id }
+            .map(FfiTrack::toUi)
+
+        if (loggedIn) {
+            val liked = runCatching {
+                val me = client.currentUser() ?: return@runCatching emptyList()
+                client.userLikes(me.id, 50u).map(FfiTrack::toUi)
+            }.getOrDefault(emptyList())
+            return@withContext mergeLikedIntoTracks(tracks, liked)
+        }
+
+        if (WebMutationClient.hasOfficialSession()) {
+            val liked = runCatching { fetchOfficialLikes() }.getOrDefault(emptyList())
+            if (liked.isNotEmpty()) {
+                return@withContext mergeLikedIntoTracks(tracks, liked)
+            }
+        }
+
+        tracks
+    }
+
+    private fun mergeLikedIntoTracks(base: List<Track>, liked: List<Track>): List<Track> {
+        val likedIds = liked.mapTo(HashSet(liked.size)) { it.id }
+        val updatedBase = base.map { t ->
+            if (t.id in likedIds && !t.isLiked) t.copy(isLiked = true) else t
+        }
+        return (updatedBase + liked.map { it.copy(isLiked = true) }).distinctBy { it.id }
+    }
+
+    private suspend fun fetchOfficialLikes(): List<Track> {
+        val uid = officialUserId()?.toULong() ?: return emptyList()
+        ensureClientIdSeeded()
+        val tracks = runCatching {
+            client.userLikes(uid, 50u).map { it.toUi().copy(isLiked = true) }
+        }.getOrDefault(emptyList())
+        android.util.Log.i("SoundWave", "official likes via api-v2: ${tracks.size}")
+        return tracks
+    }
+
+    override suspend fun getHomeFeed(): HomeFeedData {
+        ensureSession()
+        val home = home()
+        val quick = home.quickPicks.map { it.id.toString() }
+        val trending = home.trending.map { it.id.toString() }
+        return HomeFeedData(
+            quickPickTrackIds = quick,
+            stations = emptyList(),
+            trendingTrackIds = trending,
+        )
+    }
+
+    override suspend fun getFollowingFeed(): List<FeedItem> = withContext(Dispatchers.IO) {
+        if (loggedIn) {
+            ensureSession()
+            val ffiItems = runCatching {
+                client.followingFeed(50u).mapIndexed { index, entry: FfiFeedItem ->
+                    val uiTrack = entry.track.toUi()
+                    FeedItem(
+                        id = "feed_${uiTrack.id}_$index",
+                        trackId = uiTrack.id,
+                        repostedBy = entry.repostedBy?.takeIf { it.isNotBlank() },
+                        postedAgo = entry.createdAt?.let(::ageLabel) ?: uiTrack.uploadedAgo,
+                        caption = entry.track.description
+                            ?.replace(Regex("\\s+"), " ")
+                            ?.trim()
+                            ?.take(140)
+                            ?.takeIf { it.isNotBlank() },
+                        isLongSet = uiTrack.durationMs >= LONG_SET_MS,
+                        track = uiTrack,
+                    )
+                }
+            }.getOrDefault(emptyList())
+            if (ffiItems.isNotEmpty()) return@withContext ffiItems
+        }
+
+        if (WebMutationClient.hasOfficialSession()) {
+            val officialItems = runCatching { fetchOfficialStream() }.getOrDefault(emptyList())
+            if (officialItems.isNotEmpty()) return@withContext officialItems
+
+            val followingsFeed = runCatching { buildFollowingsFeed() }.getOrDefault(emptyList())
+            if (followingsFeed.isNotEmpty()) return@withContext followingsFeed
+        }
+
+        // Fallback discovery feed from fresh SoundCloud catalog so Feed stays useful
+        // even for accounts that do not follow anyone yet.
+        buildDiscoveryFeed()
+    }
+
+    private suspend fun buildFollowingsFeed(): List<FeedItem> = coroutineScope {
+        val uid = officialUserId()?.toULong() ?: return@coroutineScope emptyList()
+        ensureClientIdSeeded()
+        val followed = runCatching { client.followings(uid, 12u) }.getOrDefault(emptyList())
+        if (followed.isEmpty()) return@coroutineScope emptyList()
+        val avatarByArtistId = followed.associate { it.id.toString() to it.avatarUrl?.takeIf(String::isNotBlank) }
+        val perArtist = followed.take(8).map { artist ->
+            async {
+                runCatching { client.userTracks(artist.id, 6u) }.getOrDefault(emptyList())
+            }
+        }
+        val tracks = perArtist.flatMap { it.await() }
+            .distinctBy { it.id }
+            .sortedByDescending { it.createdAt.orEmpty() }
+            .take(40)
+        android.util.Log.i("SoundWave", "followings feed built: ${tracks.size} tracks from ${followed.size} artists")
+        tracks.mapIndexed { index, ffi ->
+            val raw = ffi.toUi()
+            val uiTrack = raw.copy(
+                artistAvatarUrl = raw.artistAvatarUrl ?: raw.artistId?.let { avatarByArtistId[it] },
+            )
+            FeedItem(
+                id = "following_${uiTrack.id}_$index",
+                trackId = uiTrack.id,
+                repostedBy = null,
+                postedAgo = uiTrack.uploadedAgo,
+                caption = ffi.description
+                    ?.replace(Regex("\\s+"), " ")
+                    ?.trim()
+                    ?.take(140)
+                    ?.takeIf { it.isNotBlank() },
+                isLongSet = uiTrack.durationMs >= LONG_SET_MS,
+                track = uiTrack,
+            )
+        }
+    }
+
+    private suspend fun fetchOfficialStream(): List<FeedItem> {
+        val response = WebMutationClient.requestOfficial("GET", "/stream?limit=50&linked_partitioning=1", null)
+        if (!response.ok) return emptyList()
+        val collection = runCatching { JSONObject(response.body).optJSONArray("collection") }.getOrNull()
+            ?: return emptyList()
+        val items = buildList {
+            for (i in 0 until collection.length()) {
+                val entry = collection.optJSONObject(i) ?: continue
+                val type = entry.optString("type").lowercase()
+                val trackObj = entry.optJSONObject("track")
+                    ?: entry.optJSONObject("origin")
+                    ?: entry.optJSONObject("playable")
+                    ?: if (entry.optString("kind") == "track") entry else null
+                if (trackObj == null) continue
+                val uiTrack = parseJsonTrack(trackObj) ?: continue
+                val isRepost = type.contains("repost")
+                val reposter = if (isRepost) {
+                    entry.optJSONObject("user")?.optString("username")?.takeIf { it.isNotBlank() }
+                        ?: entry.optJSONObject("reposter")?.optString("username")?.takeIf { it.isNotBlank() }
+                } else {
+                    null
+                }
+                val createdAt = entry.optString("created_at").ifBlank { trackObj.optString("created_at") }
+                val caption = trackObj.optString("description")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+                    .take(140)
+                    .takeIf { it.isNotBlank() }
+                add(
+                    FeedItem(
+                        id = "stream_${uiTrack.id}_$i",
+                        trackId = uiTrack.id,
+                        repostedBy = reposter,
+                        postedAgo = ageLabel(createdAt),
+                        caption = caption,
+                        isLongSet = uiTrack.durationMs >= LONG_SET_MS,
+                        track = uiTrack,
+                    ),
+                )
+            }
+        }
+        android.util.Log.i("SoundWave", "official stream parsed: ${items.size} items")
+        return items
+    }
+
+    private suspend fun buildDiscoveryFeed(): List<FeedItem> {
+        val h = runCatching { home() }.getOrNull() ?: return emptyList()
+        val combined = (h.trending + h.quickPicks).distinctBy { it.id }
+        return combined.mapIndexed { index, ffi ->
+            val uiTrack = ffi.toUi()
+            FeedItem(
+                id = "discover_${uiTrack.id}_$index",
+                trackId = uiTrack.id,
+                repostedBy = null,
+                postedAgo = uiTrack.uploadedAgo,
+                caption = ffi.description
+                    ?.replace(Regex("\\s+"), " ")
+                    ?.trim()
+                    ?.take(140)
+                    ?.takeIf { it.isNotBlank() },
+                isLongSet = uiTrack.durationMs >= LONG_SET_MS,
+                track = uiTrack,
+            )
+        }
+    }
+
+    override suspend fun getPlaylists(): List<Playlist> {
+        if (loggedIn) {
+            ensureSession()
+            val ffiPlaylists = runCatching {
+                client.myPlaylists(50u).map(FfiPlaylist::toUi)
+            }.getOrDefault(emptyList())
+            if (ffiPlaylists.isNotEmpty()) return ffiPlaylists
+        }
+        if (WebMutationClient.hasOfficialSession()) {
+            return runCatching { fetchOfficialPlaylists() }.getOrDefault(emptyList())
+        }
+        return emptyList()
+    }
+
+    private suspend fun fetchOfficialPlaylists(): List<Playlist> {
+        val uid = officialUserId()?.toULong() ?: return emptyList()
+        ensureClientIdSeeded()
+        val list = runCatching {
+            client.userPlaylists(uid, 50u).map(FfiPlaylist::toUi)
+        }.getOrDefault(emptyList())
+        android.util.Log.i("SoundWave", "official playlists via api-v2: ${list.size}")
+        return list
+    }
+
+    override suspend fun getPlaylist(playlistId: String): Playlist? = withContext(Dispatchers.IO) {
+        val pid = playlistId.toULongOrNull() ?: return@withContext null
+        ensureClientIdSeeded()
+        ensureSession()
+        runCatching { client.playlist(pid).toUi() }.getOrNull()
+    }
+
+    override suspend fun getRelatedTracks(trackId: String): List<Track> = withContext(Dispatchers.IO) {
+        val tid = trackId.toULongOrNull() ?: return@withContext emptyList()
+        ensureClientIdSeeded()
+        ensureSession()
+        runCatching { client.relatedTracks(tid, 15u).map(FfiTrack::toUi) }.getOrDefault(emptyList())
+    }
+
+    override suspend fun createPlaylist(title: String): Playlist? =
+        createPlaylistWithTracks(title, emptyList())
+
+    override suspend fun createPlaylistWithTracks(
+        title: String,
+        trackIds: List<String>,
+    ): Playlist? = withContext(Dispatchers.IO) {
+        val clean = title.trim()
+        if (clean.isEmpty()) return@withContext null
+        val numericIds = trackIds.mapNotNull { it.toULongOrNull() }
+        if (WebMutationClient.hasOfficialSession()) {
+            val tracksArr = JSONArray().apply {
+                numericIds.forEach { id -> put(JSONObject().put("id", id.toLong())) }
+            }
+            val payload = JSONObject().put(
+                "playlist",
+                JSONObject()
+                    .put("title", clean)
+                    .put("sharing", "private")
+                    .put("tracks", tracksArr),
+            ).toString()
+            val resp = runCatching {
+                WebMutationClient.requestApiV2("POST", "/playlists", webClientId(), payload)
+            }.getOrNull()?.takeIf { it.ok } ?: runCatching {
+                WebMutationClient.requestOfficial("POST", "/playlists", payload)
+            }.getOrNull()
+            if (resp != null && resp.ok) {
+                return@withContext runCatching { parseJsonPlaylist(JSONObject(resp.body)) }.getOrNull()
+            }
+            return@withContext null
+        }
+        ensureSession()
+        runCatching {
+            val created = client.createPlaylist(clean)
+            var latest = created
+            for (tid in numericIds) {
+                latest = runCatching { client.addTrackToPlaylist(created.id, tid) }.getOrDefault(latest)
+            }
+            latest.toUi()
+        }.getOrNull()
+    }
+
+    override suspend fun addTrackToPlaylist(playlistId: String, trackId: String): Boolean =
+        updatePlaylistTracks(playlistId, trackId, add = true)
+
+    override suspend fun removeTrackFromPlaylist(playlistId: String, trackId: String): Boolean =
+        updatePlaylistTracks(playlistId, trackId, add = false)
+
+    private suspend fun updatePlaylistTracks(
+        playlistId: String,
+        trackId: String,
+        add: Boolean,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val pid = playlistId.toULongOrNull() ?: return@withContext false
+        val tid = trackId.toULongOrNull() ?: return@withContext false
+        if (WebMutationClient.hasOfficialSession()) {
+            ensureClientIdSeeded()
+            val current = runCatching { client.playlist(pid) }.getOrNull() ?: return@withContext false
+            val ids = current.tracks.map { it.id }.toMutableList()
+            if (add) {
+                if (tid !in ids) ids.add(tid)
+            } else {
+                ids.removeAll { it == tid }
+            }
+            val tracksArr = JSONArray().apply {
+                ids.forEach { id -> put(JSONObject().put("id", id.toLong())) }
+            }
+            val payload = JSONObject()
+                .put("playlist", JSONObject().put("tracks", tracksArr))
+                .toString()
+            val resp = runCatching {
+                WebMutationClient.requestApiV2("PUT", "/playlists/$pid", webClientId(), payload)
+            }.getOrNull()?.takeIf { it.ok } ?: runCatching {
+                WebMutationClient.requestOfficial("PUT", "/playlists/$pid", payload)
+            }.getOrNull()
+            return@withContext resp?.ok == true
+        }
+        ensureSession()
+        runCatching {
+            if (add) client.addTrackToPlaylist(pid, tid) else client.removeTrackFromPlaylist(pid, tid)
+            true
+        }.getOrDefault(false)
+    }
+
+    override suspend fun getArtists(): List<ArtistSummary> {
+        val fromCatalog = home()
+            .let { it.quickPicks + it.trending }
+            .mapNotNull { track ->
+                val id = track.artistId ?: return@mapNotNull null
+                ArtistSummary(
+                    id = id.toString(),
+                    name = track.artist,
+                    handle = "@" + (track.artistHandle ?: slug(track.artist)),
+                    followersLabel = "",
+                    isVerified = track.artistVerified,
+                    accent = accentFor(id.toLong()),
+                )
+            }
+            .distinctBy { it.id }
+
+        if (loggedIn) {
+            ensureSession()
+            val following = runCatching {
+                val me = client.currentUser() ?: return@runCatching emptyList()
+                client.followings(me.id, 50u).map { it.toUiArtist(isFollowing = true) }
+            }.getOrDefault(emptyList())
+            return (following + fromCatalog)
+                .distinctBy { it.id }
+                .sortedBy { it.name.lowercase() }
+        }
+
+        if (WebMutationClient.hasOfficialSession()) {
+            val following = runCatching { fetchOfficialFollowings() }.getOrDefault(emptyList())
+            if (following.isNotEmpty()) {
+                return (following + fromCatalog)
+                    .distinctBy { it.id }
+                    .sortedBy { it.name.lowercase() }
+            }
+        }
+
+        return fromCatalog
+    }
+
+    private suspend fun fetchOfficialFollowings(): List<ArtistSummary> {
+        val uid = officialUserId()?.toULong() ?: return emptyList()
+        ensureClientIdSeeded()
+        val list = runCatching {
+            client.followings(uid, 50u).map { it.toUiArtist(isFollowing = true) }
+        }.getOrDefault(emptyList())
+        android.util.Log.i("SoundWave", "official followings via api-v2: ${list.size}")
+        return list
+    }
+
+    override suspend fun getCurrentArtist(): ArtistSummary? = withContext(Dispatchers.IO) {
+        WebMutationClient.hydrateSession()
+        if (loggedIn) {
+            ensureSession()
+            runCatching { client.currentUser()?.toUiArtist() }.getOrNull()?.let { return@withContext it }
+        }
+        if (WebMutationClient.hasOfficialSession()) {
+            val user = WebMutationClient.officialUserJson() ?: return@withContext null
+            return@withContext parseJsonArtist(user, isFollowing = false)
+        }
+        null
+    }
+
+    override suspend fun getGenreTiles(): List<GenreTile> = GENRES
+
+    override suspend fun getCommentsForTrack(trackId: String): List<TimedComment> = withContext(Dispatchers.IO) {
+        val id = trackId.toULongOrNull() ?: return@withContext emptyList()
+        ensureClientIdSeeded()
+        runCatching {
+            client.comments(id, 200u).map { it.toUi(trackId) }
+        }.getOrDefault(emptyList())
+    }
+
+    override suspend fun postComment(
+        trackId: String,
+        body: String,
+        timestampMs: Long,
+    ): TimedComment? = withContext(Dispatchers.IO) {
+        val id = trackId.toULongOrNull() ?: return@withContext null
+        if (WebMutationClient.hasOfficialSession()) {
+            val payload = JSONObject().put(
+                "comment",
+                JSONObject()
+                    .put("body", body)
+                    .put("timestamp", timestampMs.coerceAtLeast(0L)),
+            ).toString()
+            val resp = runCatching {
+                WebMutationClient.requestApiV2("POST", "/tracks/$id/comments", webClientId(), payload)
+            }.getOrNull()?.takeIf { it.ok } ?: runCatching {
+                WebMutationClient.requestOfficial("POST", "/tracks/$id/comments", payload)
+            }.getOrNull()
+            if (resp != null && resp.ok) {
+                return@withContext runCatching { parseJsonComment(JSONObject(resp.body), trackId) }.getOrNull()
+            }
+            return@withContext null
+        }
+        ensureSession()
+        runCatching {
+            client.postComment(id, body, timestampMs.toULong()).toUi(trackId)
+        }.getOrNull()
+    }
+
+    override suspend fun getArtistProfile(artistId: String): ArtistSummary? = withContext(Dispatchers.IO) {
+        val id = artistId.toULongOrNull() ?: return@withContext null
+        ensureClientIdSeeded()
+        ensureSession()
+        runCatching { client.user(id).toUiArtist() }.getOrNull()
+    }
+
+    override suspend fun getArtistTracks(artistId: String): List<Track> = withContext(Dispatchers.IO) {
+        val id = artistId.toULongOrNull() ?: return@withContext emptyList()
+        ensureClientIdSeeded()
+        ensureSession()
+        runCatching {
+            client.userTracks(id, 50u).map(FfiTrack::toUi)
+        }.getOrDefault(emptyList())
+    }
+
+    override suspend fun getArtistPlaylists(artistId: String): List<Playlist> = withContext(Dispatchers.IO) {
+        val id = artistId.toULongOrNull() ?: return@withContext emptyList()
+        ensureClientIdSeeded()
+        ensureSession()
+        runCatching {
+            client.userPlaylists(id, 50u).map(FfiPlaylist::toUi)
+        }.getOrDefault(emptyList())
+    }
+
+    override suspend fun setFollowing(artistId: String, following: Boolean): Boolean = withContext(Dispatchers.IO) {
+        val id = artistId.toULongOrNull() ?: return@withContext following
+        if (WebMutationClient.hasOfficialSession()) {
+            val method = if (following) "PUT" else "DELETE"
+            val official = WebMutationClient.requestOfficial(method, "/me/followings/$id")
+            if (official.ok) return@withContext following
+            val fallbackMethod = if (following) "POST" else "DELETE"
+            val v2 = WebMutationClient.requestApiV2(fallbackMethod, "/me/followings/$id", webClientId())
+            if (!v2.ok) throw IllegalStateException("SoundCloud ${v2.status}")
+            return@withContext following
+        }
+        ensureSession()
+        if (following) client.follow(id) else client.unfollow(id)
+        following
+    }
+
+    override suspend fun search(query: String): SearchResults {
+        if (query.isBlank()) return SearchResults(emptyList(), emptyList(), emptyList())
+        ensureClientIdSeeded()
+        ensureSession()
+        val result = client.search(query.trim(), 30u)
+        persistClientId()
+        return SearchResults(
+            tracks = result.tracks.map(FfiTrack::toUi),
+            artists = result.users.map(FfiUser::toUiArtist),
+            playlists = result.playlists.map(FfiPlaylist::toUi),
+        )
+    }
+
+    override suspend fun setLiked(trackId: String, liked: Boolean): Boolean = withContext(Dispatchers.IO) {
+        val id = trackId.toULongOrNull() ?: return@withContext liked
+        val body = """{"likes":[{"target_urn":"soundcloud:tracks:$id"}]}"""
+        webMutation(
+            "POST",
+            if (liked) "/likes/tracks/create" else "/likes/tracks/delete",
+            body,
+        )
+        liked
+    }
+
+    override suspend fun setReposted(trackId: String, reposted: Boolean): Boolean = withContext(Dispatchers.IO) {
+        val id = trackId.toULongOrNull() ?: return@withContext reposted
+        webMutation(
+            if (reposted) "POST" else "DELETE",
+            "/reposts/tracks/$id",
+        )
+        reposted
+    }
+
+    private suspend fun webMutation(method: String, path: String, body: String? = null) {
+        WebMutationClient.hydrateSession()
+        if (WebMutationClient.hasOfficialSession()) {
+            val official = WebMutationClient.requestOfficial(method, path, body)
+            if (!official.ok) throw IllegalStateException("SoundCloud ${official.status}: ${official.body.take(200)}")
+            return
+        }
+        if (!loggedIn) throw IllegalStateException("нужен вход в аккаунт")
+        val session = client.sessionInfo()
+        val token = session?.accessToken
+            ?: throw IllegalStateException("нет активной сессии")
+        val clientId = runCatching { client.clientId() }.getOrDefault(WebMutationClient.CLIENT_ID)
+        val result = WebMutationClient.request(
+            method, path, body, clientId, token, session.refreshToken,
+        )
+        if (!result.ok) {
+            throw IllegalStateException("SoundCloud ${result.status}: ${result.body.take(200)}")
+        }
+    }
+
+    override suspend fun getStreamUrl(trackId: String): String? = withContext(Dispatchers.IO) {
+        val dir = downloadDir
+        if (dir != null) {
+            val local = manifestMutex.withLock {
+                readManifestLocked(dir).firstOrNull { it.optString("trackId") == trackId }
+                    ?.optString("path")
+                    ?.let(::File)
+            }
+            if (local != null && local.isFile && local.length() > 0L) {
+                if (BuildConfig.DEBUG) {
+                    android.util.Log.i("SoundWave", "stream for $trackId: local ${local.name}")
+                }
+                return@withContext runCatching { Uri.fromFile(local).toString() }.getOrElse { local.toURI().toString() }
+            }
+        }
+        val now = System.currentTimeMillis()
+        streamUrlCache[trackId]?.let { (cachedUrl, cachedAt) ->
+            if (now - cachedAt < STREAM_URL_TTL_MS) return@withContext cachedUrl
+        }
+        ensureClientIdSeeded()
+        val id = trackId.toULongOrNull() ?: return@withContext null
+        val url = client.streamUrl(id, "playback", null).url
+        if (url.isNotBlank()) {
+            streamUrlCache[trackId] = url to now
+        }
+        url
+    }
+
+    override suspend fun prefetchStreamUrl(trackId: String) {
+        val now = System.currentTimeMillis()
+        streamUrlCache[trackId]?.let { (_, cachedAt) ->
+            if (now - cachedAt < STREAM_URL_TTL_MS) return
+        }
+        runCatching { getStreamUrl(trackId) }
+    }
+
+    override fun close() {
+        if (clientLazy.isInitialized()) client.close()
+    }
+
+    companion object {
+        private const val MANIFEST_NAME = ".downloads.json"
+        private const val CACHE_PREFS = "sc_cache"
+        private const val KEY_CLIENT_ID = "client_id"
+        private const val KEY_CLIENT_ID_AT = "client_id_at"
+        private const val CLIENT_ID_TTL_MS = 6L * 60L * 60L * 1000L
+        private const val HOME_CACHE_FILE = "home_cache.json"
+        private const val HOME_DISK_TTL_MS = 24L * 60L * 60L * 1000L
+        private const val STREAM_URL_TTL_MS = 10L * 60L * 1000L
+        private const val STALE_PART_MS = 5L * 60L * 1000L
+        private const val HOME_TTL_MS = 60_000L
+        private const val LONG_SET_MS = 20 * 60_000L
+
+        private val GENRES = listOf(
+            GenreTile("g1", "Electronic", "Electronic", "UKG · House · Bass", Color(0xFFFF5500)),
+            GenreTile("g2", "Phonk", "Phonk", "Drift · Memphis · 808", Color(0xFFEF4444)),
+            GenreTile("g3", "Techno", "Techno", "Live Sets · Hypnotic", Color(0xFF38BDF8)),
+            GenreTile("g4", "Hip-Hop", "Hip-Hop", "Underground · Trap", Color(0xFFF59E0B)),
+            GenreTile("g5", "Breakcore", "Breakcore", "Jungle · Amen · DnB", Color(0xFFF43F5E)),
+            GenreTile("g6", "Ambient", "Ambient", "Tape · Synth · Focus", Color(0xFF34D399)),
+            GenreTile("g7", "Drum & Bass", "Drum & Bass", "Liquid · Dubplates", Color(0xFF818CF8)),
+            GenreTile("g8", "Lo-Fi", "Lo-Fi", "Cassette · 3AM Beats", Color(0xFFC084FC)),
+        )
+    }
+}
+
+// ------------------------------------------------------------------ mapping
+
+private val BITRATE_REGEX = Regex("(\\d{2,3})k")
+private val SLUG_REGEX = Regex("[^a-z0-9]+")
+
+private fun parseJsonTrack(obj: JSONObject, forceLiked: Boolean = false): Track? {
+    val id = obj.optLong("id", 0L).takeIf { it > 0L }
+        ?: obj.optString("urn").substringAfterLast(':').toLongOrNull()
+        ?: return null
+    val title = obj.optString("title").trim()
+    if (title.isEmpty()) return null
+    val policy = obj.optString("policy").uppercase()
+    if (policy == "BLOCK" || policy == "SNIP") return null
+    val media = obj.optJSONObject("media")?.optJSONArray("transcodings")
+    var codec = "AAC"
+    var bitrate = 160
+    if (media != null && media.length() > 0) {
+        var allSnipped = true
+        var hasDrm = false
+        for (i in 0 until media.length()) {
+            val tr = media.optJSONObject(i) ?: continue
+            val proto = tr.optJSONObject("format")?.optString("protocol").orEmpty()
+            if (proto.startsWith("ctr-") || proto.startsWith("cbc-") || proto == "encrypted-hls") {
+                hasDrm = true
+            }
+            if (!tr.optBoolean("snipped", false)) allSnipped = false
+            val preset = tr.optString("preset")
+            if (tr.optString("quality") == "hq" || i == 0) {
+                codec = when {
+                    preset.contains("aac", true) -> "AAC"
+                    preset.contains("opus", true) -> "OPUS"
+                    preset.contains("mp3", true) -> "MP3"
+                    else -> codec
+                }
+                BITRATE_REGEX.find(preset)?.groupValues?.get(1)?.toIntOrNull()?.let { bitrate = it }
+            }
+        }
+        if (hasDrm || allSnipped) return null
+    }
+    val user = obj.optJSONObject("user")
+    val artist = user?.optString("username")?.ifBlank { null } ?: "Unknown"
+    val artistId = user?.optLong("id", 0L)?.takeIf { it > 0L }?.toString()
+        ?: user?.optString("urn")?.substringAfterLast(':')?.takeIf { it.all(Char::isDigit) && it.isNotEmpty() }
+    val handleSlug = user?.optString("permalink")?.takeIf { it.isNotBlank() }
+        ?: user?.optString("permalink_url")?.trimEnd('/')?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+        ?: slug(artist)
+    val avatarUrl = user?.optString("avatar_url")?.takeIf { it.isNotBlank() }
+    val artworkUrl = obj.optString("artwork_url").takeIf { it.isNotBlank() } ?: avatarUrl
+    val tags = obj.optString("tag_list")
+        .split(' ')
+        .map { it.trim().trim('"') }
+        .filter { it.isNotEmpty() }
+    return Track(
+        id = id.toString(),
+        title = title,
+        artist = artist,
+        artistHandle = "@$handleSlug",
+        artistId = artistId,
+        artistAvatarUrl = avatarUrl,
+        isVerifiedArtist = user?.optBoolean("verified", false) ?: false,
+        genre = obj.optString("genre").ifBlank { "SoundCloud" },
+        durationMs = obj.optLong("duration", obj.optLong("full_duration", 0L)),
+        playsCount = obj.optLong("playback_count", 0L),
+        likesCount = obj.optLong("likes_count", 0L),
+        commentsCount = obj.optInt("comment_count", 0),
+        isLiked = forceLiked || obj.optBoolean("user_favorite", false),
+        artworkUrl = artworkUrl,
+        artworkPalette = paletteFor(id, title),
+        waveform = waveformFor(id),
+        audioFormat = AudioFormatInfo(codec = codec, bitrateKbps = bitrate),
+        uploadedAgo = ageLabel(obj.optString("created_at")),
+        tags = tags,
+        permalinkUrl = obj.optString("permalink_url").takeIf { it.isNotBlank() },
+    )
+}
+
+private fun parseJsonComment(obj: JSONObject, trackId: String): TimedComment? {
+    val id = obj.optLong("id", 0L).takeIf { it > 0L }?.toString()
+        ?: "srv_${System.currentTimeMillis()}"
+    val body = obj.optString("body").trim()
+    if (body.isEmpty()) return null
+    val user = obj.optJSONObject("user")
+    val author = user?.optString("username")?.takeIf { it.isNotBlank() } ?: "ты"
+    return TimedComment(
+        id = id,
+        trackId = trackId,
+        author = author,
+        body = body,
+        timestampMs = obj.optLong("timestamp", 0L),
+        postedAgo = ageLabel(obj.optString("created_at")),
+        avatarColor = accentFor(author.hashCode().toLong()),
+        authorAvatarUrl = user?.optString("avatar_url")?.takeIf { it.isNotBlank() },
+    )
+}
+
+private fun parseJsonPlaylist(obj: JSONObject): Playlist? {
+    val id = obj.optLong("id", 0L).takeIf { it > 0L }
+        ?: obj.optString("urn").substringAfterLast(':').toLongOrNull()
+        ?: return null
+    val title = obj.optString("title").ifBlank { "Untitled playlist" }
+    val curator = obj.optJSONObject("user")?.optString("username")?.takeIf { it.isNotBlank() } ?: "SoundCloud"
+    val tracksArray = obj.optJSONArray("tracks")
+    val tracks = buildList {
+        if (tracksArray != null) {
+            for (i in 0 until tracksArray.length()) {
+                tracksArray.optJSONObject(i)?.let { parseJsonTrack(it) }?.let(::add)
+            }
+        }
+    }
+    val trackCount = obj.optInt("track_count", tracks.size)
+    val artworkUrl = obj.optString("artwork_url").takeIf { it.isNotBlank() }
+        ?: tracks.firstOrNull { !it.artworkUrl.isNullOrBlank() }?.artworkUrl
+    return Playlist(
+        id = id.toString(),
+        title = title,
+        subtitle = formatTrackCount(trackCount),
+        curator = curator,
+        trackIds = tracks.map { it.id },
+        artworkPalette = paletteFor(id, title),
+        artworkUrl = artworkUrl,
+        isStation = false,
+        tracks = tracks,
+    )
+}
+
+private fun parseJsonArtist(obj: JSONObject, isFollowing: Boolean): ArtistSummary? {
+    val id = obj.optLong("id", 0L).takeIf { it > 0L }
+        ?: obj.optString("urn").substringAfterLast(':').toLongOrNull()
+        ?: return null
+    val username = obj.optString("username").ifBlank { "SoundCloud" }
+    val name = obj.optString("full_name").ifBlank { username }
+    val handleSlug = obj.optString("permalink").takeIf { it.isNotBlank() }
+        ?: obj.optString("permalink_url").trimEnd('/').substringAfterLast('/').takeIf { it.isNotBlank() }
+        ?: slug(username)
+    return ArtistSummary(
+        id = id.toString(),
+        name = name,
+        handle = "@$handleSlug",
+        followersLabel = formatCompactCount(obj.optLong("followers_count", 0L)),
+        isVerified = obj.optBoolean("verified", false),
+        accent = accentFor(id),
+        isFollowing = isFollowing,
+        city = obj.optString("city").takeIf { it.isNotBlank() },
+        trackCount = obj.optInt("track_count", 0),
+        avatarUrl = obj.optString("avatar_url").takeIf { it.isNotBlank() },
+    )
+}
+
+private fun encodeCachedTracks(tracks: List<Track>): JSONArray {
+    val array = JSONArray()
+    for (t in tracks) {
+        array.put(
+            JSONObject()
+                .put("id", t.id)
+                .put("title", t.title)
+                .put("artist", t.artist)
+                .put("artistHandle", t.artistHandle)
+                .put("artistId", t.artistId ?: "")
+                .put("verified", t.isVerifiedArtist)
+                .put("genre", t.genre)
+                .put("durationMs", t.durationMs)
+                .put("plays", t.playsCount)
+                .put("likes", t.likesCount)
+                .put("comments", t.commentsCount)
+                .put("isLiked", t.isLiked)
+                .put("artworkUrl", t.artworkUrl ?: "")
+                .put("codec", t.audioFormat.codec)
+                .put("bitrate", t.audioFormat.bitrateKbps)
+                .put("uploadedAgo", t.uploadedAgo)
+                .put("tags", JSONArray(t.tags))
+                .put("permalinkUrl", t.permalinkUrl ?: ""),
+        )
+    }
+    return array
+}
+
+private fun parseCachedTracks(array: JSONArray?): List<Track> {
+    if (array == null) return emptyList()
+    return buildList(array.length()) {
+        for (i in 0 until array.length()) {
+            val obj = array.optJSONObject(i) ?: continue
+            val id = obj.optString("id").takeIf { it.isNotBlank() } ?: continue
+            val title = obj.optString("title").ifBlank { "Untitled" }
+            val seed = id.toLongOrNull() ?: title.hashCode().toLong()
+            val tagsJson = obj.optJSONArray("tags")
+            val tags = buildList {
+                if (tagsJson != null) {
+                    for (j in 0 until tagsJson.length()) {
+                        tagsJson.optString(j).takeIf { it.isNotBlank() }?.let(::add)
+                    }
+                }
+            }
+            add(
+                Track(
+                    id = id,
+                    title = title,
+                    artist = obj.optString("artist").ifBlank { "Unknown" },
+                    artistHandle = obj.optString("artistHandle").ifBlank { "@soundcloud" },
+                    artistId = obj.optString("artistId").takeIf { it.isNotBlank() },
+                    isVerifiedArtist = obj.optBoolean("verified", false),
+                    genre = obj.optString("genre").ifBlank { "SoundCloud" },
+                    durationMs = obj.optLong("durationMs", 0L),
+                    playsCount = obj.optLong("plays", 0L),
+                    likesCount = obj.optLong("likes", 0L),
+                    commentsCount = obj.optInt("comments", 0),
+                    isLiked = obj.optBoolean("isLiked", false),
+                    artworkUrl = obj.optString("artworkUrl").takeIf { it.isNotBlank() },
+                    artworkPalette = paletteFor(seed, title),
+                    waveform = waveformFor(seed),
+                    audioFormat = AudioFormatInfo(
+                        codec = obj.optString("codec").ifBlank { "AAC" },
+                        bitrateKbps = obj.optInt("bitrate", 160),
+                    ),
+                    uploadedAgo = obj.optString("uploadedAgo").ifBlank { "недавно" },
+                    tags = tags,
+                    permalinkUrl = obj.optString("permalinkUrl").takeIf { it.isNotBlank() },
+                ),
+            )
+        }
+    }
+}
+
+private fun FfiTrack.toUi(): Track {
+    val seed = id.toLong()
+    return Track(
+        id = id.toString(),
+        title = title.ifBlank { "Untitled" },
+        artist = artist.ifBlank { "Unknown" },
+        artistHandle = "@" + (artistHandle ?: slug(artist)),
+        artistId = artistId?.toString(),
+        artistAvatarUrl = artistAvatarUrl?.takeIf { it.isNotBlank() },
+        isVerifiedArtist = artistVerified,
+        genre = genre?.takeIf { it.isNotBlank() } ?: "SoundCloud",
+        durationMs = durationMs.toLong(),
+        playsCount = playbackCount.toLong(),
+        likesCount = likesCount.toLong(),
+        commentsCount = commentsCount.toInt(),
+        isLiked = isLiked,
+        isReposted = isReposted,
+        artworkUrl = artworkUrl?.takeIf { it.isNotBlank() },
+        artworkPalette = paletteFor(seed, title),
+        waveform = waveformFor(seed),
+        audioFormat = audioFormat(transcodings),
+        uploadedAgo = uploadedAgo(),
+        tags = tags,
+        permalinkUrl = permalinkUrl?.takeIf { it.isNotBlank() },
+    )
+}
+
+private fun FfiComment.toUi(trackId: String = ""): TimedComment = TimedComment(
+    id = id.toString(),
+    trackId = trackId,
+    author = author.ifBlank { "Unknown" },
+    body = body,
+    timestampMs = timestampMs.toLong(),
+    postedAgo = ageLabel(createdAt),
+    avatarColor = accentFor(author.hashCode().toLong()),
+    authorAvatarUrl = authorAvatarUrl?.takeIf { it.isNotBlank() },
+)
+
+private fun FfiPlaylist.toUi(): Playlist {
+    val mappedTracks = tracks.map { it.toUi() }
+    return Playlist(
+        id = id.toString(),
+        title = title.ifBlank { "Untitled playlist" },
+        subtitle = formatTrackCount(trackCount.toInt()),
+        curator = user?.username ?: "SoundCloud",
+        trackIds = mappedTracks.map { it.id },
+        artworkPalette = paletteFor(id.toLong(), title),
+        artworkUrl = artworkUrl?.takeIf { it.isNotBlank() }
+            ?: mappedTracks.firstOrNull { !it.artworkUrl.isNullOrBlank() }?.artworkUrl,
+        isStation = false,
+        tracks = mappedTracks,
+    )
+}
+
+private fun FfiUser.toUiArtist(isFollowing: Boolean = false): ArtistSummary = ArtistSummary(
+    id = id.toString(),
+    name = fullName?.takeIf { it.isNotBlank() } ?: username,
+    handle = "@" + (permalinkUrl?.trimEnd('/')?.substringAfterLast('/') ?: slug(username)),
+    followersLabel = formatCompactCount(followersCount.toLong()),
+    isVerified = verified,
+    accent = accentFor(id.toLong()),
+    isFollowing = isFollowing,
+    city = city,
+    trackCount = trackCount.toInt(),
+    avatarUrl = avatarUrl,
+)
+
+// ------------------------------------------------------------------ visuals
+
+private fun paletteFor(seed: Long, title: String): ArtworkPalette {
+    val hue = ((seed * 37L) % 360L + 360L) % 360L
+    val primary = Color.hsv(hue.toFloat(), 0.58f, 0.82f)
+    val secondary = Color.hsv(((hue + 42L) % 360L).toFloat(), 0.52f, 0.42f)
+    val accent = Color.hsv(((hue + 190L) % 360L).toFloat(), 0.70f, 0.95f)
+    return ArtworkPalette(
+        primary = primary,
+        secondary = secondary,
+        accent = accent,
+        pattern = ArtworkPattern.entries[(seed.toInt() and 0x7fffffff) % ArtworkPattern.entries.size],
+        glyph = title.trim().firstOrNull()?.uppercase() ?: "♪",
+    )
+}
+
+private fun accentFor(seed: Long): Color {
+    val hue = ((seed * 53L) % 360L + 360L) % 360L
+    return Color.hsv(hue.toFloat(), 0.62f, 0.90f)
+}
+
+private fun waveformFor(seed: Long, bars: Int = 72): List<Float> {
+    var state = seed * 6364136223846793005L + 1442695040888963407L
+    return List(bars) { index ->
+        state = state * 6364136223846793005L + 1442695040888963407L
+        val noise = ((state ushr 33) and 0x7fffffff).toFloat() / 0x7fffffff.toFloat()
+        val envelope = 0.55f + 0.45f * sin(index.toFloat() / bars * PI).toFloat()
+        val drop = if (index in (bars * 3 / 5)..(bars * 4 / 5)) 0.22f else 0f
+        (0.08f + 0.84f * noise * envelope + drop).coerceIn(0.06f, 1f)
+    }
+}
+
+private fun audioFormat(transcodings: List<uniffi.sc_ffi.FfiTranscoding>): AudioFormatInfo {
+    val best = transcodings.firstOrNull { it.quality == "hq" } ?: transcodings.firstOrNull()
+    val preset = best?.preset.orEmpty()
+    val codec = when {
+        preset.contains("aac", true) -> "AAC"
+        preset.contains("mp3", true) -> "MP3"
+        preset.contains("opus", true) -> "OPUS"
+        best?.mimeType?.contains("mpeg", true) == true -> "MP3"
+        else -> "AAC"
+    }
+    val bitrate = BITRATE_REGEX.find(preset)?.groupValues?.get(1)?.toIntOrNull() ?: 160
+    return AudioFormatInfo(codec = codec, bitrateKbps = bitrate)
+}
+
+// -------------------------------------------------------------------- labels
+
+private fun FfiTrack.uploadedAgo(): String = ageLabel(createdAt)
+
+private fun ageLabel(raw: String?): String {
+    val created = parseInstant(raw) ?: return "недавно"
+    val age = Duration.between(created, Instant.now())
+    val days = age.toDays()
+    return when {
+        days >= 365 -> "${days / 365} г."
+        days >= 30 -> "${days / 30} мес."
+        days >= 7 -> "${days / 7} нед."
+        days >= 1 -> "$days дн."
+        age.toHours() >= 1 -> "${age.toHours()} ч."
+        age.toMinutes() >= 1 -> "${age.toMinutes()} мин"
+        else -> "сейчас"
+    }
+}
+
+private fun parseInstant(raw: String?): Instant? {
+    if (raw.isNullOrBlank()) return null
+    return runCatching { Instant.parse(raw) }
+        .recoverCatching { OffsetDateTime.parse(raw).toInstant() }
+        .getOrNull()
+}
+
+private fun slug(value: String): String =
+    value.lowercase().replace(SLUG_REGEX, "").ifBlank { "soundcloud" }

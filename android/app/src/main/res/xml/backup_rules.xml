@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- Exclude encrypted session tokens and Keystore-backed prefs from backups -->
+    <exclude domain="sharedpref" path="sc_session.xml" />
+    <exclude domain="sharedpref" path="sc_official.xml" />
+    <exclude domain="sharedpref" path="sc_cache.xml" />
+</full-backup-content>

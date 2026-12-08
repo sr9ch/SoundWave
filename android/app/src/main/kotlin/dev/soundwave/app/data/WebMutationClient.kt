@@ -1,0 +1,598 @@
+package dev.soundwave.app.data
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import android.util.Log
+import android.webkit.CookieManager
+import androidx.core.content.edit
+import co.datadome.sdk.DataDomeConfiguration
+import co.datadome.sdk.DataDomeInterceptor
+import co.datadome.sdk.DataDomeSDK
+import co.datadome.sdk.DataDomeSDKListener
+import dev.soundwave.app.BuildConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import okhttp3.Cookie
+import okhttp3.CookieJar
+import okhttp3.FormBody
+import okhttp3.HttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import java.math.BigInteger
+import java.net.URL
+import java.security.MessageDigest
+import java.text.Normalizer
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+
+/**
+ * SoundCloud account mutations and official pairing auth client.
+ *
+ * Uses Android Keystore-backed [SessionStore] for session persistence so no
+ * OAuth tokens are written to plaintext SharedPreferences. Cold-start [init]
+ * is zero-I/O; encrypted session hydration happens asynchronously off the main
+ * thread via [hydrateSession].
+ */
+object WebMutationClient {
+
+    data class Result(val status: Int, val body: String) {
+        val ok: Boolean get() = status in 200..299
+    }
+
+    private const val TAG = "SoundWave"
+    private const val BASE = "https://api-mobile.soundcloud.com"
+    private const val DATADOME_KEY = "7FC6D561817844F25B65CDD97F28A1"
+    private const val DATADOME_VERSION = "3.0.14"
+    private const val HINT_PREFS = "sc_session_hint"
+    private const val KEY_HAS_SESSION_HINT = "has_official_session"
+
+    /** Public SoundCloud Android TV client identifiers used for pairing/mutations. */
+    const val CLIENT_ID = "nvCx0RFcGkeJvu3OX4Eu1ttc8j43WmQR"
+    const val LINK_CLIENT_SECRET = "gLzgELh5yKWxeaijgAy2ClT2F8FlsPJv"
+    const val LEGACY_CLIENT_ID = "6okBIAuBlUlhk5hgAzNx6ESc16wSsY5d"
+    const val LEGACY_CLIENT_SECRET = "Z5iu74w7Qa0G2m91Ymi0QgN8c0sECYYo"
+    private const val AUTH_BASE = "https://api-auth.soundcloud.com"
+    private const val APP_VERSION = "2026.12.02-tv-release"
+    private const val APP_VERSION_CODE = "385007"
+    private const val APP_ENVIRONMENT = "prod"
+    private const val ACCEPT = "application/json"
+    private val USER_AGENT: String by lazy { buildUserAgent() }
+
+    private fun buildUserAgent(): String {
+        val parts = Build.VERSION.RELEASE.orEmpty().split('.').map { it.filter(Char::isDigit) }.toMutableList()
+        while (parts.size < 3) parts.add("0")
+        val version = parts.joinToString(".")
+        val manufacturer = Build.MANUFACTURER.orEmpty().trim()
+        val model = Build.MODEL.orEmpty().trim()
+        val device = when {
+            model.isBlank() && manufacturer.isBlank() -> "unknown device"
+            model.isBlank() -> manufacturer
+            manufacturer.isBlank() || model.contains(manufacturer, ignoreCase = true) -> model
+            else -> "$manufacturer $model"
+        }
+        val ascii = Normalizer.normalize(device, Normalizer.Form.NFD)
+            .replace(Regex("[^\\x00-\\x7F]"), "")
+        return "SoundCloud/$APP_VERSION (Android $version; $ascii)"
+    }
+
+    @SuppressLint("HardwareIds")
+    private fun officialUdid(context: Context): String {
+        val androidId = runCatching {
+            Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
+        }.getOrNull()
+        if (androidId.isNullOrBlank()) return "unknown"
+        return runCatching {
+            val digest = MessageDigest.getInstance("MD5").digest(androidId.toByteArray(Charsets.UTF_8))
+            String.format(Locale.US, "%032x", BigInteger(1, digest))
+        }.getOrDefault("unknown")
+    }
+
+    private val json = "application/json; charset=UTF-8".toMediaType()
+    private val lock = Any()
+    private val meMutex = Mutex()
+    private val hydrateMutex = Mutex()
+
+    @Volatile private var appContext: Context? = null
+    @Volatile private var sessionStore: SessionStore? = null
+    @Volatile private var hydrated = false
+    @Volatile private var hasSessionHint = false
+    @Volatile private var client: OkHttpClient? = null
+    @Volatile private var plainClient: OkHttpClient? = null
+    @Volatile private var udid: String? = null
+    @Volatile private var mobileToken: String? = null
+    @Volatile private var mobileTokenSource: String? = null
+    @Volatile private var officialToken: String? = null
+    @Volatile private var officialDataDome: String? = null
+    @Volatile private var cachedOfficialMeJson: String? = null
+
+    fun http(): OkHttpClient? = client
+
+    /**
+     * Lazy shared plain OkHttpClient reused across API calls and Coil artwork
+     * loading. Never constructed on the main thread during cold start.
+     */
+    fun sharedHttpClient(): OkHttpClient {
+        plainClient?.let { return it }
+        return synchronized(lock) {
+            plainClient ?: OkHttpClient.Builder()
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(45, TimeUnit.SECONDS)
+                .build()
+                .also { plainClient = it }
+        }
+    }
+
+    /** Fast non-blocking hint usable on the main thread before encrypted hydration completes. */
+    fun hasOfficialSessionHint(): Boolean = officialToken != null || hasSessionHint
+
+    fun hasOfficialSession(): Boolean = officialToken != null
+
+    /**
+     * Ultra-fast cold-start init: saves appContext and reads a single boolean
+     * UI hint. EncryptedSharedPreferences / Keystore decryption runs off the
+     * main thread in [hydrateSession].
+     */
+    fun init(context: Context) {
+        val app = context.applicationContext
+        appContext = app
+        hasSessionHint = app.getSharedPreferences(HINT_PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_HAS_SESSION_HINT, false) ||
+            app.getSharedPreferences("sc_official", Context.MODE_PRIVATE).contains("token")
+    }
+
+    private fun store(): SessionStore? {
+        sessionStore?.let { return it }
+        val ctx = appContext ?: return null
+        return synchronized(lock) {
+            sessionStore ?: SessionStore(ctx).also { sessionStore = it }
+        }
+    }
+
+    /** Loads encrypted official session from Android Keystore off the main thread. */
+    suspend fun hydrateSession() {
+        if (hydrated) return
+        hydrateMutex.withLock {
+            if (hydrated) return
+            withContext(Dispatchers.IO) {
+                val loaded = runCatching { store()?.loadOfficial() }.getOrNull()
+                if (loaded != null && officialToken == null) {
+                    officialToken = loaded.token
+                    if (officialDataDome == null) officialDataDome = loaded.datadome
+                    setSessionHint(true)
+                } else if (officialToken == null) {
+                    setSessionHint(false)
+                }
+                hydrated = true
+                if (BuildConfig.DEBUG) {
+                    Log.i(TAG, "mutation client hydrated: official=${officialToken != null}")
+                }
+            }
+        }
+    }
+
+    private fun setSessionHint(present: Boolean) {
+        hasSessionHint = present
+        appContext?.getSharedPreferences(HINT_PREFS, Context.MODE_PRIVATE)?.edit {
+            putBoolean(KEY_HAS_SESSION_HINT, present)
+        }
+    }
+
+    suspend fun acceptOfficialSession(token: String, datadome: String?) {
+        officialToken = token
+        cachedOfficialMeJson = null
+        val cleanCookie = datadome?.takeIf { it.isNotBlank() }?.removePrefix("datadome=")
+        if (cleanCookie != null) officialDataDome = cleanCookie
+        hydrated = true
+        setSessionHint(true)
+        withContext(Dispatchers.IO) {
+            runCatching { store()?.saveOfficial(token, cleanCookie) }
+        }
+        if (BuildConfig.DEBUG) {
+            Log.i(TAG, "official session accepted: hasToken=true hasDatadome=${cleanCookie != null}")
+        }
+    }
+
+    suspend fun clearMobileToken() {
+        officialToken = null
+        officialDataDome = null
+        cachedOfficialMeJson = null
+        mobileToken = null
+        mobileTokenSource = null
+        setSessionHint(false)
+        withContext(Dispatchers.IO) {
+            runCatching { store()?.clearOfficial() }
+        }
+    }
+
+    suspend fun officialUserJson(): JSONObject? {
+        hydrateSession()
+        if (!hasOfficialSession()) return null
+        cachedOfficialMeJson?.let { cached ->
+            runCatching {
+                val root = JSONObject(cached)
+                root.optJSONObject("user") ?: root
+            }.getOrNull()?.let { return it }
+        }
+        return meMutex.withLock {
+            cachedOfficialMeJson?.let { cached ->
+                runCatching {
+                    val root = JSONObject(cached)
+                    root.optJSONObject("user") ?: root
+                }.getOrNull()?.let { return@withLock it }
+            }
+            val result = requestOfficial("GET", "/me", null)
+            if (!result.ok) return@withLock null
+            cachedOfficialMeJson = result.body
+            runCatching {
+                val root = JSONObject(result.body)
+                root.optJSONObject("user") ?: root
+            }.getOrNull()
+        }
+    }
+
+    suspend fun officialAccountName(): String? {
+        val user = officialUserJson() ?: return null
+        return user.optString("username").takeIf { it.isNotBlank() }
+    }
+
+    suspend fun requestApiV2(
+        method: String,
+        path: String,
+        webClientId: String,
+        body: String? = null,
+    ): Result = withContext(Dispatchers.IO) {
+        hydrateSession()
+        val token = officialToken ?: throw IllegalStateException("нет official token")
+        val http = sharedHttpClient()
+        val base = if (path.startsWith("http")) path else "https://api-v2.soundcloud.com$path"
+        val sep = if (base.contains('?')) '&' else '?'
+        val url = if (base.contains("client_id=")) base else "$base${sep}client_id=$webClientId"
+        val verb = method.uppercase(Locale.US)
+        val payload = body?.toRequestBody(json)
+            ?: if (verb == "POST" || verb == "PUT" || verb == "PATCH") ByteArray(0).toRequestBody(null) else null
+        val cookie = officialDataDome
+        val request = Request.Builder()
+            .url(url)
+            .header("Authorization", "OAuth $token")
+            .header("Accept", "application/json, text/plain, */*")
+            .header("User-Agent", USER_AGENT)
+            .header("Origin", "https://soundcloud.com")
+            .header("Referer", "https://soundcloud.com/")
+            .apply {
+                if (!cookie.isNullOrBlank()) header("Cookie", "datadome=$cookie")
+            }
+            .method(verb, payload)
+            .build()
+        http.newCall(request).execute().use { response ->
+            val text = response.body?.string().orEmpty()
+            if (BuildConfig.DEBUG) {
+                Log.i(TAG, "api-v2 official: $verb $path -> ${response.code} (${text.length} bytes)")
+            }
+            Result(response.code, text)
+        }
+    }
+
+    private fun resolveUdid(): String {
+        udid?.let { return it }
+        val ctx = appContext ?: return "unknown"
+        return officialUdid(ctx).also { udid = it }
+    }
+
+    /**
+     * The DataDome SDK is only needed for the legacy web-token path. Building it
+     * lazily off the main thread keeps cold launch fast.
+     */
+    private suspend fun dataDomeClient(): OkHttpClient = withContext(Dispatchers.IO) {
+        synchronized(lock) {
+            client ?: buildClient(appContext ?: throw IllegalStateException("mutation client не инициализирован"))
+                .also { client = it }
+        }
+    }
+
+    private fun buildClient(context: Context): OkHttpClient {
+        val app = context as android.app.Application
+        val sdk = DataDomeSDK.with(
+            app,
+            DATADOME_KEY,
+            DATADOME_VERSION,
+            DataDomeConfiguration(URL(BASE)),
+        )
+            .listener(object : DataDomeSDKListener() {
+                override fun onError(errno: Int, error: String?) {
+                    if (BuildConfig.DEBUG) Log.e(TAG, "datadome error $errno: $error")
+                }
+
+                override fun onCaptchaSuccess() {
+                    super.onCaptchaSuccess()
+                    if (BuildConfig.DEBUG) Log.i(TAG, "datadome captcha solved")
+                }
+
+                override fun onCaptchaLoaded() {
+                    super.onCaptchaLoaded()
+                    if (BuildConfig.DEBUG) Log.i(TAG, "datadome captcha loaded")
+                }
+
+                override fun onCaptchaCancelled() {
+                    super.onCaptchaCancelled()
+                    if (BuildConfig.DEBUG) Log.i(TAG, "datadome captcha cancelled")
+                }
+            })
+            .backBehaviour(DataDomeSDK.BackBehaviour.GO_BACKGROUND)
+            .activateDatadomeLogger(BuildConfig.DEBUG)
+
+        val interceptor = DataDomeInterceptor(app, sdk)
+        return OkHttpClient.Builder()
+            .cookieJar(interceptor.getDataDomeCookieJar(SoundCloudCookieJar))
+            .addInterceptor(interceptor)
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(90, TimeUnit.SECONDS)
+            .build()
+    }
+
+    fun deviceId(): String = resolveUdid()
+
+    suspend fun createPairingCode(): Result {
+        val payload = JSONObject().put(
+            "device",
+            JSONObject()
+                .put("id", deviceId())
+                .put("type", "television")
+                .put("name", "SoundWave"),
+        ).toString()
+        return requestPublic("POST", "/pairing/codes", payload, CLIENT_ID)
+    }
+
+    suspend fun exchangePairing(code: String, pollToken: String): Result {
+        val payload = JSONObject()
+            .put("client_id", CLIENT_ID)
+            .put("scope", "* non-expiring")
+            .put("pairing_code", code)
+            .put("poll_token", pollToken)
+            .toString()
+        return requestPublic("POST", "/sign_in/pairing", payload, CLIENT_ID)
+    }
+
+    suspend fun pollPairingCode(code: String, pollToken: String): Result =
+        requestPublic(
+            "GET",
+            "/pairing/codes/${Uri.encode(code)}?poll_token=${Uri.encode(pollToken)}",
+            null,
+            CLIENT_ID,
+        )
+
+    fun currentDataDomeCookie(): String? = officialDataDome
+
+    suspend fun requestPublic(
+        method: String,
+        path: String,
+        body: String? = null,
+        clientId: String? = null,
+    ): Result = withContext(Dispatchers.IO) {
+        val http = sharedHttpClient()
+        val base = if (path.startsWith("http")) path else BASE + path
+        val url = clientId?.let {
+            val sep = if (base.contains('?')) '&' else '?'
+            "$base${sep}client_id=$it"
+        } ?: base
+        val verb = method.uppercase(Locale.US)
+        val payload = body?.toRequestBody(json)
+            ?: if (verb == "POST" || verb == "PUT" || verb == "PATCH") {
+                ByteArray(0).toRequestBody(null)
+            } else {
+                null
+            }
+        val cookie = officialDataDome
+        val request = Request.Builder()
+            .url(url)
+            .header("Accept", ACCEPT)
+            .header("User-Agent", USER_AGENT)
+            .header("App-Version", APP_VERSION_CODE)
+            .header("App-Locale", "en")
+            .header("App-Environment", APP_ENVIRONMENT)
+            .header("UDID", resolveUdid())
+            .apply {
+                if (!cookie.isNullOrBlank()) header("Cookie", "datadome=$cookie")
+            }
+            .method(verb, payload)
+            .build()
+        http.newCall(request).execute().use { response ->
+            val text = response.body?.string().orEmpty()
+            if (BuildConfig.DEBUG) {
+                Log.i(TAG, "public result: $verb ${path.substringBefore('?')} -> ${response.code}")
+            }
+            Result(response.code, text)
+        }
+    }
+
+    suspend fun requestOfficial(
+        method: String,
+        path: String,
+        body: String? = null,
+    ): Result = withContext(Dispatchers.IO) {
+        hydrateSession()
+        val token = officialToken ?: throw IllegalStateException("нет official token")
+        val http = sharedHttpClient()
+        val base = if (path.startsWith("http")) path else BASE + path
+        val sep = if (base.contains('?')) '&' else '?'
+        val url = if (base.contains("client_id=")) base else "$base${sep}client_id=$CLIENT_ID"
+        val verb = method.uppercase(Locale.US)
+        val payload = body?.toRequestBody(json)
+            ?: if (verb == "POST" || verb == "PUT" || verb == "PATCH") ByteArray(0).toRequestBody(null) else null
+        val cookie = officialDataDome
+        val request = Request.Builder()
+            .url(url)
+            .header("Authorization", "OAuth $token")
+            .header("Accept", ACCEPT)
+            .header("User-Agent", USER_AGENT)
+            .header("App-Version", APP_VERSION_CODE)
+            .header("App-Locale", "en")
+            .header("App-Environment", APP_ENVIRONMENT)
+            .header("UDID", resolveUdid())
+            .apply {
+                if (!cookie.isNullOrBlank()) header("Cookie", "datadome=$cookie")
+            }
+            .method(verb, payload)
+            .build()
+        http.newCall(request).execute().use { response ->
+            val text = response.body?.string().orEmpty()
+            if (BuildConfig.DEBUG) {
+                Log.i(TAG, "official result: $verb ${path.substringBefore('?')} -> ${response.code}")
+            }
+            Result(response.code, text)
+        }
+    }
+
+    suspend fun request(
+        method: String,
+        path: String,
+        body: String? = null,
+        clientId: String? = null,
+        accessToken: String? = null,
+        refreshToken: String? = null,
+    ): Result = withContext(Dispatchers.IO) {
+        val token = accessToken ?: oauthToken()
+            ?: throw IllegalStateException("нет oauth_token в сессии")
+        val http = dataDomeClient()
+        val apiToken = ensureMobileToken(token, refreshToken, http)
+
+        val base = if (path.startsWith("http")) path else BASE + path
+        val url = clientId?.let {
+            val sep = if (base.contains('?')) '&' else '?'
+            "$base${sep}client_id=$it"
+        } ?: base
+
+        val verb = method.uppercase(Locale.US)
+        val payload = body?.toRequestBody(json)
+            ?: if (verb == "POST" || verb == "PUT" || verb == "PATCH") {
+                ByteArray(0).toRequestBody(null)
+            } else {
+                null
+            }
+
+        val request = Request.Builder()
+            .url(url)
+            .header("Authorization", "OAuth $apiToken")
+            .header("Accept", ACCEPT)
+            .header("User-Agent", USER_AGENT)
+            .header("App-Version", APP_VERSION_CODE)
+            .header("App-Locale", "en")
+            .header("App-Environment", APP_ENVIRONMENT)
+            .header("UDID", resolveUdid())
+            .method(verb, payload)
+            .build()
+
+        http.newCall(request).execute().use { response ->
+            val text = response.body?.string().orEmpty()
+            if (BuildConfig.DEBUG) {
+                Log.i(TAG, "mutation result: $verb ${path.substringBefore('?')} -> ${response.code}")
+            }
+            Result(response.code, text)
+        }
+    }
+
+    /**
+     * The web OAuth token is not valid on api-mobile. Exchanges it at api-auth
+     * for a mobile-audience token before using api-mobile.
+     */
+    private suspend fun ensureMobileToken(webToken: String, refreshToken: String?, http: OkHttpClient): String {
+        officialToken?.let { return it }
+        mobileToken?.let { if (mobileTokenSource == webToken) return it }
+
+        if (refreshToken != null) {
+            val refreshed = postTokenForm(
+                http,
+                FormBody.Builder()
+                    .add("grant_type", "refresh_token")
+                    .add("refresh_token", refreshToken)
+                    .add("client_id", CLIENT_ID)
+                    .add("client_secret", LINK_CLIENT_SECRET)
+                    .build(),
+                "refresh",
+            )
+            if (refreshed != null) {
+                mobileToken = refreshed
+                mobileTokenSource = webToken
+                return refreshed
+            }
+        }
+
+        val form = FormBody.Builder()
+            .add("grant_type", "token_exchange")
+            .add("token", webToken)
+            .add("client_id", LEGACY_CLIENT_ID)
+            .add("client_secret", LEGACY_CLIENT_SECRET)
+            .add("issue_for_client_id", CLIENT_ID)
+            .build()
+        val access = postTokenForm(http, form, "exchange")
+        if (access != null) {
+            mobileToken = access
+            mobileTokenSource = webToken
+            return access
+        }
+        return webToken
+    }
+
+    private suspend fun postTokenForm(
+        http: OkHttpClient,
+        form: FormBody,
+        label: String,
+    ): String? = withContext(Dispatchers.IO) {
+        val request = Request.Builder()
+            .url("$AUTH_BASE/oauth/token")
+            .header("Accept", ACCEPT)
+            .header("User-Agent", USER_AGENT)
+            .post(form)
+            .build()
+        http.newCall(request).execute().use { response ->
+            val text = response.body?.string().orEmpty()
+            if (BuildConfig.DEBUG) {
+                Log.i(TAG, "token $label: ${response.code}")
+            }
+            if (response.isSuccessful) {
+                runCatching { JSONObject(text).optString("access_token") }
+                    .getOrNull()?.takeIf { it.isNotBlank() }
+            } else {
+                null
+            }
+        }
+    }
+
+    private fun oauthToken(): String? {
+        val manager = CookieManager.getInstance()
+        val raw = manager.getCookie("https://m.soundcloud.com/")
+            ?: manager.getCookie("https://soundcloud.com/")
+            ?: return null
+        return raw.split(';').map { it.trim() }.firstOrNull {
+            it.startsWith("oauth_token=")
+        }?.substringAfter('=')?.let(Uri::decode)
+    }
+
+    private object SoundCloudCookieJar : CookieJar {
+        override fun loadForRequest(url: HttpUrl): List<Cookie> {
+            val manager = CookieManager.getInstance()
+            val merged = LinkedHashMap<String, Cookie>()
+            listOf("https://m.soundcloud.com/", "https://soundcloud.com/", url.toString())
+                .forEach { origin ->
+                    val raw = runCatching { manager.getCookie(origin) }.getOrNull() ?: return@forEach
+                    raw.split(';').forEach { part ->
+                        Cookie.parse(url, part.trim())?.let { merged[it.name] = it }
+                    }
+                }
+            return merged.values.toList()
+        }
+
+        override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+            val manager = CookieManager.getInstance()
+            cookies.forEach { manager.setCookie(url.toString(), it.toString()) }
+            manager.flush()
+        }
+    }
+}

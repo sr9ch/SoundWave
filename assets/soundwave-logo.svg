@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="18 18 72 72">
+  <defs>
+    <clipPath id="squircle">
+      <rect x="18" y="18" width="72" height="72" rx="17.28" ry="17.28" />
+    </clipPath>
+    <linearGradient id="bg" x1="16" y1="12" x2="94" y2="98" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1A1920" />
+      <stop offset="52%" stop-color="#111116" />
+      <stop offset="100%" stop-color="#09090C" />
+    </linearGradient>
+    <radialGradient id="glow" cx="47" cy="53" r="46" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF5500" stop-opacity="0.26" />
+      <stop offset="55%" stop-color="#FF5500" stop-opacity="0.09" />
+      <stop offset="100%" stop-color="#FF5500" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="orangeUp" x1="41" y1="31" x2="41" y2="62.1" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF8C26" />
+      <stop offset="58%" stop-color="#FF5500" />
+      <stop offset="100%" stop-color="#E03D00" />
+    </linearGradient>
+    <linearGradient id="orangeDown" x1="41" y1="64.9" x2="41" y2="77" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF5500" stop-opacity="0.53" />
+      <stop offset="100%" stop-color="#FF5500" stop-opacity="0.17" />
+    </linearGradient>
+    <linearGradient id="whiteUp" x1="71" y1="38" x2="71" y2="62.1" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#DCDCE6" />
+    </linearGradient>
+    <linearGradient id="whiteDown" x1="71" y1="64.9" x2="71" y2="75" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F5F5F7" stop-opacity="0.40" />
+      <stop offset="100%" stop-color="#F5F5F7" stop-opacity="0.11" />
+    </linearGradient>
+  </defs>
+  <g clip-path="url(#squircle)">
+    <rect x="0" y="0" width="108" height="108" fill="url(#bg)" />
+    <rect x="0" y="0" width="108" height="108" fill="url(#glow)" />
+    <circle cx="54" cy="54" r="27" fill="none" stroke="#FFFFFF" stroke-opacity="0.07" stroke-width="0.65" />
+    <circle cx="54" cy="54" r="38" fill="none" stroke="#FFFFFF" stroke-opacity="0.04" stroke-width="0.65" />
+    <g fill="url(#orangeUp)">
+      <rect x="25.9" y="50.6" width="5.2" height="11.5" rx="2.6" />
+      <rect x="34.4" y="40.6" width="5.2" height="21.5" rx="2.6" />
+      <rect x="42.9" y="46.6" width="5.2" height="15.5" rx="2.6" />
+      <rect x="51.4" y="31.1" width="5.2" height="31.0" rx="2.6" />
+    </g>
+    <g fill="url(#orangeDown)">
+      <rect x="25.9" y="64.9" width="5.2" height="5.4" rx="2.6" />
+      <rect x="34.4" y="64.9" width="5.2" height="8.6" rx="2.6" />
+      <rect x="42.9" y="64.9" width="5.2" height="6.6" rx="2.6" />
+      <rect x="51.4" y="64.9" width="5.2" height="12.0" rx="2.6" />
+    </g>
+    <g fill="url(#whiteUp)">
+      <rect x="59.9" y="38.6" width="5.2" height="23.5" rx="2.6" />
+      <rect x="68.4" y="46.1" width="5.2" height="16.0" rx="2.6" />
+      <rect x="76.9" y="52.3" width="5.2" height="9.8" rx="2.6" />
+    </g>
+    <g fill="url(#whiteDown)">
+      <rect x="59.9" y="64.9" width="5.2" height="9.2" rx="2.6" />
+      <rect x="68.4" y="64.9" width="5.2" height="6.8" rx="2.6" />
+      <rect x="76.9" y="64.9" width="5.2" height="5.2" rx="2.6" />
+    </g>
+  </g>
+</svg>

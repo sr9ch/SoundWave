@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Played waveform (active SoundWave Orange gradient) -->
+    <path android:pathData="M25.90,53.20A2.60,2.60 0 0,1 31.10,53.20L31.10,59.50A2.60,2.60 0 0,1 25.90,59.50Z M34.40,43.20A2.60,2.60 0 0,1 39.60,43.20L39.60,59.50A2.60,2.60 0 0,1 34.40,59.50Z M42.90,49.20A2.60,2.60 0 0,1 48.10,49.20L48.10,59.50A2.60,2.60 0 0,1 42.90,59.50Z M51.40,33.70A2.60,2.60 0 0,1 56.60,33.70L56.60,59.50A2.60,2.60 0 0,1 51.40,59.50Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="41"
+                android:startY="31"
+                android:endX="41"
+                android:endY="62.1"
+                android:type="linear">
+                <item android:color="#FFFF8C26" android:offset="0.0" />
+                <item android:color="#FFFF5500" android:offset="0.58" />
+                <item android:color="#FFE03D00" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Played waveform reflection -->
+    <path android:pathData="M25.90,67.50A2.60,2.60 0 0,1 31.10,67.50L31.10,67.70A2.60,2.60 0 0,1 25.90,67.70Z M34.40,67.50A2.60,2.60 0 0,1 39.60,67.50L39.60,70.90A2.60,2.60 0 0,1 34.40,70.90Z M42.90,67.50A2.60,2.60 0 0,1 48.10,67.50L48.10,68.90A2.60,2.60 0 0,1 42.90,68.90Z M51.40,67.50A2.60,2.60 0 0,1 56.60,67.50L56.60,74.30A2.60,2.60 0 0,1 51.40,74.30Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="41"
+                android:startY="64.9"
+                android:endX="41"
+                android:endY="77"
+                android:type="linear">
+                <item android:color="#88FF5500" android:offset="0.0" />
+                <item android:color="#2BFF5500" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Unplayed waveform (crisp Studio White) -->
+    <path android:pathData="M59.90,41.20A2.60,2.60 0 0,1 65.10,41.20L65.10,59.50A2.60,2.60 0 0,1 59.90,59.50Z M68.40,48.70A2.60,2.60 0 0,1 73.60,48.70L73.60,59.50A2.60,2.60 0 0,1 68.40,59.50Z M76.90,54.90A2.60,2.60 0 0,1 82.10,54.90L82.10,59.50A2.60,2.60 0 0,1 76.90,59.50Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="71"
+                android:startY="38"
+                android:endX="71"
+                android:endY="62.1"
+                android:type="linear">
+                <item android:color="#FFFFFFFF" android:offset="0.0" />
+                <item android:color="#FFDCDCE6" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Unplayed waveform reflection -->
+    <path android:pathData="M59.90,67.50A2.60,2.60 0 0,1 65.10,67.50L65.10,71.50A2.60,2.60 0 0,1 59.90,71.50Z M68.40,67.50A2.60,2.60 0 0,1 73.60,67.50L73.60,69.10A2.60,2.60 0 0,1 68.40,69.10Z M76.90,67.50A2.60,2.60 0 0,1 82.10,67.50L82.10,67.50A2.60,2.60 0 0,1 76.90,67.50Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="71"
+                android:startY="64.9"
+                android:endX="71"
+                android:endY="75"
+                android:type="linear">
+                <item android:color="#66F5F5F7" android:offset="0.0" />
+                <item android:color="#1CF5F5F7" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

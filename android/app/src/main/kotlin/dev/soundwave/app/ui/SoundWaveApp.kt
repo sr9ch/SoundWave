@@ -1,0 +1,901 @@
+package dev.soundwave.app.ui
+
+import android.content.Context
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.core.content.edit
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.DynamicFeed
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.LibraryMusic
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.rounded.DynamicFeed
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import dev.soundwave.app.data.WebMutationClient
+import dev.soundwave.app.domain.AppTab
+import dev.soundwave.app.ui.components.MiniPlayerBar
+import dev.soundwave.app.ui.screens.ArtistScreen
+import dev.soundwave.app.ui.screens.FeedScreen
+import dev.soundwave.app.ui.screens.HomeScreen
+import dev.soundwave.app.ui.screens.LibraryScreen
+import dev.soundwave.app.ui.screens.PlaylistScreen
+import dev.soundwave.app.ui.screens.SearchScreen
+import dev.soundwave.app.ui.sheets.AudioLabSheet
+import dev.soundwave.app.ui.sheets.CommentsSheet
+import dev.soundwave.app.ui.sheets.ExportBackupSheet
+import dev.soundwave.app.ui.sheets.NowPlayingScreen
+import dev.soundwave.app.ui.sheets.PairingLoginScreen
+import dev.soundwave.app.ui.sheets.QueueSheet
+import dev.soundwave.app.ui.sheets.TrackInfoSheet
+import dev.soundwave.app.ui.state.ActiveModalSheet
+import dev.soundwave.app.ui.state.SoundWaveUiState
+import dev.soundwave.app.ui.state.SoundWaveViewModel
+import dev.soundwave.app.ui.theme.AccentOrange
+import dev.soundwave.app.ui.theme.BgCanvas
+import dev.soundwave.app.ui.theme.BorderSubtle
+import dev.soundwave.app.ui.theme.MotionTokens
+import dev.soundwave.app.ui.theme.SoundWaveTheme
+import dev.soundwave.app.ui.theme.SurfaceBase
+import dev.soundwave.app.ui.theme.SurfaceElevated
+import dev.soundwave.app.ui.theme.TextMuted
+import dev.soundwave.app.ui.theme.TextPrimary
+
+private const val UI_PREFS = "sc_ui_prefs"
+private const val KEY_LOGIN_DISMISSED = "login_prompt_dismissed"
+
+private class LastValueHolder<T>(var value: T)
+
+@Composable
+fun SoundWaveApp(
+    startWithLogin: Boolean = false,
+    openNowPlayingSignal: Int = 0,
+    onPlaybackStarted: () -> Unit = {},
+) {
+    val context = LocalContext.current.applicationContext
+    val viewModel: SoundWaveViewModel = viewModel(
+        factory = remember(context) { SoundWaveViewModel.Factory(context) },
+    )
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    // Collected as a State object (not delegated) so reading `.value` happens
+    // strictly inside Draw/leaf scopes without recomposing the root app tree!
+    val positionMsState = viewModel.playbackPositionMs.collectAsStateWithLifecycle()
+    val positionMsProvider = remember(positionMsState) { { positionMsState.value } }
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    var showLogin by remember {
+        val dismissedBefore = context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_LOGIN_DISMISSED, false)
+        mutableStateOf(
+            startWithLogin || (!WebMutationClient.hasOfficialSessionHint() && !dismissedBefore),
+        )
+    }
+
+    val lastNowPlayingSignal = remember { LastValueHolder(0) }
+    val lastPlayingState = remember { LastValueHolder(false) }
+    SideEffect {
+        if (openNowPlayingSignal > lastNowPlayingSignal.value && state.currentTrackId != null) {
+            lastNowPlayingSignal.value = openNowPlayingSignal
+            viewModel.openNowPlaying()
+        }
+        if (state.isPlaying && !lastPlayingState.value) {
+            onPlaybackStarted()
+        }
+        lastPlayingState.value = state.isPlaying
+    }
+
+    LaunchedEffect(state.snackbarMessage) {
+        val msg = state.snackbarMessage
+        if (msg != null) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearSnackbar()
+        }
+    }
+
+    BackHandler(
+        enabled = showLogin ||
+            state.activeSheet != ActiveModalSheet.NONE ||
+            state.isNowPlayingOpen ||
+            state.selectedArtist != null ||
+            state.selectedPlaylistId != null,
+    ) {
+        when {
+            showLogin -> {
+                context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit {
+                    putBoolean(KEY_LOGIN_DISMISSED, true)
+                }
+                showLogin = false
+            }
+            state.selectedArtist != null -> viewModel.closeArtist()
+            state.selectedPlaylistId != null -> viewModel.closePlaylist()
+            state.activeSheet != ActiveModalSheet.NONE -> viewModel.dismissSheet()
+            state.isNowPlayingOpen -> viewModel.closeNowPlaying()
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        SoundWaveContent(
+            state = state,
+            positionMsProvider = positionMsProvider,
+            snackbarHostState = snackbarHostState,
+            onSelectTab = viewModel::selectTab,
+            onPlayTrack = viewModel::playTrack,
+            onPlayPlaylist = viewModel::playPlaylist,
+            onTogglePlayPause = viewModel::togglePlayPause,
+            onSkipNext = viewModel::skipNext,
+            onSkipPrevious = viewModel::skipPrevious,
+            onSeekFraction = viewModel::seekToFraction,
+            onSeekMs = viewModel::seekTo,
+            onToggleShuffle = viewModel::toggleShuffle,
+            onCycleRepeat = viewModel::cycleRepeatMode,
+            onToggleLike = viewModel::toggleLike,
+            onToggleRepost = viewModel::toggleRepost,
+            onQueueNext = viewModel::addToQueueNext,
+            onMoveQueueItem = viewModel::moveQueueItem,
+            onRemoveQueueItem = viewModel::removeFromQueue,
+            onClearQueue = viewModel::clearQueue,
+            onToggleAutoplay = viewModel::toggleAutoplayRadio,
+            onSelectFeedFilter = viewModel::setFeedFilter,
+            onSearchQueryChange = viewModel::setSearchQuery,
+            onSubmitSearch = viewModel::submitSearch,
+            onRemoveRecentSearch = viewModel::removeRecentSearch,
+            onSelectSearchTab = viewModel::setSearchTab,
+            onSelectLibrarySection = viewModel::setLibrarySection,
+            onSelectLibrarySort = viewModel::setLibrarySort,
+            onOpenNowPlaying = viewModel::openNowPlaying,
+            onCloseNowPlaying = viewModel::closeNowPlaying,
+            onOpenSheet = viewModel::openSheet,
+            onDismissSheet = viewModel::dismissSheet,
+            onToggleEq = viewModel::toggleEqEnabled,
+            onSelectEqPreset = viewModel::selectEqPreset,
+            onUpdateEqBand = viewModel::updateEqBand,
+            onUpdateSpeed = viewModel::updatePlaybackSpeed,
+            onTogglePitchLock = viewModel::togglePitchLock,
+            onToggleReplayGain = viewModel::toggleReplayGain,
+            onUpdateCrossfade = viewModel::updateCrossfade,
+            onSelectSleepTimer = viewModel::setSleepTimer,
+            onPostComment = viewModel::postTimedComment,
+            exportJsonProvider = viewModel::exportLibraryJsonPreview,
+            onRefreshHome = { viewModel.refreshCatalog(force = true) },
+            onLoginClick = { showLogin = true },
+            onLogout = viewModel::logout,
+            onOpenProfile = viewModel::openMyProfile,
+            onDownloadTrack = viewModel::downloadTrack,
+            onDeleteDownload = viewModel::deleteDownload,
+            onExportDownloads = viewModel::exportDownloads,
+            onCreatePlaylist = viewModel::createPlaylist,
+            onSaveQueueAsPlaylist = viewModel::saveQueueAsPlaylist,
+            onAddTrackToPlaylist = viewModel::addTrackToPlaylist,
+            onOpenArtist = { id, name, handle -> viewModel.openArtist(id, name, handle) },
+            onCloseArtist = viewModel::closeArtist,
+            onToggleFollowArtist = viewModel::toggleFollowArtist,
+            onOpenPlaylist = viewModel::openPlaylist,
+            onClosePlaylist = viewModel::closePlaylist,
+        )
+
+        AnimatedVisibility(
+            visible = showLogin,
+            enter = slideInVertically(MotionTokens.drawerTween(MotionTokens.DURATION_PLAYER_ENTER_MS)) { it / 3 } +
+                fadeIn(MotionTokens.easeOutTween(220)),
+            exit = slideOutVertically(MotionTokens.drawerTween(MotionTokens.DURATION_PLAYER_EXIT_MS)) { it / 3 } +
+                fadeOut(MotionTokens.easeOutTween(180)),
+        ) {
+            PairingLoginScreen(
+                onMobileToken = { token ->
+                    viewModel.loginOfficial(token)
+                    showLogin = false
+                },
+                onClose = {
+                    context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit {
+                        putBoolean(KEY_LOGIN_DISMISSED, true)
+                    }
+                    showLogin = false
+                },
+            )
+        }
+    }
+}
+
+@Composable
+fun SoundWaveContent(
+    state: SoundWaveUiState,
+    positionMsProvider: () -> Long = { state.positionMs },
+    snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
+    onSelectTab: (AppTab) -> Unit = {},
+    onPlayTrack: (String, List<String>?) -> Unit = { _, _ -> },
+    onPlayPlaylist: (String) -> Unit = {},
+    onTogglePlayPause: () -> Unit = {},
+    onSkipNext: () -> Unit = {},
+    onSkipPrevious: () -> Unit = {},
+    onSeekFraction: (Float) -> Unit = {},
+    onSeekMs: (Long) -> Unit = {},
+    onToggleShuffle: () -> Unit = {},
+    onCycleRepeat: () -> Unit = {},
+    onToggleLike: (String) -> Unit = {},
+    onToggleRepost: (String) -> Unit = {},
+    onQueueNext: (String) -> Unit = {},
+    onMoveQueueItem: (Int, Int) -> Unit = { _, _ -> },
+    onRemoveQueueItem: (Int) -> Unit = {},
+    onClearQueue: () -> Unit = {},
+    onToggleAutoplay: () -> Unit = {},
+    onSelectFeedFilter: (dev.soundwave.app.domain.FeedFilter) -> Unit = {},
+    onSearchQueryChange: (String) -> Unit = {},
+    onSubmitSearch: (String) -> Unit = {},
+    onRemoveRecentSearch: (String) -> Unit = {},
+    onSelectSearchTab: (dev.soundwave.app.domain.SearchTab) -> Unit = {},
+    onSelectLibrarySection: (dev.soundwave.app.domain.LibrarySection) -> Unit = {},
+    onSelectLibrarySort: (dev.soundwave.app.domain.LibrarySort) -> Unit = {},
+    onOpenNowPlaying: () -> Unit = {},
+    onCloseNowPlaying: () -> Unit = {},
+    onOpenSheet: (ActiveModalSheet) -> Unit = {},
+    onDismissSheet: () -> Unit = {},
+    onToggleEq: () -> Unit = {},
+    onSelectEqPreset: (dev.soundwave.app.domain.EqPreset) -> Unit = {},
+    onUpdateEqBand: (Int, Float) -> Unit = { _, _ -> },
+    onUpdateSpeed: (Float) -> Unit = {},
+    onTogglePitchLock: () -> Unit = {},
+    onToggleReplayGain: () -> Unit = {},
+    onUpdateCrossfade: (Int) -> Unit = {},
+    onSelectSleepTimer: (dev.soundwave.app.domain.SleepTimerOption) -> Unit = {},
+    onPostComment: (String) -> Unit = {},
+    exportJsonProvider: () -> String = { "{}" },
+    onRefreshHome: () -> Unit = {},
+    onLoginClick: () -> Unit = {},
+    onLogout: () -> Unit = {},
+    onOpenProfile: () -> Unit = {},
+    onDownloadTrack: (String) -> Unit = {},
+    onDeleteDownload: (String) -> Unit = {},
+    onExportDownloads: () -> Unit = {},
+    onCreatePlaylist: (String) -> Unit = {},
+    onSaveQueueAsPlaylist: (String) -> Unit = {},
+    onAddTrackToPlaylist: (String, String) -> Unit = { _, _ -> },
+    onOpenArtist: (String, String?, String?) -> Unit = { _, _, _ -> },
+    onCloseArtist: () -> Unit = {},
+    onToggleFollowArtist: () -> Unit = {},
+    onOpenPlaylist: (String) -> Unit = {},
+    onClosePlaylist: () -> Unit = {},
+) {
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(BgCanvas),
+    ) {
+        val isExpandedWidth = maxWidth >= 600.dp
+        val isPlayerOverlayVisible = state.isNowPlayingOpen && state.currentTrack != null
+        val isDetailOverlayVisible = state.selectedArtist != null || state.selectedPlaylistId != null
+        val backdropScaleState = animateFloatAsState(
+            targetValue = if (isPlayerOverlayVisible) 0.94f else 1f,
+            animationSpec = MotionTokens.drawerTween(MotionTokens.DURATION_PLAYER_ENTER_MS),
+            label = "backdrop_scale",
+        )
+        // Draw a scrim directly instead of setting graphicsLayer.alpha < 1f on the
+        // entire Scaffold tree, avoiding a full-screen offscreen FBO allocation per frame!
+        val backdropScrimState = animateFloatAsState(
+            targetValue = when {
+                isPlayerOverlayVisible -> 0.40f
+                isDetailOverlayVisible -> 0.22f
+                else -> 0f
+            },
+            animationSpec = MotionTokens.easeOutTween(MotionTokens.DURATION_OVERLAY_ENTER_MS),
+            label = "backdrop_scrim",
+        )
+        val backdropShiftState = animateFloatAsState(
+            targetValue = if (isDetailOverlayVisible) -56f else 0f,
+            animationSpec = MotionTokens.drawerTween(MotionTokens.DURATION_OVERLAY_ENTER_MS),
+            label = "backdrop_shift",
+        )
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val s = backdropScaleState.value
+                    scaleX = s
+                    scaleY = s
+                    translationX = backdropShiftState.value
+                }
+                .drawWithContent {
+                    drawContent()
+                    val scrim = backdropScrimState.value
+                    if (scrim > 0.005f) {
+                        drawRect(Color.Black.copy(alpha = scrim))
+                    }
+                },
+        ) {
+        if (isExpandedWidth) {
+            Row(modifier = Modifier.fillMaxSize()) {
+                NavigationRail(
+                    containerColor = SurfaceBase,
+                    contentColor = TextPrimary,
+                    modifier = Modifier.fillMaxHeight(),
+                ) {
+                    AppTab.entries.forEach { tab ->
+                        val selected = state.activeTab == tab
+                        NavigationRailItem(
+                            selected = selected,
+                            onClick = { onSelectTab(tab) },
+                            icon = { Icon(tabIcon(tab, selected), contentDescription = tab.label) },
+                            label = { Text(tab.label) },
+                            colors = NavigationRailItemDefaults.colors(
+                                selectedIconColor = AccentOrange,
+                                selectedTextColor = AccentOrange,
+                                indicatorColor = AccentOrange.copy(alpha = 0.14f),
+                                unselectedIconColor = TextMuted,
+                                unselectedTextColor = TextMuted,
+                            ),
+                        )
+                    }
+                }
+                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    Scaffold(
+                        containerColor = BgCanvas,
+                        snackbarHost = {
+                            SnackbarHost(snackbarHostState) { data ->
+                                Snackbar(snackbarData = data, containerColor = SurfaceElevated, contentColor = TextPrimary)
+                            }
+                        },
+                    ) { innerPadding ->
+                        ActiveTabContent(
+                            state = state,
+                            positionMsProvider = positionMsProvider,
+                            contentPadding = PaddingValues(
+                                top = innerPadding.calculateTopPadding(),
+                                bottom = innerPadding.calculateBottomPadding() + if (state.currentTrack != null) 80.dp else 0.dp,
+                            ),
+                            onPlayTrack = onPlayTrack,
+                            onPlayPlaylist = onPlayPlaylist,
+                            onTogglePlayPause = onTogglePlayPause,
+                            onToggleLike = onToggleLike,
+                            onToggleRepost = onToggleRepost,
+                            onQueueNext = onQueueNext,
+                            onOpenAudioLab = { onOpenSheet(ActiveModalSheet.AUDIO_LAB) },
+                            onRefreshHome = onRefreshHome,
+                            onSelectFeedFilter = onSelectFeedFilter,
+                            onOpenCommentsForTrack = { trackId ->
+                                onPlayTrack(trackId, null)
+                                onOpenSheet(ActiveModalSheet.COMMENTS)
+                            },
+                            onSearchQueryChange = onSearchQueryChange,
+                            onSubmitSearch = onSubmitSearch,
+                            onRemoveRecentSearch = onRemoveRecentSearch,
+                            onSelectSearchTab = onSelectSearchTab,
+                            onSelectLibrarySection = onSelectLibrarySection,
+                            onSelectLibrarySort = onSelectLibrarySort,
+                            onSelectArtistFromLibrary = { id -> onOpenArtist(id, null, null) },
+                            onOpenExportBackup = { onOpenSheet(ActiveModalSheet.EXPORT_BACKUP) },
+                            onExportDownloads = onExportDownloads,
+                            onCreatePlaylist = onCreatePlaylist,
+                            onLoginClick = onLoginClick,
+                            onLogout = onLogout,
+                            onOpenProfile = onOpenProfile,
+                            onOpenArtist = onOpenArtist,
+                            onOpenPlaylist = onOpenPlaylist,
+                        )
+                    }
+                    state.currentTrack?.let { track ->
+                        MiniPlayerBar(
+                            track = track,
+                            isPlaying = state.isPlaying,
+                            positionMsProvider = positionMsProvider,
+                            onExpand = onOpenNowPlaying,
+                            onTogglePlayPause = onTogglePlayPause,
+                            onToggleLike = { onToggleLike(track.id) },
+                            onSkipNext = onSkipNext,
+                            onSkipPrevious = onSkipPrevious,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .navigationBarsPadding()
+                                .padding(12.dp)
+                                .widthIn(max = 420.dp),
+                        )
+                    }
+                }
+            }
+        } else {
+            Scaffold(
+                containerColor = BgCanvas,
+                snackbarHost = {
+                    SnackbarHost(snackbarHostState) { data ->
+                        Snackbar(snackbarData = data, containerColor = SurfaceElevated, contentColor = TextPrimary)
+                    }
+                },
+                bottomBar = {
+                    Column(modifier = Modifier.background(SurfaceBase)) {
+                        AnimatedVisibility(
+                            visible = state.currentTrack != null,
+                            enter = slideInVertically(MotionTokens.easeOutTween(220)) { it / 2 } +
+                                fadeIn(MotionTokens.easeOutTween(180)),
+                            exit = slideOutVertically(MotionTokens.easeOutTween(180)) { it / 2 } +
+                                fadeOut(MotionTokens.easeOutTween(140)),
+                        ) {
+                            state.currentTrack?.let { track ->
+                                MiniPlayerBar(
+                                    track = track,
+                                    isPlaying = state.isPlaying,
+                                    positionMsProvider = positionMsProvider,
+                                    onExpand = onOpenNowPlaying,
+                                    onTogglePlayPause = onTogglePlayPause,
+                                    onToggleLike = { onToggleLike(track.id) },
+                                    onSkipNext = onSkipNext,
+                                    onSkipPrevious = onSkipPrevious,
+                                )
+                            }
+                        }
+                        HorizontalDivider(color = BorderSubtle, thickness = 0.5.dp)
+                        NavigationBar(
+                            containerColor = SurfaceBase,
+                            contentColor = TextPrimary,
+                            tonalElevation = 0.dp,
+                        ) {
+                            AppTab.entries.forEach { tab ->
+                                val selected = state.activeTab == tab
+                                val iconScaleState = animateFloatAsState(
+                                    targetValue = if (selected) 1.14f else 1f,
+                                    animationSpec = MotionTokens.SpringBouncy,
+                                    label = "nav_icon_${tab.name}",
+                                )
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { onSelectTab(tab) },
+                                    icon = {
+                                        Icon(
+                                            imageVector = tabIcon(tab, selected),
+                                            contentDescription = tab.label,
+                                            modifier = Modifier.graphicsLayer {
+                                                val s = iconScaleState.value
+                                                scaleX = s
+                                                scaleY = s
+                                            },
+                                        )
+                                    },
+                                    label = { Text(tab.label) },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = AccentOrange,
+                                        selectedTextColor = AccentOrange,
+                                        indicatorColor = AccentOrange.copy(alpha = 0.14f),
+                                        unselectedIconColor = TextMuted,
+                                        unselectedTextColor = TextMuted,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                },
+            ) { innerPadding ->
+                ActiveTabContent(
+                    state = state,
+                    positionMsProvider = positionMsProvider,
+                    contentPadding = innerPadding,
+                    onPlayTrack = onPlayTrack,
+                    onPlayPlaylist = onPlayPlaylist,
+                    onTogglePlayPause = onTogglePlayPause,
+                    onToggleLike = onToggleLike,
+                    onToggleRepost = onToggleRepost,
+                    onQueueNext = onQueueNext,
+                    onOpenAudioLab = { onOpenSheet(ActiveModalSheet.AUDIO_LAB) },
+                    onRefreshHome = onRefreshHome,
+                    onSelectFeedFilter = onSelectFeedFilter,
+                    onOpenCommentsForTrack = { trackId ->
+                        onPlayTrack(trackId, null)
+                        onOpenSheet(ActiveModalSheet.COMMENTS)
+                    },
+                    onSearchQueryChange = onSearchQueryChange,
+                    onSubmitSearch = onSubmitSearch,
+                    onRemoveRecentSearch = onRemoveRecentSearch,
+                    onSelectSearchTab = onSelectSearchTab,
+                    onSelectLibrarySection = onSelectLibrarySection,
+                    onSelectLibrarySort = onSelectLibrarySort,
+                    onSelectArtistFromLibrary = { id -> onOpenArtist(id, null, null) },
+                    onOpenExportBackup = { onOpenSheet(ActiveModalSheet.EXPORT_BACKUP) },
+                    onExportDownloads = onExportDownloads,
+                    onCreatePlaylist = onCreatePlaylist,
+                    onLoginClick = onLoginClick,
+                    onLogout = onLogout,
+                    onOpenProfile = onOpenProfile,
+                    onOpenArtist = onOpenArtist,
+                    onOpenPlaylist = onOpenPlaylist,
+                )
+            }
+        }
+        }
+
+        // Full-Screen Immersive Now Playing Overlay
+        AnimatedVisibility(
+            visible = isPlayerOverlayVisible,
+            enter = slideInVertically(MotionTokens.drawerTween(MotionTokens.DURATION_PLAYER_ENTER_MS)) { it } +
+                fadeIn(MotionTokens.easeOutTween(160)),
+            exit = slideOutVertically(MotionTokens.drawerTween(MotionTokens.DURATION_PLAYER_EXIT_MS)) { it } +
+                fadeOut(MotionTokens.easeOutTween(130)),
+        ) {
+            NowPlayingScreen(
+                state = state,
+                positionMsProvider = positionMsProvider,
+                onCollapse = onCloseNowPlaying,
+                onTogglePlayPause = onTogglePlayPause,
+                onSkipNext = onSkipNext,
+                onSkipPrevious = onSkipPrevious,
+                onSeekFraction = onSeekFraction,
+                onToggleShuffle = onToggleShuffle,
+                onCycleRepeat = onCycleRepeat,
+                onToggleLike = { state.currentTrackId?.let(onToggleLike) },
+                onOpenSheet = onOpenSheet,
+                onDownload = { state.currentTrackId?.let(onDownloadTrack) },
+                onOpenArtist = onOpenArtist,
+            )
+        }
+
+        // Power-User Modal Sheets
+        when (state.activeSheet) {
+            ActiveModalSheet.AUDIO_LAB -> AudioLabSheet(
+                config = state.audioLab,
+                onDismiss = onDismissSheet,
+                onToggleEq = onToggleEq,
+                onSelectPreset = onSelectEqPreset,
+                onUpdateBand = onUpdateEqBand,
+                onUpdateSpeed = onUpdateSpeed,
+                onTogglePitchLock = onTogglePitchLock,
+                onToggleReplayGain = onToggleReplayGain,
+                onUpdateCrossfade = onUpdateCrossfade,
+                onSelectSleepTimer = onSelectSleepTimer,
+            )
+
+            ActiveModalSheet.QUEUE -> QueueSheet(
+                currentTrack = state.currentTrack,
+                queueTracks = state.queueTracks,
+                autoplayRadio = state.autoplayRadio,
+                onDismiss = onDismissSheet,
+                onPlayFromQueue = { id -> onPlayTrack(id, null) },
+                onMoveItem = onMoveQueueItem,
+                onRemoveItem = onRemoveQueueItem,
+                onClearQueue = onClearQueue,
+                onToggleAutoplay = onToggleAutoplay,
+                onSaveQueueAsPlaylist = onSaveQueueAsPlaylist,
+            )
+
+            ActiveModalSheet.COMMENTS -> CommentsSheet(
+                comments = state.currentComments,
+                positionMsProvider = positionMsProvider,
+                onDismiss = onDismissSheet,
+                onSeekToComment = onSeekMs,
+                onPostComment = onPostComment,
+            )
+
+            ActiveModalSheet.TRACK_INFO -> state.currentTrack?.let { track ->
+                TrackInfoSheet(
+                    track = track,
+                    isDownloading = track.id in state.downloadingTrackIds,
+                    onDismiss = onDismissSheet,
+                    onDownload = { onDownloadTrack(track.id) },
+                    onDeleteDownload = {
+                        onDeleteDownload(track.id)
+                        onDismissSheet()
+                    },
+                    playlists = state.playlists,
+                    onAddToPlaylist = { playlistId ->
+                        onAddTrackToPlaylist(playlistId, track.id)
+                        onDismissSheet()
+                    },
+                )
+            }
+
+            ActiveModalSheet.EXPORT_BACKUP -> {
+                val backupJson = remember(state.tracksById, state.playlists, state.downloads) {
+                    exportJsonProvider()
+                }
+                ExportBackupSheet(
+                    jsonPreview = backupJson,
+                    onDismiss = onDismissSheet,
+                )
+            }
+
+            ActiveModalSheet.NONE -> Unit
+        }
+
+        // Keep last visible Artist / Playlist during exit animation using a non-snapshot holder
+        // so composition never writes to MutableState.
+        val lastArtistHolder = remember { LastValueHolder(state.selectedArtist) }
+        if (state.selectedArtist != null) lastArtistHolder.value = state.selectedArtist
+        AnimatedVisibility(
+            visible = state.selectedArtist != null,
+            enter = slideInHorizontally(MotionTokens.drawerTween(MotionTokens.DURATION_OVERLAY_ENTER_MS)) { it } +
+                fadeIn(MotionTokens.easeOutTween(220)),
+            exit = slideOutHorizontally(MotionTokens.drawerTween(MotionTokens.DURATION_OVERLAY_EXIT_MS)) { it } +
+                fadeOut(MotionTokens.easeOutTween(180)),
+        ) {
+            lastArtistHolder.value?.let { artist ->
+                ArtistScreen(
+                    artist = artist,
+                    tracks = state.artistTracks,
+                    playlists = state.artistPlaylists,
+                    isLoading = state.isArtistLoading,
+                    currentTrackId = state.currentTrackId,
+                    isPlaying = state.isPlaying,
+                    onBack = onCloseArtist,
+                    onToggleFollow = onToggleFollowArtist,
+                    isOwnProfile = state.isOwnProfile,
+                    onPlayTrack = onPlayTrack,
+                    onPlayPlaylist = onPlayPlaylist,
+                    onOpenPlaylist = onOpenPlaylist,
+                    onToggleLike = onToggleLike,
+                    onQueueNext = onQueueNext,
+                )
+            }
+        }
+
+        val activePlaylist = remember(
+            state.selectedPlaylistId,
+            state.playlists,
+            state.artistPlaylists,
+            state.remoteSearchPlaylists,
+        ) {
+            val id = state.selectedPlaylistId ?: return@remember null
+            state.playlists.firstOrNull { it.id == id }
+                ?: state.artistPlaylists.firstOrNull { it.id == id }
+                ?: state.remoteSearchPlaylists.firstOrNull { it.id == id }
+        }
+        val lastPlaylistHolder = remember { LastValueHolder(activePlaylist) }
+        if (activePlaylist != null) lastPlaylistHolder.value = activePlaylist
+        AnimatedVisibility(
+            visible = activePlaylist != null,
+            enter = slideInHorizontally(MotionTokens.drawerTween(MotionTokens.DURATION_OVERLAY_ENTER_MS)) { it } +
+                fadeIn(MotionTokens.easeOutTween(220)),
+            exit = slideOutHorizontally(MotionTokens.drawerTween(MotionTokens.DURATION_OVERLAY_EXIT_MS)) { it } +
+                fadeOut(MotionTokens.easeOutTween(180)),
+        ) {
+            lastPlaylistHolder.value?.let { playlist ->
+                PlaylistScreen(
+                    playlist = playlist,
+                    currentTrackId = state.currentTrackId,
+                    isPlaying = state.isPlaying,
+                    onBack = onClosePlaylist,
+                    onPlayAll = { onPlayPlaylist(playlist.id) },
+                    onPlayTrack = onPlayTrack,
+                    onToggleLike = onToggleLike,
+                    onQueueNext = onQueueNext,
+                    isLoading = state.isPlaylistLoading,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActiveTabContent(
+    state: SoundWaveUiState,
+    positionMsProvider: () -> Long,
+    contentPadding: PaddingValues,
+    onPlayTrack: (String, List<String>?) -> Unit,
+    onPlayPlaylist: (String) -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onToggleLike: (String) -> Unit,
+    onToggleRepost: (String) -> Unit,
+    onQueueNext: (String) -> Unit,
+    onOpenAudioLab: () -> Unit,
+    onRefreshHome: () -> Unit,
+    onSelectFeedFilter: (dev.soundwave.app.domain.FeedFilter) -> Unit,
+    onOpenCommentsForTrack: (String) -> Unit,
+    onSearchQueryChange: (String) -> Unit,
+    onSubmitSearch: (String) -> Unit,
+    onRemoveRecentSearch: (String) -> Unit,
+    onSelectSearchTab: (dev.soundwave.app.domain.SearchTab) -> Unit,
+    onSelectLibrarySection: (dev.soundwave.app.domain.LibrarySection) -> Unit,
+    onSelectLibrarySort: (dev.soundwave.app.domain.LibrarySort) -> Unit,
+    onSelectArtistFromLibrary: (String) -> Unit,
+    onOpenExportBackup: () -> Unit,
+    onExportDownloads: () -> Unit,
+    onCreatePlaylist: (String) -> Unit,
+    onLoginClick: () -> Unit,
+    onLogout: () -> Unit,
+    onOpenProfile: () -> Unit,
+    onOpenArtist: (String, String?, String?) -> Unit,
+    onOpenPlaylist: (String) -> Unit,
+) {
+    AnimatedContent(
+        targetState = state.activeTab,
+        transitionSpec = {
+            val forward = targetState.ordinal >= initialState.ordinal
+            val enter = slideInHorizontally(MotionTokens.easeOutTween(MotionTokens.DURATION_TAB_MS)) {
+                if (forward) it / 10 else -it / 10
+            } + fadeIn(MotionTokens.easeOutTween(MotionTokens.DURATION_TAB_MS))
+            val exit = fadeOut(MotionTokens.easeOutTween(MotionTokens.DURATION_FAST_MS))
+            enter togetherWith exit
+        },
+        label = "tab_transition",
+    ) { tab ->
+    when (tab) {
+        AppTab.HOME -> HomeScreen(
+            state = state,
+            contentPadding = contentPadding,
+            onPlayTrack = onPlayTrack,
+            onPlayPlaylist = onPlayPlaylist,
+            onToggleLike = onToggleLike,
+            onQueueNext = onQueueNext,
+            onOpenAudioLab = onOpenAudioLab,
+            onRefresh = onRefreshHome,
+        )
+
+        AppTab.FEED -> FeedScreen(
+            state = state,
+            positionMsProvider = positionMsProvider,
+            contentPadding = contentPadding,
+            onSelectFilter = onSelectFeedFilter,
+            onPlayTrack = onPlayTrack,
+            onTogglePlayPause = onTogglePlayPause,
+            onToggleLike = onToggleLike,
+            onToggleRepost = onToggleRepost,
+            onQueueNext = onQueueNext,
+            onOpenCommentsForTrack = onOpenCommentsForTrack,
+            onOpenArtist = onOpenArtist,
+            onLoginClick = onLoginClick,
+            onRefresh = onRefreshHome,
+        )
+
+        AppTab.SEARCH -> SearchScreen(
+            state = state,
+            contentPadding = contentPadding,
+            onQueryChange = onSearchQueryChange,
+            onSubmitSearch = onSubmitSearch,
+            onRemoveRecent = onRemoveRecentSearch,
+            onSelectSearchTab = onSelectSearchTab,
+            onPlayTrack = onPlayTrack,
+            onPlayPlaylist = onPlayPlaylist,
+            onToggleLike = onToggleLike,
+            onQueueNext = onQueueNext,
+            onOpenArtist = { id -> onOpenArtist(id, null, null) },
+            onOpenPlaylist = onOpenPlaylist,
+        )
+
+        AppTab.LIBRARY -> LibraryScreen(
+            state = state,
+            contentPadding = contentPadding,
+            onSelectSection = onSelectLibrarySection,
+            onSelectSort = onSelectLibrarySort,
+            onPlayTrack = onPlayTrack,
+            onPlayPlaylist = onPlayPlaylist,
+            onOpenPlaylist = onOpenPlaylist,
+            onSelectArtist = onSelectArtistFromLibrary,
+            onToggleLike = onToggleLike,
+            onQueueNext = onQueueNext,
+            onOpenExportBackup = onOpenExportBackup,
+            onExportDownloads = onExportDownloads,
+            onCreatePlaylist = onCreatePlaylist,
+            onLoginClick = onLoginClick,
+            onLogout = onLogout,
+            onOpenProfile = onOpenProfile,
+        )
+    }
+    }
+}
+
+private fun tabIcon(tab: AppTab, selected: Boolean): ImageVector = when (tab) {
+    AppTab.HOME -> if (selected) Icons.Rounded.Home else Icons.Outlined.Home
+    AppTab.FEED -> if (selected) Icons.Rounded.DynamicFeed else Icons.Outlined.DynamicFeed
+    AppTab.SEARCH -> if (selected) Icons.Rounded.Search else Icons.Outlined.Search
+    AppTab.LIBRARY -> if (selected) Icons.Rounded.LibraryMusic else Icons.Outlined.LibraryMusic
+}
+
+// =========================================================================
+// Compose Previews for Visual Verification (`android preview render`)
+// =========================================================================
+
+private fun samplePreviewState(
+    tab: AppTab = AppTab.HOME,
+    nowPlaying: Boolean = false,
+): SoundWaveUiState = kotlinx.coroutines.runBlocking {
+    val repo = dev.soundwave.app.data.DemoCatalogRepository()
+    val tracks = repo.getAllTracks()
+    SoundWaveUiState(
+        activeTab = tab,
+        tracksById = tracks.associateBy { it.id },
+        homeFeed = repo.getHomeFeed(),
+        feedItems = repo.getFollowingFeed(),
+        playlists = repo.getPlaylists(),
+        artists = repo.getArtists(),
+        genres = repo.getGenreTiles(),
+        commentsByTrack = tracks.associate { it.id to repo.getCommentsForTrack(it.id) },
+        currentTrackId = tracks.firstOrNull()?.id,
+        positionMs = 69_000L,
+        isPlaying = true,
+        isNowPlayingOpen = nowPlaying,
+    )
+}
+
+@Preview(name = "Home_Phone", widthDp = 412, heightDp = 915, showBackground = true, backgroundColor = 0xFF0D0D0F)
+@Composable
+fun PreviewHomePhone() {
+    SoundWaveTheme {
+        SoundWaveContent(state = samplePreviewState(AppTab.HOME))
+    }
+}
+
+@Preview(name = "Feed_Phone", widthDp = 412, heightDp = 915, showBackground = true, backgroundColor = 0xFF0D0D0F)
+@Composable
+fun PreviewFeedPhone() {
+    SoundWaveTheme {
+        SoundWaveContent(state = samplePreviewState(AppTab.FEED))
+    }
+}
+
+@Preview(name = "Search_Phone", widthDp = 412, heightDp = 915, showBackground = true, backgroundColor = 0xFF0D0D0F)
+@Composable
+fun PreviewSearchPhone() {
+    SoundWaveTheme {
+        SoundWaveContent(state = samplePreviewState(AppTab.SEARCH))
+    }
+}
+
+@Preview(name = "Library_Phone", widthDp = 412, heightDp = 915, showBackground = true, backgroundColor = 0xFF0D0D0F)
+@Composable
+fun PreviewLibraryPhone() {
+    SoundWaveTheme {
+        SoundWaveContent(state = samplePreviewState(AppTab.LIBRARY))
+    }
+}
+
+@Preview(name = "NowPlaying_Phone", widthDp = 412, heightDp = 915, showBackground = true, backgroundColor = 0xFF0D0D0F)
+@Composable
+fun PreviewNowPlayingPhone() {
+    SoundWaveTheme {
+        SoundWaveContent(state = samplePreviewState(AppTab.HOME, nowPlaying = true))
+    }
+}
+
+@Preview(name = "Home_Tablet", widthDp = 840, heightDp = 640, showBackground = true, backgroundColor = 0xFF0D0D0F)
+@Composable
+fun PreviewHomeTablet() {
+    SoundWaveTheme {
+        SoundWaveContent(state = samplePreviewState(AppTab.HOME))
+    }
+}

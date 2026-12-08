@@ -1,0 +1,336 @@
+package dev.soundwave.app.ui.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import dev.soundwave.app.domain.TimedComment
+import dev.soundwave.app.domain.formatDuration
+import dev.soundwave.app.ui.theme.AccentOrange
+import dev.soundwave.app.ui.theme.SurfaceElevated
+import dev.soundwave.app.ui.theme.TabularTelemetryStyle
+import dev.soundwave.app.ui.theme.TextPrimary
+import dev.soundwave.app.ui.theme.TextSecondary
+import dev.soundwave.app.ui.theme.WaveformPlayed
+import dev.soundwave.app.ui.theme.WaveformPlayedReflection
+import dev.soundwave.app.ui.theme.WaveformUnplayed
+import dev.soundwave.app.ui.theme.WaveformUnplayedReflection
+
+private data class CommentPin(val fraction: Float, val color: Color)
+
+/**
+ * SoundCloud signature mirrored interactive waveform scrubber.
+ * Supports tap-to-seek, continuous horizontal scrubbing with live timestamp readout,
+ * and spatially clustered timed-comment indicator dots (max ~16 well-spaced markers).
+ */
+@Composable
+fun WaveformScrubber(
+    waveform: List<Float>,
+    positionMsProvider: () -> Long,
+    durationMs: Long,
+    comments: List<TimedComment>,
+    onSeekFraction: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    height: Dp = 74.dp,
+) {
+    var isDragging by remember { mutableStateOf(false) }
+    var dragFraction by remember { mutableFloatStateOf(0f) }
+
+    // Downsample comment markers to well-spaced pins so 200+ comments stay clean.
+    val commentPins = remember(comments, durationMs) {
+        if (durationMs <= 0L || comments.isEmpty()) {
+            emptyList()
+        } else {
+            val minGap = 0.055f
+            val pins = ArrayList<CommentPin>(16)
+            var lastFrac = -1f
+            for (i in comments.indices) {
+                val c = comments[i]
+                val frac = (c.timestampMs.toFloat() / durationMs.toFloat()).coerceIn(0.02f, 0.98f)
+                if (frac - lastFrac >= minGap) {
+                    pins.add(CommentPin(frac, c.avatarColor))
+                    lastFrac = frac
+                    if (pins.size >= 16) break
+                }
+            }
+            pins
+        }
+    }
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(height)
+                .semantics {
+                    contentDescription = "Дорожка перемотки трека, длительность ${formatDuration(durationMs)}"
+                }
+                .pointerInput(waveform, durationMs) {
+                    detectTapGestures { offset ->
+                        val frac = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                        onSeekFraction(frac)
+                    }
+                }
+                .pointerInput(waveform, durationMs) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { offset ->
+                            isDragging = true
+                            dragFraction = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                        },
+                        onHorizontalDrag = { change, _ ->
+                            change.consume()
+                            dragFraction = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
+                        },
+                        onDragEnd = {
+                            onSeekFraction(dragFraction)
+                            isDragging = false
+                        },
+                        onDragCancel = {
+                            isDragging = false
+                        },
+                    )
+                }
+                .drawWithCache {
+                    if (waveform.isEmpty()) {
+                        return@drawWithCache onDrawBehind {}
+                    }
+                    val count = waveform.size
+                    val gap = 2.dp.toPx()
+                    val barWidth = ((size.width - gap * (count - 1)) / count).coerceAtLeast(1.5f)
+                    val halfBar = barWidth * 0.5f
+                    val splitY = size.height * 0.68f
+                    val maxUpperH = splitY - 6.dp.toPx()
+                    val maxLowerH = size.height - splitY - 4.dp.toPx()
+                    val minUpper = 4.dp.toPx()
+                    val minLower = 2.dp.toPx()
+                    val upperGap = 1.dp.toPx() + halfBar
+                    val lowerGap = 1.5.dp.toPx() + halfBar
+                    val outerR = 3.8.dp.toPx()
+                    val innerR = 2.4.dp.toPx()
+                    val playheadPad = 2.dp.toPx()
+                    val dragStroke = 2.2.dp.toPx()
+                    val normalStroke = 1.4.dp.toPx()
+
+                    // Precompute static bar coordinates once per size/waveform change.
+                    val xs = FloatArray(count)
+                    val upperTops = FloatArray(count)
+                    val lowerBottoms = FloatArray(count)
+                    val upperBottom = splitY - upperGap
+                    val lowerTop = splitY + lowerGap
+                    for (idx in 0 until count) {
+                        val amp = waveform[idx].coerceIn(0.12f, 1f)
+                        xs[idx] = idx * (barWidth + gap) + halfBar
+                        val upperH = (amp * maxUpperH).coerceAtLeast(minUpper)
+                        val lowerH = (amp * maxLowerH * 0.72f).coerceAtLeast(minLower)
+                        upperTops[idx] = (splitY - upperH - 1.dp.toPx() + halfBar).coerceAtMost(upperBottom)
+                        lowerBottoms[idx] = (splitY + 1.5.dp.toPx() + lowerH - halfBar).coerceAtLeast(lowerTop)
+                    }
+
+                    onDrawBehind {
+                        val frac = if (isDragging) {
+                            dragFraction
+                        } else if (durationMs > 0L) {
+                            (positionMsProvider().toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                        } else {
+                            0f
+                        }
+                        val playedBars = frac * count
+
+                        for (idx in 0 until count) {
+                            val x = xs[idx]
+                            val isPlayed = idx < playedBars
+                            drawLine(
+                                color = if (isPlayed) WaveformPlayed else WaveformUnplayed,
+                                start = Offset(x, upperTops[idx]),
+                                end = Offset(x, upperBottom),
+                                strokeWidth = barWidth,
+                                cap = StrokeCap.Round,
+                            )
+                            drawLine(
+                                color = if (isPlayed) WaveformPlayedReflection else WaveformUnplayedReflection,
+                                start = Offset(x, lowerTop),
+                                end = Offset(x, lowerBottoms[idx]),
+                                strokeWidth = barWidth,
+                                cap = StrokeCap.Round,
+                            )
+                        }
+
+                        for (i in commentPins.indices) {
+                            val pin = commentPins[i]
+                            val cx = pin.fraction * size.width
+                            drawCircle(
+                                color = Color(0xFF0D0D0F),
+                                radius = outerR,
+                                center = Offset(cx, splitY),
+                            )
+                            drawCircle(
+                                color = pin.color,
+                                radius = innerR,
+                                center = Offset(cx, splitY),
+                            )
+                        }
+
+                        val playheadX = (frac * size.width).coerceIn(1f, size.width - 1f)
+                        drawLine(
+                            color = Color.White,
+                            start = Offset(playheadX, playheadPad),
+                            end = Offset(playheadX, size.height - playheadPad),
+                            strokeWidth = if (isDragging) dragStroke else normalStroke,
+                        )
+                    }
+                },
+        ) {
+            if (isDragging) {
+                val dragMs = (durationMs * dragFraction).toLong()
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .background(SurfaceElevated.copy(alpha = 0.94f), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                ) {
+                    Text(
+                        text = "${formatDuration(dragMs)} / ${formatDuration(durationMs)}",
+                        style = TabularTelemetryStyle,
+                        color = AccentOrange,
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            LiveElapsedTimeLabel(
+                positionMsProvider = positionMsProvider,
+                durationMs = durationMs,
+                isDragging = isDragging,
+                dragFractionProvider = { dragFraction },
+            )
+            Text(
+                text = formatDuration(durationMs),
+                style = TabularTelemetryStyle,
+                color = TextSecondary,
+            )
+        }
+    }
+}
+
+@Composable
+private fun LiveElapsedTimeLabel(
+    positionMsProvider: () -> Long,
+    durationMs: Long,
+    isDragging: Boolean,
+    dragFractionProvider: () -> Float,
+) {
+    val displayedSec by remember(positionMsProvider, durationMs, isDragging, dragFractionProvider) {
+        derivedStateOf {
+            if (isDragging) {
+                ((durationMs * dragFractionProvider()).toLong() / 1000L).coerceAtLeast(0L)
+            } else {
+                (positionMsProvider() / 1000L).coerceAtLeast(0L)
+            }
+        }
+    }
+    Text(
+        text = formatDuration(displayedSec * 1000L),
+        style = TabularTelemetryStyle,
+        color = if (isDragging) AccentOrange else TextPrimary,
+    )
+}
+
+/**
+ * Compact static/live waveform preview for Feed cards.
+ */
+@Composable
+fun MiniWaveformPreview(
+    waveform: List<Float>,
+    progressFractionProvider: () -> Float,
+    modifier: Modifier = Modifier,
+) {
+    val sampled = remember(waveform) {
+        val target = 36
+        if (waveform.size <= target) waveform
+        else List(target) { i -> waveform[(i * waveform.size) / target] }
+    }
+    Box(
+        modifier = modifier.drawWithCache {
+            if (sampled.isEmpty()) {
+                return@drawWithCache onDrawBehind {}
+            }
+            val count = sampled.size
+            val gap = 2.dp.toPx()
+            val barW = ((size.width - gap * (count - 1)) / count).coerceAtLeast(1.8f)
+            val halfBar = barW * 0.5f
+            val midY = size.height * 0.72f
+            val minUpper = 3.dp.toPx()
+            val minLower = 1.5.dp.toPx()
+            val upperBottom = midY - halfBar
+            val lowerTop = midY + 1.dp.toPx() + halfBar
+            val xs = FloatArray(count)
+            val upperTops = FloatArray(count)
+            val lowerBottoms = FloatArray(count)
+            for (idx in 0 until count) {
+                val amp = sampled[idx]
+                xs[idx] = idx * (barW + gap) + halfBar
+                val h = (amp * midY * 0.92f).coerceAtLeast(minUpper)
+                val lower = (amp * (size.height - midY) * 0.7f).coerceAtLeast(minLower)
+                upperTops[idx] = (midY - h + halfBar).coerceAtMost(upperBottom)
+                lowerBottoms[idx] = (midY + 1.dp.toPx() + lower - halfBar).coerceAtLeast(lowerTop)
+            }
+            val unplayedTop = Color.White.copy(alpha = 0.55f)
+            val playedBottom = AccentOrange.copy(alpha = 0.42f)
+            val unplayedBottom = Color.White.copy(alpha = 0.20f)
+
+            onDrawBehind {
+                val playedIdx = progressFractionProvider().coerceIn(0f, 1f) * count
+                for (idx in 0 until count) {
+                    val x = xs[idx]
+                    val played = idx < playedIdx
+                    drawLine(
+                        color = if (played) AccentOrange else unplayedTop,
+                        start = Offset(x, upperTops[idx]),
+                        end = Offset(x, upperBottom),
+                        strokeWidth = barW,
+                        cap = StrokeCap.Round,
+                    )
+                    drawLine(
+                        color = if (played) playedBottom else unplayedBottom,
+                        start = Offset(x, lowerTop),
+                        end = Offset(x, lowerBottoms[idx]),
+                        strokeWidth = barW,
+                        cap = StrokeCap.Round,
+                    )
+                }
+            }
+        },
+    )
+}

@@ -1,0 +1,27 @@
+[package]
+name = "sc-ffi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "UniFFI surface of sc-core for the SoundWave Android client"
+
+[lib]
+name = "sc_ffi"
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+sc-core = { path = "../sc-core" }
+uniffi = { version = "0.29.5", features = ["tokio"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[features]
+cli = ["uniffi/cli"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["cli"]
