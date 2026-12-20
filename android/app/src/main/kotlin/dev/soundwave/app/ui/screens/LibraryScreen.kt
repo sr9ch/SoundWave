@@ -26,6 +26,7 @@ import dev.soundwave.app.ui.components.CreatePlaylistDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -91,6 +92,7 @@ fun LibraryScreen(
     val tracks = remember(
         state.librarySection,
         state.localLikeIds,
+        state.cloudLikeIds,
         state.librarySort,
         state.tracksById,
         state.historyTrackIds,
@@ -382,7 +384,24 @@ fun LibraryScreen(
                         }
                     }
 
-                    if (tracks.isEmpty()) {
+                    val likes = state.librarySection == LibrarySection.LIKED
+                    if (likes && state.isLoadingLikes) {
+                        item(key = "likes_progress") {
+                            LinearProgressIndicator(Modifier.fillMaxWidth(), color = AccentOrange)
+                        }
+                    } else if (likes && state.likesError != null) {
+                        item(key = "likes_error") {
+                            Column(
+                                Modifier.fillMaxWidth().padding(16.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Text(state.likesError, color = TextSecondary, textAlign = TextAlign.Center)
+                                Spacer(Modifier.height(10.dp))
+                                SecondaryButton(text = "Повторить", onClick = { onSelectSection(LibrarySection.LIKED) })
+                            }
+                        }
+                    }
+                    if (tracks.isEmpty() && !(likes && (state.isLoadingLikes || state.likesError != null))) {
                         item(key = "lib_tr_empty", contentType = "empty") {
                             Column(
                                 modifier = Modifier

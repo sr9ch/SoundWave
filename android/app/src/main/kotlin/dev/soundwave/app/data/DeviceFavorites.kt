@@ -18,10 +18,13 @@ interface DeviceFavorites {
     suspend fun write(owner: String, tracks: List<Track>)
 }
 
-internal class FileDeviceFavorites(private val directory: File) : DeviceFavorites {
+internal class FileDeviceFavorites(
+    private val directory: File,
+    private val prefix: String = "favorites",
+) : DeviceFavorites {
     private fun file(owner: String): File {
         require(owner == "guest" || owner.toULongOrNull() != null)
-        return File(directory, "favorites_$owner.json")
+        return File(directory, "${prefix}_$owner.json")
     }
 
     override suspend fun read(owner: String): List<Track> = withContext(Dispatchers.IO) {

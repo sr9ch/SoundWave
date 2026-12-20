@@ -2,13 +2,16 @@ package dev.soundwave.app.ui.state
 
 import dev.soundwave.app.data.DemoCatalogRepository
 import dev.soundwave.app.data.SoundCloudStatusException
-import dev.soundwave.app.data.resolvePreviewUrl
+import dev.soundwave.app.data.StreamUnavailableException
+import dev.soundwave.app.data.resolveMobileMediaUrl
 import dev.soundwave.app.data.playback.AudioPlayer
 import dev.soundwave.app.data.playback.NoopAudioPlayer
 import dev.soundwave.app.domain.CatalogRepository
+import dev.soundwave.app.domain.ChartGenre
 import dev.soundwave.app.domain.SearchResults
 import dev.soundwave.app.domain.TimedComment
 import dev.soundwave.app.domain.Track
+import dev.soundwave.app.domain.TrackRestriction
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -59,6 +62,50 @@ class PlaybackAndCatalogTest {
     private fun model(repository: CatalogRepository) =
         SoundWaveViewModel(repository, player, ioDispatcher = dispatcher)
 
+    @Test fun genreChartUsesServerOrderAndLateResponsesCannotChangeTheSelection() {
+        val hipHop = ChartGenre("hip-hop", "Hip Hop")
+        val house = ChartGenre("house", "House")
+        val pop = ChartGenre("pop", "Pop")
+        val firstRequest = CompletableDeferred<List<Track>>()
+        val vm = model(object : CatalogRepository by demo {
+            override suspend fun getTrending(genre: ChartGenre): List<Track> {
+                val sample = demo.getAllTracks().first()
+                return when (genre) {
+                    hipHop -> firstRequest.await()
+                    house -> listOf("new", "second", "new").map { sample.copy(id = it, genre = "custom") }
+                    else -> error("offline")
+                }
+            }
+        })
+        val home = vm.uiState.value.homeFeed
+        vm.selectChartGenre(hipHop)
+        assertEquals(GenreChart(hipHop), vm.uiState.value.genreChart)
+        vm.selectChartGenre(house)
+        firstRequest.complete(emptyList())
+        assertEquals(GenreChart(house, listOf("new", "second")), vm.uiState.value.genreChart)
+        assertEquals("custom", vm.uiState.value.tracksById["new"]?.genre)
+        vm.selectChartGenre(pop)
+        assertEquals(GenreChart(pop, emptyList()), vm.uiState.value.genreChart)
+        vm.selectChartGenre(null)
+        assertNull(vm.uiState.value.genreChart)
+        assertEquals(home, vm.uiState.value.homeFeed)
+    }
+
+    @Test fun chartKeepsProtectedPositionButPlaybackSkipsIt() {
+        val vm = model(object : CatalogRepository by demo {
+            override suspend fun getTrending(genre: ChartGenre): List<Track> {
+                val sample = demo.getAllTracks().first()
+                return listOf(sample.copy(id = "one"), sample.copy(id = "two", restriction = TrackRestriction.UNSUPPORTED),
+                    sample.copy(id = "three"))
+            }
+        })
+        vm.selectChartGenre(ChartGenre("hip-hop", "Hip Hop"))
+        val ids = vm.uiState.value.genreChart!!.trackIds!!
+        assertEquals(listOf("one", "two", "three"), ids)
+        vm.playTrack("one", ids)
+        assertEquals(listOf("three"), vm.uiState.value.queueTrackIds)
+    }
+
     @Test fun libraryLoadsWithoutHomeAndKeepsPlaylistsOnRefreshFailure() {
         val home = CompletableDeferred<List<Track>>()
         var fail = false
@@ -101,7 +148,7 @@ class PlaybackAndCatalogTest {
     @Test fun savedPlaylistRemainsReadOnlyAfterLoadingTracks() {
         val vm = model(object : CatalogRepository by demo {
             override suspend fun getPlaylists() = listOf(
-                demo.getPlaylists().first().copy(canEdit = false, isPartial = true, artworkUrl = "cover"),
+                demo.getPlaylists().first().copy(canEdit = false, isPartial = true, isPersonalized = true, artworkUrl = "cover"),
             )
             override suspend fun getPlaylist(playlistId: String) =
                 demo.getPlaylists().first().copy(isPartial = false, artworkUrl = null)
@@ -110,6 +157,7 @@ class PlaybackAndCatalogTest {
         val loaded = vm.uiState.value.playlists.single()
         assertFalse(loaded.isPartial)
         assertFalse(loaded.canEdit)
+        assertTrue(loaded.isPersonalized)
         assertEquals("cover", loaded.artworkUrl)
     }
 
@@ -167,6 +215,24 @@ class PlaybackAndCatalogTest {
         assertTrue(vm.uiState.value.queueTrackIds.isEmpty())
     }
 
+    @Test fun playbackFailuresOnlyReportRegionWhenConfirmedByTheProvider() {
+        val vm = model(object : CatalogRepository by demo {
+            override suspend fun getStreamUrl(trackId: String): String = when (trackId) {
+                "t1" -> throw StreamUnavailableException(TrackRestriction.REGION)
+                "t2" -> throw SoundCloudStatusException(403)
+                else -> throw java.io.IOException()
+            }
+        })
+        vm.playTrack("t1")
+        assertEquals(TrackRestriction.REGION.label, vm.uiState.value.snackbarMessage)
+        vm.playTrack("t2")
+        assertEquals("SoundCloud не разрешил воспроизведение", vm.uiState.value.snackbarMessage)
+        vm.playTrack("t3")
+        assertTrue(vm.uiState.value.snackbarMessage.orEmpty().contains("Нет связи"))
+        assertFalse(vm.uiState.value.isPlaying)
+        assertNull(player.media)
+    }
+
     @Test fun historyKeepsFullTrackQueuesSeparateFromPreviews() {
         val vm = model(object : CatalogRepository by demo {
             override suspend fun getAllTracks() = demo.getAllTracks().map { it.copy(isPreview = it.id == "t2") }
@@ -180,13 +246,13 @@ class PlaybackAndCatalogTest {
     @Test fun previewRetriesMissingFormatsButStopsOnDeniedAccessOrRateLimit() = runBlocking {
         val paths = listOf("progressive", "hls")
         for (error in listOf(SoundCloudStatusException(404), SoundCloudStatusException(410), java.io.IOException())) {
-            val result = resolvePreviewUrl(paths) { if (it == "progressive") throw error else "clip" }
+            val result = resolveMobileMediaUrl(paths) { if (it == "progressive") throw error else "clip" }
             assertEquals("clip", result)
         }
         for (status in listOf(401, 403, 429)) {
             val attempts = mutableListOf<String>()
             val failure = runCatching {
-                resolvePreviewUrl(paths) { attempts.add(it); throw SoundCloudStatusException(status) }
+                resolveMobileMediaUrl(paths) { attempts.add(it); throw SoundCloudStatusException(status) }
             }.exceptionOrNull()
             assertEquals(status, (failure as SoundCloudStatusException).status)
             assertEquals(listOf("progressive"), attempts)
@@ -348,5 +414,25 @@ class PlaybackAndCatalogTest {
         assertNull(vm.uiState.value.selectedArtist)
         assertFalse(vm.uiState.value.tracksById.getValue("t1").isReposted)
         assertTrue(vm.uiState.value.playlists.none { it.id == "late" })
+    }
+
+    @Test fun unavailableLikeDoesNotInterruptMusicOrStopTheQueue() {
+        val vm = model(object : CatalogRepository by demo {
+            override suspend fun getAllTracks() = demo.getAllTracks().map {
+                if (it.id == "t2") it.copy(isLiked = true, restriction = TrackRestriction.REGION) else it
+            }
+            override suspend fun getRelatedTracks(trackId: String) = demo.getAllTracks().filter { it.id == "t2" }
+            override suspend fun getStreamUrl(trackId: String) = trackId
+        })
+        vm.playTrack("t1", listOf("t1", "t2", "t3"))
+        vm.playTrack("t2")
+        assertEquals("t1", player.media)
+        assertEquals("t1", vm.uiState.value.currentTrackId)
+        assertEquals("Недоступно в вашей стране", vm.uiState.value.snackbarMessage)
+        assertTrue(vm.uiState.value.libraryTracks.any { it.id == "t2" })
+        vm.addToQueueNext("t2")
+        assertEquals(listOf("t3"), vm.uiState.value.queueTrackIds)
+        vm.skipNext()
+        assertEquals("t3", player.media)
     }
 }

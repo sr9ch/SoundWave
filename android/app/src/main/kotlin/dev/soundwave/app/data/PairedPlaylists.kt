@@ -2,6 +2,7 @@ package dev.soundwave.app.data
 
 import android.util.Log
 import dev.soundwave.app.domain.Playlist
+import dev.soundwave.app.domain.TrackRestriction
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -15,17 +16,23 @@ import java.io.IOException
 private val regularUrn = Regex("soundcloud:playlists:[1-9][0-9]*")
 private val systemId = Regex("soundcloud:system-playlists:[A-Za-z0-9._:-]+")
 private val previewRoute = Regex("/media/[^/]+/[^/]+/preview/(progressive|hls)")
+private val fullRoute = Regex("/media/[^/]+/[^/]+/stream/(progressive|hls)")
 
-/** Only explicit excerpts from the paired mobile API can enter the preview player. */
-internal fun JSONObject.previewPaths(): List<String> {
-    if (optBoolean("blocked") || optString("policy").equals("BLOCK", true)) return emptyList()
-    if (!optBoolean("snipped") && !optString("policy").equals("SNIP", true)) return emptyList()
+internal class StreamUnavailableException(val reason: TrackRestriction) : Exception(reason.name)
+
+/** Only use formats explicitly returned by the account API, never rewrite a preview into a stream. */
+internal fun JSONObject.previewPaths(): List<String> =
+    if (trackRestriction() == TrackRestriction.PREVIEW_ONLY) mediaPaths(preview = true) else emptyList()
+
+private fun JSONObject.mediaPaths(preview: Boolean): List<String> {
+    val route = if (preview) previewRoute else fullRoute
     val formats = optJSONObject("media")?.optJSONArray("transcodings") ?: return emptyList()
     return (0 until formats.length()).mapNotNull { i ->
-        val item = formats.optJSONObject(i)?.takeIf { it.optBoolean("snipped") } ?: return@mapNotNull null
+        val item = formats.optJSONObject(i) ?: return@mapNotNull null
+        if (item.optBoolean("snipped") != preview) return@mapNotNull null
         val url = item.optString("url").toHttpUrlOrNull() ?: return@mapNotNull null
         if (!url.isHttps || url.host != "api-mobile.soundcloud.com" || url.port != 443 ||
-            !previewRoute.matches(url.encodedPath) ||
+            !route.matches(url.encodedPath) ||
             item.optJSONObject("format")?.optString("protocol") != url.pathSegments.last()
         ) return@mapNotNull null
         url.encodedPath + (url.encodedQuery?.let { "?$it" } ?: "")
@@ -56,7 +63,10 @@ internal class PairedPlaylists(
             // Posts and likes contain references, not playlists. Resolve the owner's sets first:
             // a failure reading likes or a later batch must not discard the private playlists.
             val own = loadPostedPlaylists(library)
-            loadMetadata(savedUrns() - own, library, owned = false)
+            val saved = likedUrns("playlists", mobilePost).filterTo(linkedSetOf()) {
+                regularUrn.matches(it) || systemId.matches(it)
+            }
+            loadMetadata(saved - own, library, owned = false)
             return library.values.toList()
         } catch (e: Exception) {
             if (!e.isReadFailure()) throw e
@@ -93,37 +103,6 @@ internal class PairedPlaylists(
             // Resolve this page before a later request can fail or be throttled.
             loadMetadata(newUrns, library, owned = true)
             path = page.nextMobilePath(route) ?: break
-        }
-        return urns
-    }
-
-    // A snapshot with no local likes asks for the server's full set of changes. This is a
-    // read, not a series of like/unlike mutations. Apply removals before fetching metadata.
-    private suspend fun savedUrns(): Set<String> {
-        val urns = linkedSetOf<String>()
-        val body = JSONObject("""{"snapshot":{"likes":{"playlists":[]}}}""")
-        val visited = mutableSetOf<String>()
-        var route = "/you/update_collections/v2"
-        while (true) {
-            currentCoroutineContext().ensureActive()
-            val response = mobilePost(route, body.toString())
-            if (response.status in listOf(404, 405) && route.endsWith("v2")) {
-                route = "/you/update_collections/v3"
-                continue
-            }
-            val page = response.jsonObject()
-            val likes = page.getJSONObject("collections_updates").getJSONObject("likes").getJSONArray("playlists")
-            for (i in 0 until likes.length()) {
-                val change = likes.optJSONObject(i) ?: continue
-                val urn = change.playlistUrn() ?: continue
-                when (change.optString("action").uppercase()) {
-                    "ADD" -> urns.add(urn)
-                    "REMOVE" -> urns.remove(urn)
-                }
-            }
-            val next = page.optJSONObject("cursor")?.optJSONObject("playlists") ?: break
-            if (!visited.add(next.toString())) break
-            body.put("cursor", JSONObject().put("playlists", next))
         }
         return urns
     }
@@ -187,19 +166,24 @@ internal class PairedPlaylists(
         return playlist.copy(isPartial = false, unavailableTrackCount = tracks.length() - playlist.tracks.size)
     }
 
-    private suspend fun fetchTracks(ids: List<Long>): Any {
-        val urns = ids.map { "soundcloud:tracks:$it" }
-        val body = JSONObject().put("urns", JSONArray(urns)).toString()
-        return mobilePost("/tracks/fetch", body).json()
-    }
+    private suspend fun fetchTracks(ids: List<Long>) = fetchMobileTracks(ids, mobilePost)
 
-    suspend fun previewPaths(id: Long): List<String> {
-        val rows = fetchTracks(listOf(id)).collection()
+    private suspend fun mobileTrack(id: Long): JSONObject? {
+        val rows = fetchTracks(listOf(id))
         for (i in 0 until rows.length()) {
             val track = rows.optJSONObject(i) ?: continue
-            if (track.trackId() == id) return track.previewPaths()
+            if (track.trackId() == id) return track
         }
-        return emptyList()
+        return null
+    }
+
+    suspend fun previewPaths(id: Long): List<String> = mobileTrack(id)?.previewPaths().orEmpty()
+
+    suspend fun fullStreamPaths(id: Long): List<String> {
+        val track = mobileTrack(id) ?: throw StreamUnavailableException(TrackRestriction.MISSING)
+        track.trackRestriction()?.let { throw StreamUnavailableException(it) }
+        if (track.optString("policy").uppercase() !in setOf("ALLOW", "MONETIZE")) return emptyList()
+        return track.mediaPaths(preview = false)
     }
 
     // Rebuild pagination on the original resource. Never forward a supplied URL, client ID,

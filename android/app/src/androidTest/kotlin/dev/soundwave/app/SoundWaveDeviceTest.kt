@@ -210,6 +210,19 @@ class SoundWaveDeviceTest {
     }
 
     @Test
+    fun playlistMiniPlayerExpandsAndReturnsToTheSamePlaylist() {
+        compose.runOnIdle {
+            model.openPlaylist("repeated")
+            model.playTrack("t2")
+        }
+        compose.onNodeWithContentDescription("Следующий трек").assertIsDisplayed()
+        compose.onAllNodesWithText(state.currentTrack!!.title).onLast().assertIsDisplayed().performClick()
+        compose.onNodeWithContentDescription("Свернуть плеер").assertIsDisplayed().performClick()
+        compose.onNodeWithContentDescription("Следующий трек").assertIsDisplayed()
+        compose.runOnIdle { assertEquals("repeated", state.selectedPlaylistId) }
+    }
+
+    @Test
     fun followAndUnfollowArtist() {
         compose.runOnIdle { model.openArtist("a1") }
         tapText("Подписаться")

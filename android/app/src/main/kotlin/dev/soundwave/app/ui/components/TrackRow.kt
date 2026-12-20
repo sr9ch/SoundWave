@@ -149,7 +149,7 @@ fun TrackRow(
                     "$label · ${formatDuration(track.durationMs)}"
                 }
                 Text(
-                    text = telemetryText,
+                    text = if (track.isAvailable) telemetryText else track.restriction!!.label,
                     style = MaterialTheme.typography.bodySmall,
                     color = if (track.isPreview) TextSecondary else TextMuted,
                     maxLines = 1,
@@ -157,7 +157,7 @@ fun TrackRow(
             }
         }
 
-        if (!track.isPreview) {
+        if (track.isAvailable && !track.isPreview) {
             IconButton(
                 onClick = onQueueNext,
                 modifier = Modifier.size(48.dp),

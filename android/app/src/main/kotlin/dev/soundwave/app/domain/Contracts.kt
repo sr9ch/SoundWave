@@ -23,8 +23,12 @@ interface CatalogRepository {
     /** A provider-authorized excerpt. Never cache or download it as a full track. */
     suspend fun getPreviewUrl(trackId: String): String? = null
 
+    /** Newest first. Null means this source has no separate cloud library (e.g. previews). */
+    suspend fun getLikedTracks(): List<Track>? = null
+
     suspend fun getAllTracks(): List<Track>
     suspend fun getHomeFeed(): HomeFeedData
+    suspend fun getTrending(genre: ChartGenre): List<Track> = emptyList()
     suspend fun getFollowingFeed(): List<FeedItem>
     suspend fun getPlaylists(): List<Playlist>
     suspend fun getArtists(): List<ArtistSummary>

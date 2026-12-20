@@ -3,6 +3,8 @@ package dev.soundwave.app
 import android.content.Context
 import android.media.AudioManager
 import android.net.Uri
+import androidx.activity.ComponentActivity
+import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.soundwave.app.data.playback.AudioPlayer
@@ -38,6 +40,14 @@ class NativePlaybackTest {
     @Test fun silentLocalTrackSeeksWhileBindingAndFinishes() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         assumeFalse("Avoid interrupting other music", context.getSystemService(AudioManager::class.java).isMusicActive)
+        // Android 15+ denies audio focus to a background test process. Exercise the same
+        // foreground playback start as a tap in the app, without opening a real account.
+        ActivityScenario.launch(ComponentActivity::class.java).use {
+            playSilentTrack(context)
+        }
+    }
+
+    private fun playSilentTrack(context: Context) {
         val file = File.createTempFile("silence", ".wav", context.cacheDir)
         try {
             // 2 seconds of silent PCM, mono, 8 kHz, 16 bits.

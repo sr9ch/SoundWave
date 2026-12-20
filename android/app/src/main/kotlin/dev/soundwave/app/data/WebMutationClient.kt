@@ -432,9 +432,9 @@ object WebMutationClient {
         Result(response.code, text)
     }
 
-    // Let OkHttp follow the authorized preview redirect, then pass only the CDN URL to Media3.
+    // Let OkHttp follow the authorized media redirect, then pass only the CDN URL to Media3.
     // Never read a progressive audio response as text or pass account headers to the player.
-    internal suspend fun previewUrl(path: String): String? = withOfficialResponse("GET", path, null) { response ->
+    internal suspend fun mediaUrl(path: String): String? = withOfficialResponse("GET", path, null) { response ->
         if (!response.isSuccessful) throw SoundCloudStatusException(response.code)
         val body = response.body
         val target = if (body?.contentType()?.subtype == "json") {

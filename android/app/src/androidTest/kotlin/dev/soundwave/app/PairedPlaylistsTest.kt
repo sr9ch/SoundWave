@@ -3,6 +3,8 @@ package dev.soundwave.app
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.soundwave.app.data.PairedPlaylists
 import dev.soundwave.app.data.previewPaths
+import dev.soundwave.app.data.StreamUnavailableException
+import dev.soundwave.app.domain.TrackRestriction
 import dev.soundwave.app.data.SoundCloudStatusException
 import dev.soundwave.app.data.WebMutationClient.Result
 import kotlinx.coroutines.CancellationException
@@ -216,6 +218,31 @@ class PairedPlaylistsTest {
         assertTrue(JSONObject(track).put("blocked", true).previewPaths().isEmpty())
         assertTrue(JSONObject(track.replace("api-mobile.soundcloud.com", "other.example")).previewPaths().isEmpty())
         assertTrue(JSONObject(track.replace("/preview/", "/stream/")).previewPaths().isEmpty())
+    }
+
+    @Test fun accountStreamsOnlyUseAuthorizedFullFormatsForTheRequestedTrack() = runBlocking {
+        val track = JSONObject("""{"id":7,"policy":"ALLOW","media":{"transcodings":[
+            {"format":{"protocol":"hls"},"url":"https://api-mobile.soundcloud.com/media/7/abc/stream/hls"},
+            {"format":{"protocol":"ctr-hls"},"url":"https://api-mobile.soundcloud.com/media/7/ctr/stream/hls"},
+            {"format":{"protocol":"hls"},"url":"https://other.example/media/7/abc/stream/hls"},
+            {"format":{"protocol":"hls"},"url":"https://api-mobile.soundcloud.com/media/7/abc/preview/hls"},
+            {"snipped":true,"format":{"protocol":"hls"},"url":"https://api-mobile.soundcloud.com/media/7/clip/stream/hls"}
+        ]}}""")
+        val source = paired(get = { error("Unexpected GET") }, post = { path, _ ->
+            assertEquals("/tracks/fetch", path)
+            Result(200, """{"collection":[$track]}""")
+        })
+        assertEquals(listOf("/media/7/abc/stream/hls"), source.fullStreamPaths(7))
+        assertTrue(source.previewPaths(7).isEmpty())
+        suspend fun restriction(id: Long) = (runCatching { source.fullStreamPaths(id) }
+            .exceptionOrNull() as StreamUnavailableException).reason
+        assertEquals(TrackRestriction.MISSING, restriction(8))
+        track.put("policy", "SNIP")
+        assertEquals(TrackRestriction.PREVIEW_ONLY, restriction(7))
+        track.put("policy", "BLOCK")
+        assertEquals(TrackRestriction.BLOCKED, restriction(7))
+        track.put("policy", "ALLOW").put("geo_blocked", true)
+        assertEquals(TrackRestriction.REGION, restriction(7))
     }
 
     @Test fun pairedStationUsesItsFullUrn() = runBlocking {

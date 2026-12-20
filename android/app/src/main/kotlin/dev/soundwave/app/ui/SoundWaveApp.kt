@@ -84,6 +84,7 @@ import dev.soundwave.app.update.UpdateHost
 import dev.soundwave.app.update.UpdateViewModel
 import dev.soundwave.app.data.WebMutationClient
 import dev.soundwave.app.domain.AppTab
+import dev.soundwave.app.domain.ChartGenre
 import dev.soundwave.app.ui.components.MiniPlayerBar
 import dev.soundwave.app.ui.components.CreatePlaylistDialog
 import dev.soundwave.app.ui.screens.ArtistScreen
@@ -194,9 +195,9 @@ fun SoundWaveApp(
                 showLogin = false
             }
             state.activeSheet != ActiveModalSheet.NONE -> viewModel.dismissSheet()
+            state.isNowPlayingOpen -> viewModel.closeNowPlaying()
             state.selectedPlaylistId != null -> viewModel.closePlaylist()
             state.selectedArtist != null -> viewModel.closeArtist()
-            state.isNowPlayingOpen -> viewModel.closeNowPlaying()
             state.activeTab == AppTab.LIBRARY -> viewModel.closeLibrarySection()
             state.activeTab == AppTab.SEARCH -> viewModel.setSearchQuery("")
         }
@@ -248,6 +249,7 @@ fun SoundWaveApp(
             onPostComment = viewModel::postTimedComment,
             exportJsonProvider = viewModel::exportLibraryJsonPreview,
             onRefreshHome = { viewModel.refreshCatalog(force = true) },
+            onChartGenre = viewModel::selectChartGenre,
             onLoginClick = { showLogin = true },
             onLogout = viewModel::logout,
             onOpenProfile = viewModel::openMyProfile,
@@ -339,6 +341,7 @@ fun SoundWaveContent(
     onPostComment: (String) -> Unit = {},
     exportJsonProvider: () -> String = { "{}" },
     onRefreshHome: () -> Unit = {},
+    onChartGenre: (ChartGenre?) -> Unit = {},
     onLoginClick: () -> Unit = {},
     onLogout: () -> Unit = {},
     onOpenProfile: () -> Unit = {},
@@ -373,6 +376,21 @@ fun SoundWaveContent(
                     onCreatePlaylist(title)
                 },
             )
+        }
+        val miniPlayer: @Composable (Modifier) -> Unit = { barModifier ->
+            state.currentTrack?.let { track ->
+                MiniPlayerBar(
+                    track = track,
+                    isPlaying = state.isPlaying,
+                    positionMsProvider = positionMsProvider,
+                    onExpand = onOpenNowPlaying,
+                    onTogglePlayPause = onTogglePlayPause,
+                    onToggleLike = { onToggleLike(track.id) },
+                    onSkipNext = onSkipNext,
+                    onSkipPrevious = onSkipPrevious,
+                    modifier = barModifier,
+                )
+            }
         }
         val isExpandedWidth = maxWidth >= 600.dp
         val isPlayerOverlayVisible = state.isNowPlayingOpen && state.currentTrack != null
@@ -471,6 +489,7 @@ fun SoundWaveContent(
                             onQueueNext = onQueueNext,
                             onOpenAudioLab = { onOpenSheet(ActiveModalSheet.AUDIO_LAB) },
                             onRefreshHome = onRefreshHome,
+                            onChartGenre = onChartGenre,
                             onSelectFeedFilter = onSelectFeedFilter,
                             onOpenCommentsForTrack = { trackId ->
                                 if (state.currentTrackId != trackId) onPlayTrack(trackId, null)
@@ -497,23 +516,9 @@ fun SoundWaveContent(
                             onOpenPlaylist = onOpenPlaylist,
                         )
                     }
-                    state.currentTrack?.let { track ->
-                        MiniPlayerBar(
-                            track = track,
-                            isPlaying = state.isPlaying,
-                            positionMsProvider = positionMsProvider,
-                            onExpand = onOpenNowPlaying,
-                            onTogglePlayPause = onTogglePlayPause,
-                            onToggleLike = { onToggleLike(track.id) },
-                            onSkipNext = onSkipNext,
-                            onSkipPrevious = onSkipPrevious,
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .navigationBarsPadding()
-                                .padding(12.dp)
-                                .widthIn(max = 420.dp),
-                        )
-                    }
+                    miniPlayer(
+                        Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(12.dp).widthIn(max = 420.dp),
+                    )
                 }
             }
         } else {
@@ -528,18 +533,7 @@ fun SoundWaveContent(
                             exit = slideOutVertically(MotionTokens.easeOutTween(180)) { it / 2 } +
                                 fadeOut(MotionTokens.easeOutTween(140)),
                         ) {
-                            state.currentTrack?.let { track ->
-                                MiniPlayerBar(
-                                    track = track,
-                                    isPlaying = state.isPlaying,
-                                    positionMsProvider = positionMsProvider,
-                                    onExpand = onOpenNowPlaying,
-                                    onTogglePlayPause = onTogglePlayPause,
-                                    onToggleLike = { onToggleLike(track.id) },
-                                    onSkipNext = onSkipNext,
-                                    onSkipPrevious = onSkipPrevious,
-                                )
-                            }
+                            miniPlayer(Modifier)
                         }
                         HorizontalDivider(color = BorderSubtle, thickness = 0.5.dp)
                         SoundWaveNavigation(state.activeTab, onSelectTab, onCreateClick)
@@ -558,6 +552,7 @@ fun SoundWaveContent(
                     onQueueNext = onQueueNext,
                     onOpenAudioLab = { onOpenSheet(ActiveModalSheet.AUDIO_LAB) },
                     onRefreshHome = onRefreshHome,
+                    onChartGenre = onChartGenre,
                     onSelectFeedFilter = onSelectFeedFilter,
                     onOpenCommentsForTrack = { trackId ->
                         if (state.currentTrackId != trackId) onPlayTrack(trackId, null)
@@ -587,10 +582,70 @@ fun SoundWaveContent(
         }
         }
 
+        // Keep last visible Artist / Playlist during exit animation using a non-snapshot holder
+        // so composition never writes to MutableState.
+        val lastArtistHolder = remember { LastValueHolder(state.selectedArtist) }
+        if (state.selectedArtist != null) lastArtistHolder.value = state.selectedArtist
+        AnimatedVisibility(
+            visible = state.selectedArtist != null,
+            modifier = if (activePlaylist != null || isPlayerOverlayVisible) Modifier.clearAndSetSemantics { } else Modifier,
+            enter = slideInHorizontally(MotionTokens.drawerTween(MotionTokens.DURATION_OVERLAY_ENTER_MS)) { it } +
+                fadeIn(MotionTokens.easeOutTween(220)),
+            exit = slideOutHorizontally(MotionTokens.drawerTween(MotionTokens.DURATION_OVERLAY_EXIT_MS)) { it } +
+                fadeOut(MotionTokens.easeOutTween(180)),
+        ) {
+            lastArtistHolder.value?.let { artist ->
+                ArtistScreen(
+                    artist = artist,
+                    tracks = state.artistTracks.map { state.tracksById[it.id] ?: it },
+                    playlists = state.artistPlaylists,
+                    isLoading = state.isArtistLoading,
+                    currentTrackId = state.currentTrackId,
+                    isPlaying = state.isPlaying,
+                    onBack = onCloseArtist,
+                    onToggleFollow = onToggleFollowArtist,
+                    isOwnProfile = state.isOwnProfile,
+                    onPlayTrack = onPlayTrack,
+                    onPlayPlaylist = onPlayPlaylist,
+                    onOpenPlaylist = onOpenPlaylist,
+                    onToggleLike = onToggleLike,
+                    onQueueNext = onQueueNext,
+                )
+            }
+        }
+
+        val lastPlaylistHolder = remember { LastValueHolder(activePlaylist) }
+        if (activePlaylist != null) lastPlaylistHolder.value = activePlaylist
+        AnimatedVisibility(
+            visible = activePlaylist != null,
+            modifier = if (isPlayerOverlayVisible) Modifier.clearAndSetSemantics { } else Modifier,
+            enter = slideInHorizontally(MotionTokens.drawerTween(MotionTokens.DURATION_OVERLAY_ENTER_MS)) { it } +
+                fadeIn(MotionTokens.easeOutTween(220)),
+            exit = slideOutHorizontally(MotionTokens.drawerTween(MotionTokens.DURATION_OVERLAY_EXIT_MS)) { it } +
+                fadeOut(MotionTokens.easeOutTween(180)),
+        ) {
+            lastPlaylistHolder.value?.let { playlist ->
+                Column(Modifier.fillMaxSize().background(BgCanvas).navigationBarsPadding()) {
+                    PlaylistScreen(
+                        modifier = Modifier.weight(1f),
+                        playlist = playlist.copy(tracks = playlist.tracks.map { state.tracksById[it.id] ?: it }),
+                        currentTrackId = state.currentTrackId,
+                        isPlaying = state.isPlaying,
+                        onBack = onClosePlaylist,
+                        onPlayAll = { onPlayPlaylist(playlist.id) },
+                        onPlayTrack = onPlayTrack,
+                        onToggleLike = onToggleLike,
+                        onQueueNext = onQueueNext,
+                        isLoading = state.isPlaylistLoading,
+                    )
+                    miniPlayer(Modifier)
+                }
+            }
+        }
+
         // Full-Screen Immersive Now Playing Overlay
         AnimatedVisibility(
             visible = isPlayerOverlayVisible,
-            modifier = if (isDetailOverlayVisible) Modifier.clearAndSetSemantics { } else Modifier,
             enter = slideInVertically(MotionTokens.drawerTween(MotionTokens.DURATION_PLAYER_ENTER_MS)) { it } +
                 fadeIn(MotionTokens.easeOutTween(160)),
             exit = slideOutVertically(MotionTokens.drawerTween(MotionTokens.DURATION_PLAYER_EXIT_MS)) { it } +
@@ -609,7 +664,10 @@ fun SoundWaveContent(
                 onToggleLike = { state.currentTrackId?.let(onToggleLike) },
                 onOpenSheet = onOpenSheet,
                 onDownload = { state.currentTrackId?.let(onDownloadTrack) },
-                onOpenArtist = onOpenArtist,
+                onOpenArtist = { id, name, handle ->
+                    if (activePlaylist != null) onClosePlaylist()
+                    onOpenArtist(id, name, handle)
+                },
             )
         }
 
@@ -697,66 +755,12 @@ fun SoundWaveContent(
             }
         }
 
-        // Keep last visible Artist / Playlist during exit animation using a non-snapshot holder
-        // so composition never writes to MutableState.
-        val lastArtistHolder = remember { LastValueHolder(state.selectedArtist) }
-        if (state.selectedArtist != null) lastArtistHolder.value = state.selectedArtist
-        AnimatedVisibility(
-            visible = state.selectedArtist != null,
-            modifier = if (activePlaylist != null) Modifier.clearAndSetSemantics { } else Modifier,
-            enter = slideInHorizontally(MotionTokens.drawerTween(MotionTokens.DURATION_OVERLAY_ENTER_MS)) { it } +
-                fadeIn(MotionTokens.easeOutTween(220)),
-            exit = slideOutHorizontally(MotionTokens.drawerTween(MotionTokens.DURATION_OVERLAY_EXIT_MS)) { it } +
-                fadeOut(MotionTokens.easeOutTween(180)),
-        ) {
-            lastArtistHolder.value?.let { artist ->
-                ArtistScreen(
-                    artist = artist,
-                    tracks = state.artistTracks.map { state.tracksById[it.id] ?: it },
-                    playlists = state.artistPlaylists,
-                    isLoading = state.isArtistLoading,
-                    currentTrackId = state.currentTrackId,
-                    isPlaying = state.isPlaying,
-                    onBack = onCloseArtist,
-                    onToggleFollow = onToggleFollowArtist,
-                    isOwnProfile = state.isOwnProfile,
-                    onPlayTrack = onPlayTrack,
-                    onPlayPlaylist = onPlayPlaylist,
-                    onOpenPlaylist = onOpenPlaylist,
-                    onToggleLike = onToggleLike,
-                    onQueueNext = onQueueNext,
-                )
-            }
-        }
-
-        val lastPlaylistHolder = remember { LastValueHolder(activePlaylist) }
-        if (activePlaylist != null) lastPlaylistHolder.value = activePlaylist
-        AnimatedVisibility(
-            visible = activePlaylist != null,
-            enter = slideInHorizontally(MotionTokens.drawerTween(MotionTokens.DURATION_OVERLAY_ENTER_MS)) { it } +
-                fadeIn(MotionTokens.easeOutTween(220)),
-            exit = slideOutHorizontally(MotionTokens.drawerTween(MotionTokens.DURATION_OVERLAY_EXIT_MS)) { it } +
-                fadeOut(MotionTokens.easeOutTween(180)),
-        ) {
-            lastPlaylistHolder.value?.let { playlist ->
-                PlaylistScreen(
-                    playlist = playlist.copy(tracks = playlist.tracks.map { state.tracksById[it.id] ?: it }),
-                    currentTrackId = state.currentTrackId,
-                    isPlaying = state.isPlaying,
-                    onBack = onClosePlaylist,
-                    onPlayAll = { onPlayPlaylist(playlist.id) },
-                    onPlayTrack = onPlayTrack,
-                    onToggleLike = onToggleLike,
-                    onQueueNext = onQueueNext,
-                    isLoading = state.isPlaylistLoading,
-                )
-            }
-        }
         if (state.activeSheet == ActiveModalSheet.NONE) {
             // Keep feedback above full-screen player and profile overlays, too.
             val bottomGap = when {
-                isDetailOverlayVisible -> 12.dp
                 isPlayerOverlayVisible -> if (isExpandedWidth) 64.dp else 150.dp
+                activePlaylist != null && state.currentTrack != null -> 68.dp
+                isDetailOverlayVisible -> 12.dp
                 isExpandedWidth -> if (state.currentTrack != null) 88.dp else 12.dp
                 state.currentTrack != null -> 116.dp
                 else -> 56.dp
@@ -801,6 +805,7 @@ private fun ActiveTabContent(
     onOpenQueue: () -> Unit,
     onSelectTab: (AppTab) -> Unit,
     onRefreshHome: () -> Unit,
+    onChartGenre: (ChartGenre?) -> Unit,
     onSelectFeedFilter: (dev.soundwave.app.domain.FeedFilter) -> Unit,
     onOpenCommentsForTrack: (String) -> Unit,
     onSearchQueryChange: (String) -> Unit,
@@ -845,6 +850,7 @@ private fun ActiveTabContent(
                     onQueueNext = onQueueNext,
                     onOpenAudioLab = onOpenAudioLab,
                     onRefresh = onRefreshHome,
+                    onChartGenre = onChartGenre,
                     onOpenProfile = if (state.accountName == null) onLoginClick else onOpenProfile,
                     onOpenQueue = onOpenQueue,
                     onOpenHistory = {

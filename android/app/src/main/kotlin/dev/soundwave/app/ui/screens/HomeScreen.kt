@@ -20,7 +20,6 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,26 +55,30 @@ fun HomeScreen(
     onOpenHistory: () -> Unit,
     modifier: Modifier = Modifier,
     onRefresh: () -> Unit = {},
+    onChartGenre: (ChartGenre?) -> Unit = {},
 ) {
     val home = state.homeFeed
     val picks = remember(home.quickPickTrackIds, state.tracksById) {
-        home.quickPickTrackIds.distinct().mapNotNull(state.tracksById::get)
+        home.quickPickTrackIds.distinct().mapNotNull(state.tracksById::get).filter { it.isAvailable && !it.isPreview }
     }
     val pickIds = remember(picks) { picks.map(Track::id) }
-    val tracks = remember(home.trendingTrackIds, state.tracksById) {
-        home.trendingTrackIds.distinct().mapNotNull(state.tracksById::get)
+    val personalized = remember(state.playlists) { state.playlists.filter { it.isPersonalized } }
+    val stations = remember(home.stations, state.playlists) {
+        (home.stations + state.playlists.filter { it.isStation }).distinctBy { it.id }
     }
-    val genres = remember(tracks) {
-        tracks.map { it.genre.trim() }.filter { it.isNotBlank() && it != "SoundCloud" }
-            .groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key }
+    val chart = state.genreChart
+    val chartFilters = remember(home.chartGenres) { listOf<ChartGenre?>(null) + home.chartGenres }
+    // Don't show the all-music chart under a selected genre while its request is in flight.
+    val chartIds = if (chart == null) home.trendingTrackIds else chart.trackIds.orEmpty()
+    val tracks = remember(chartIds, state.tracksById) {
+        chartIds.distinct().mapNotNull(state.tracksById::get)
     }
-    var selectedGenre by rememberSaveable { mutableStateOf<String?>(null) }
-    val filter = selectedGenre?.takeIf { it in genres }
-    val filtered = remember(tracks, filter) { tracks.filter { filter == null || it.genre.trim() == filter } }
-    val ids = remember(filtered) { filtered.map(Track::id) }
+    val ids = remember(tracks) { tracks.filter { it.isAvailable && !it.isPreview }.map(Track::id) }
     val day = LocalDate.now().toEpochDay()
-    val mix = remember(picks, tracks, day) {
-        (picks + tracks).map(Track::id).distinct().shuffled(Random(day)).take(20)
+    val mix = remember(personalized, pickIds, home.trendingTrackIds, state.tracksById, day) {
+        if (personalized.isNotEmpty()) emptyList() else (pickIds + home.trendingTrackIds).distinct()
+            .filter { id -> state.tracksById[id]?.let { it.isAvailable && !it.isPreview } == true }
+            .shuffled(Random(day)).take(20)
     }
     PullToRefreshBox(
         isRefreshing = state.isRefreshing,
@@ -101,7 +104,7 @@ fun HomeScreen(
                     IconButton(onOpenQueue) { Icon(Icons.AutoMirrored.Outlined.QueueMusic, "Очередь", tint = TextSecondary) }
                 }
             }
-            if (mix.isEmpty() && home.stations.isEmpty()) {
+            if (mix.isEmpty() && personalized.isEmpty() && stations.isEmpty() && chart == null) {
                 item("empty") {
                     Column(Modifier.fillMaxWidth().padding(vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         if (state.isLoading || state.isRefreshing) {
@@ -111,6 +114,11 @@ fun HomeScreen(
                             TextButton(onClick = onRefresh) { Text("Загрузить ещё раз") }
                         }
                     }
+                }
+            }
+            if (personalized.isNotEmpty()) {
+                item("personalized") {
+                    PlaylistRow("Для вас в SoundCloud", personalized, onPlayPlaylist)
                 }
             }
             if (picks.isNotEmpty()) {
@@ -130,51 +138,54 @@ fun HomeScreen(
                     DailyMix { onPlayTrack(mix.first(), mix) }
                 }
             }
-            if (home.stations.isNotEmpty()) {
-                item("stations") {
-                    HomeTitle("Миксы и подборки")
-                    LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        items(home.stations, key = { it.id }) { p ->
-                            Cover(p.artworkPalette, p.artworkUrl, p.title, p.subtitle) { onPlayPlaylist(p.id) }
-                        }
-                    }
-                }
+            if (stations.isNotEmpty()) {
+                item("stations") { PlaylistRow("Миксы и станции", stations, onPlayPlaylist) }
             }
-            if (tracks.isNotEmpty()) {
+            if (home.trendingTrackIds.isNotEmpty() || chart != null || home.chartGenres.isNotEmpty()) {
                 item("trending") {
                     Row(
                         Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 17.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            if (genres.isEmpty()) "В тренде" else "В тренде по жанрам",
+                            if (home.chartGenres.isEmpty()) "В тренде" else "В тренде по жанрам",
                             Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium,
                         )
-                        IconButton({ ids.firstOrNull()?.let { onPlayTrack(it, ids) } }) {
+                        IconButton({ ids.firstOrNull()?.let { onPlayTrack(it, ids) } }, enabled = ids.isNotEmpty()) {
                             Icon(Icons.Rounded.PlayArrow, "Играть всё", Modifier.size(26.dp))
                         }
                     }
-                    if (genres.isNotEmpty()) {
-                        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(listOf<String?>(null) + genres) { genre ->
-                                val selected = filter == genre
-                                val tint = if (selected) AccentOrangeBright else TextSecondary
-                                Box(
-                                    Modifier.heightIn(min = 48.dp).selectable(selected) { selectedGenre = genre },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        genre?.uppercase() ?: "ВСЕ ЖАНРЫ",
-                                        Modifier.border(1.dp, tint, CircleShape).padding(horizontal = 13.dp, vertical = 6.dp),
-                                        color = tint, style = MaterialTheme.typography.labelSmall,
-                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
+                    if (home.chartGenres.isNotEmpty()) LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(chartFilters) { genre ->
+                            val selected = chart?.genre?.slug == genre?.slug
+                            val tint = if (selected) AccentOrangeBright else TextSecondary
+                            Box(
+                                Modifier.heightIn(min = 48.dp).selectable(selected) {
+                                    if (!selected) onChartGenre(genre)
+                                },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    genre?.label?.uppercase() ?: "ВСЕ ЖАНРЫ",
+                                    Modifier.border(1.dp, tint, CircleShape).padding(horizontal = 13.dp, vertical = 6.dp),
+                                    color = tint, style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
                     }
+                    if (chart != null && chart.trackIds == null) {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                    } else if (tracks.isEmpty()) {
+                        TextButton(onClick = { if (chart == null) onRefresh() else onChartGenre(chart.genre) }) {
+                            Text("Чарт недоступен. Повторить")
+                        }
+                    }
                 }
-                items(filtered, key = { "trend-${it.id}" }, contentType = { "track" }) { track ->
+                items(tracks, key = { "trend-${it.id}" }, contentType = { "track" }) { track ->
                     TrackRow(
                         track = track,
                         isCurrentTrack = state.currentTrackId == track.id,
@@ -185,6 +196,16 @@ fun HomeScreen(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun PlaylistRow(title: String, playlists: List<Playlist>, onPlay: (String) -> Unit) {
+    HomeTitle(title)
+    LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        items(playlists, key = { it.id }) { p ->
+            Cover(p.artworkPalette, p.artworkUrl, p.title, p.subtitle) { onPlay(p.id) }
         }
     }
 }
@@ -212,7 +233,7 @@ private fun DailyMix(onPlay: () -> Unit) {
     Box(
         Modifier.padding(start = 16.dp, end = 16.dp, top = 29.dp)
             .fillMaxWidth().heightIn(min = 148.dp)
-            .clip(RoundedCornerShape(8.dp)).clickable(onClickLabel = "Слушать микс дня", onClick = onPlay),
+            .clip(RoundedCornerShape(8.dp)).clickable(onClickLabel = "Слушать микс дня SoundWave", onClick = onPlay),
         contentAlignment = Alignment.CenterStart,
     ) {
         Image(
@@ -221,6 +242,7 @@ private fun DailyMix(onPlay: () -> Unit) {
         )
         Box(Modifier.matchParentSize().background(Brush.horizontalGradient(listOf(Color.Black.copy(.53f), Color.Transparent))))
         Column(Modifier.padding(20.dp)) {
+            Text("SoundWave", style = MaterialTheme.typography.labelMedium, color = Color.White)
             Text("МИКС\nДНЯ", fontSize = 34.sp, lineHeight = 32.sp, fontWeight = FontWeight.Black, letterSpacing = (-1.5).sp)
             Spacer(Modifier.height(12.dp))
             Icon(

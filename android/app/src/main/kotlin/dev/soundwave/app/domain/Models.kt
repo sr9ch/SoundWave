@@ -33,6 +33,14 @@ data class AudioFormatInfo(
         get() = "$codec ${bitrateKbps}k"
 }
 
+enum class TrackRestriction(val label: String) {
+    REGION("Недоступно в вашей стране"),
+    BLOCKED("Недоступно в SoundCloud"),
+    PREVIEW_ONLY("Доступен только фрагмент"),
+    UNSUPPORTED("Нет поддерживаемого потока"),
+    MISSING("Трек недоступен"),
+}
+
 data class Track(
     val id: String,
     val title: String,
@@ -57,7 +65,10 @@ data class Track(
     val localPath: String? = null,
     val permalinkUrl: String? = null,
     val isPreview: Boolean = false,
-)
+    val restriction: TrackRestriction? = null,
+) {
+    val isAvailable: Boolean get() = restriction == null || localPath != null
+}
 
 @Immutable
 data class TimedComment(
@@ -80,6 +91,7 @@ data class Playlist(
     val artworkPalette: ArtworkPalette,
     val artworkUrl: String? = null,
     val isStation: Boolean = false,
+    val isPersonalized: Boolean = false,
     val tracks: List<Track> = emptyList(),
     val isPartial: Boolean = false,
     val unavailableTrackCount: Int = 0,
@@ -125,6 +137,9 @@ enum class AppTab(val label: String) {
     SEARCH("Поиск"),
     LIBRARY("Библиотека"),
 }
+
+@Immutable
+data class ChartGenre(val slug: String, val label: String)
 
 enum class FeedFilter(val label: String) {
     ALL("Все"),
@@ -202,6 +217,7 @@ data class HomeFeedData(
     val quickPickTrackIds: List<String>,
     val stations: List<Playlist>,
     val trendingTrackIds: List<String>,
+    val chartGenres: List<ChartGenre> = emptyList(),
 )
 
 @Immutable

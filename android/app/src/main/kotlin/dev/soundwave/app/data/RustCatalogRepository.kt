@@ -14,6 +14,7 @@ import dev.soundwave.app.domain.ArtworkPalette
 import dev.soundwave.app.domain.ArtworkPattern
 import dev.soundwave.app.domain.AudioFormatInfo
 import dev.soundwave.app.domain.CatalogRepository
+import dev.soundwave.app.domain.ChartGenre
 import dev.soundwave.app.domain.FeedItem
 import dev.soundwave.app.domain.GenreTile
 import dev.soundwave.app.domain.HomeFeedData
@@ -21,6 +22,7 @@ import dev.soundwave.app.domain.Playlist
 import dev.soundwave.app.domain.SearchResults
 import dev.soundwave.app.domain.TimedComment
 import dev.soundwave.app.domain.Track
+import dev.soundwave.app.domain.TrackRestriction
 import dev.soundwave.app.domain.formatCompactCount
 import dev.soundwave.app.domain.formatTrackCount
 import kotlinx.coroutines.CancellationException
@@ -37,13 +39,16 @@ import java.util.concurrent.atomic.AtomicLong
 import uniffi.sc_ffi.FfiException
 import uniffi.sc_ffi.FfiComment
 import uniffi.sc_ffi.FfiFeedItem
-import uniffi.sc_ffi.FfiHome
 import uniffi.sc_ffi.FfiPlaylist
 import uniffi.sc_ffi.FfiTrack
 import uniffi.sc_ffi.FfiUser
 import uniffi.sc_ffi.ScClient
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONException
+import org.json.JSONTokener
 import java.io.File
 import java.io.IOException
 import java.time.Duration
@@ -77,7 +82,7 @@ class RustCatalogRepository(
     private val manifestMutex = Mutex()
     private val cacheRevision = AtomicLong()
     private val clientIdMutex = Mutex()
-    @Volatile private var homeCache: FfiHome? = null
+    @Volatile private var homeCache: HomeCatalog? = null
     @Volatile private var homeCachedAt = 0L
     @Volatile private var clientIdSeeded = false
     private var manifestCache: List<JSONObject>? = null
@@ -135,7 +140,8 @@ class RustCatalogRepository(
             if (System.currentTimeMillis() - savedAt > HOME_DISK_TTL_MS) return@runCatching null
             val quick = parseCachedTracks(root.optJSONArray("quickPicks"))
             val trending = parseCachedTracks(root.optJSONArray("trending"))
-            val all = (quick + trending).distinctBy { it.id }
+            // This cache is not account-scoped; never restore social state from it.
+            val all = (quick + trending).distinctBy { it.id }.map { it.copy(isLiked = false, isReposted = false) }
             if (all.isEmpty()) return@runCatching null
             all to HomeFeedData(
                 quickPickTrackIds = quick.map { it.id },
@@ -625,26 +631,44 @@ class RustCatalogRepository(
         invalidateHome()
     }
 
-    private suspend fun home(): FfiHome = homeMutex.withLock {
+    private data class HomeCatalog(
+        val quickPicks: List<Track>,
+        val trending: List<Track>,
+        val charts: Map<ChartGenre, List<Long>>,
+        val captions: Map<String, String?>,
+    )
+
+    private suspend fun home(): HomeCatalog = homeMutex.withLock {
         ensureClientIdSeeded()
         val now = System.currentTimeMillis()
         val cached = homeCache
         if (cached != null && now - homeCachedAt < HOME_TTL_MS) return@withLock cached
         val revision = cacheRevision.get()
-        val fresh = client.home(50u)
-        android.util.Log.i(
-            "SoundWave",
-            "home: quick=${fresh.quickPicks.size} trending=${fresh.trending.size} personalized=${fresh.personalized}",
-        )
+        val charts = try {
+            val page = publicCatalog("mixed-selections", "limit" to "24", "linked_partitioning" to "1")
+            parseGenreCharts(page as? JSONObject ?: throw JSONException("Invalid selections"))
+        } catch (e: SoundCloudStatusException) {
+            if (e.status !in listOf(404, 405)) throw e
+            emptyMap()
+        } catch (_: JSONException) {
+            emptyMap()
+        }
+        val captions = mutableMapOf<String, String?>()
+        val allIds = charts.entries.firstOrNull { it.key.slug == ALL_GENRES }?.value.orEmpty()
+        val trending = chartTracks(allIds, captions)
+        // Retain the native personalized stream for web sessions and its discovery fallback
+        // for regions without this shelf. Search results are not a genre ranking.
+        val native = if (loggedIn || trending.isEmpty()) client.home(50u) else null
+        val picks = if (native != null && (native.personalized || trending.isEmpty())) {
+            native.quickPicks.map(FfiTrack::toUi)
+        } else trending.filter { it.isAvailable }.take(8)
+        val fresh = HomeCatalog(picks, trending, charts, captions)
         persistClientId()
         loginMutex.withLock {
             if (cacheRevision.get() == revision) {
                 homeCache = fresh
                 homeCachedAt = now
-                saveHomeDiskCache(
-                    quickPicks = fresh.quickPicks.map(FfiTrack::toUi),
-                    trending = fresh.trending.map(FfiTrack::toUi),
-                )
+                saveHomeDiskCache(fresh.quickPicks, fresh.trending)
                 if (loggedIn) persistSessionLocked()
             }
         }
@@ -664,59 +688,63 @@ class RustCatalogRepository(
     }
 
     override suspend fun getAllTracks(): List<Track> = withContext(Dispatchers.IO) {
-        WebMutationClient.hydrateSession()
         ensureSession()
         val home = home()
-        val tracks = (home.quickPicks + home.trending)
-            .distinctBy { it.id }
-            .map(FfiTrack::toUi)
-
-        if (loggedIn) {
-            val liked = runCatching {
-                val me = client.currentUser() ?: return@runCatching emptyList()
-                client.userLikes(me.id, 50u).map(FfiTrack::toUi)
-            }.getOrDefault(emptyList())
-            return@withContext mergeLikedIntoTracks(tracks, liked)
-        }
-
-        if (WebMutationClient.hasOfficialSession()) {
-            val liked = runCatching { fetchOfficialLikes() }.getOrDefault(emptyList())
-            if (liked.isNotEmpty()) {
-                return@withContext mergeLikedIntoTracks(tracks, liked)
-            }
-        }
-
-        tracks
+        (home.quickPicks + home.trending).distinctBy { it.id }
     }
 
-    private fun mergeLikedIntoTracks(base: List<Track>, liked: List<Track>): List<Track> {
-        val likedIds = liked.mapTo(HashSet(liked.size)) { it.id }
-        val updatedBase = base.map { t ->
-            if (t.id in likedIds && !t.isLiked) t.copy(isLiked = true) else t
-        }
-        return (updatedBase + liked.map { it.copy(isLiked = true) }).distinctBy { it.id }
+    override suspend fun getLikedTracks(): List<Track> = withContext(Dispatchers.IO) {
+        // Use the same signed-in transport for reads as for like/unlike. The Rust client
+        // is anonymous after pairing and a public profile only contains a subset of likes.
+        loadCloudLikes { path, body -> mobileRequest("POST", path, body) }
     }
 
-    private suspend fun fetchOfficialLikes(): List<Track> {
-        val uid = officialUserId()?.toULong() ?: return emptyList()
-        ensureClientIdSeeded()
-        val tracks = runCatching {
-            client.userLikes(uid, 50u).map { it.toUi().copy(isLiked = true) }
-        }.getOrDefault(emptyList())
-        android.util.Log.i("SoundWave", "official likes via api-v2: ${tracks.size}")
-        return tracks
-    }
-
-    override suspend fun getHomeFeed(): HomeFeedData {
+    override suspend fun getHomeFeed(): HomeFeedData = withContext(Dispatchers.IO) {
         ensureSession()
         val home = home()
-        val quick = home.quickPicks.map { it.id.toString() }
-        val trending = home.trending.map { it.id.toString() }
-        return HomeFeedData(
-            quickPickTrackIds = quick,
+        HomeFeedData(
+            quickPickTrackIds = home.quickPicks.map { it.id },
             stations = emptyList(),
-            trendingTrackIds = trending,
+            trendingTrackIds = home.trending.map { it.id },
+            chartGenres = home.charts.keys.filterNot { it.slug == ALL_GENRES },
         )
+    }
+
+    override suspend fun getTrending(genre: ChartGenre): List<Track> = withContext(Dispatchers.IO) {
+        val ids = home().charts.entries.firstOrNull { it.key.slug == genre.slug }?.value.orEmpty()
+        chartTracks(ids)
+    }
+
+    private suspend fun chartTracks(ids: List<Long>, captions: MutableMap<String, String?>? = null) =
+        loadChartTracks(ids) { batch ->
+            val response = publicCatalog("tracks", "ids" to batch.joinToString(","))
+            val rows = response as? JSONArray ?: (response as? JSONObject)?.getJSONArray("collection")
+                ?: throw JSONException("Invalid chart metadata")
+            if (captions != null) {
+                for (i in 0 until rows.length()) {
+                    val row = rows.optJSONObject(i) ?: continue
+                    val id = row.trackId() ?: continue
+                    if (!row.isNull("description")) captions[id.toString()] = row.optString("description").take(140)
+                }
+            }
+            rows
+        }
+
+    // Discover and its track metadata are public. Do not attach account headers or cookies.
+    private suspend fun publicCatalog(path: String, vararg query: Pair<String, String>): Any {
+        currentCoroutineContext().ensureActive()
+        val url = "https://api-v2.soundcloud.com/".toHttpUrl().newBuilder().addPathSegment(path)
+            .addQueryParameter("client_id", webClientId())
+        for ((key, value) in query) url.addQueryParameter(key, value)
+        val request = Request.Builder().url(url.build())
+            .header("Accept", "application/json")
+            .header("Origin", "https://soundcloud.com")
+            .header("Referer", "https://soundcloud.com/")
+            .build()
+        return WebMutationClient.sharedHttpClient().newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw SoundCloudStatusException(response.code)
+            JSONTokener(response.body?.string().orEmpty()).nextValue()
+        }
     }
 
     override suspend fun getFollowingFeed(): List<FeedItem> = withContext(Dispatchers.IO) {
@@ -840,15 +868,14 @@ class RustCatalogRepository(
 
     private suspend fun buildDiscoveryFeed(): List<FeedItem> {
         val h = runCatching { home() }.getOrNull() ?: return emptyList()
-        val combined = (h.trending + h.quickPicks).distinctBy { it.id }
-        return combined.mapIndexed { index, ffi ->
-            val uiTrack = ffi.toUi()
+        val combined = (h.trending + h.quickPicks).distinctBy { it.id }.filter { it.isAvailable }
+        return combined.mapIndexed { index, uiTrack ->
             FeedItem(
                 id = "discover_${uiTrack.id}_$index",
                 trackId = uiTrack.id,
                 repostedBy = null,
                 postedAgo = uiTrack.uploadedAgo,
-                caption = ffi.description
+                caption = h.captions[uiTrack.id]
                     ?.replace(Regex("\\s+"), " ")
                     ?.trim()
                     ?.take(140)
@@ -981,12 +1008,12 @@ class RustCatalogRepository(
             .mapNotNull { track ->
                 val id = track.artistId ?: return@mapNotNull null
                 ArtistSummary(
-                    id = id.toString(),
+                    id = id,
                     name = track.artist,
-                    handle = "@" + (track.artistHandle ?: slug(track.artist)),
+                    handle = track.artistHandle,
                     followersLabel = "",
-                    isVerified = track.artistVerified,
-                    accent = accentFor(id.toLong()),
+                    isVerified = track.isVerifiedArtist,
+                    accent = accentFor(id.toLongOrNull() ?: id.hashCode().toLong()),
                     avatarUrl = track.artistAvatarUrl?.takeIf { it.isNotBlank() },
                 )
             }
@@ -1152,23 +1179,19 @@ class RustCatalogRepository(
         reposted
     }
 
-    private suspend fun webMutation(method: String, path: String, body: String? = null) {
+    private suspend fun mobileRequest(method: String, path: String, body: String?): WebMutationClient.Result {
         WebMutationClient.hydrateSession()
-        if (WebMutationClient.hasOfficialSession()) {
-            val official = WebMutationClient.requestOfficial(method, path, body)
-            if (!official.ok) throw SoundCloudStatusException(
-                official.status, official.status == 403 && official.body.contains("captcha", ignoreCase = true),
-            )
-            return
-        }
+        if (WebMutationClient.hasOfficialSession()) return WebMutationClient.requestOfficial(method, path, body)
         if (!loggedIn) throw IllegalStateException("нужен вход в аккаунт")
         val session = client.sessionInfo()
         val token = session?.accessToken
             ?: throw IllegalStateException("нет активной сессии")
         val clientId = runCatching { client.clientId() }.getOrDefault(WebMutationClient.CLIENT_ID)
-        val result = WebMutationClient.request(
-            method, path, body, clientId, token, session.refreshToken,
-        )
+        return WebMutationClient.request(method, path, body, clientId, token, session.refreshToken)
+    }
+
+    private suspend fun webMutation(method: String, path: String, body: String? = null) {
+        val result = mobileRequest(method, path, body)
         if (!result.ok) {
             throw SoundCloudStatusException(
                 result.status, result.status == 403 && result.body.contains("captcha", ignoreCase = true),
@@ -1180,7 +1203,7 @@ class RustCatalogRepository(
         val id = trackId.toLongOrNull()?.takeIf { it > 0 } ?: return@withContext null
         WebMutationClient.hydrateSession()
         if (!WebMutationClient.hasOfficialSession()) return@withContext null
-        resolvePreviewUrl(pairedPlaylists.previewPaths(id), WebMutationClient::previewUrl)
+        resolveMobileMediaUrl(pairedPlaylists.previewPaths(id), WebMutationClient::mediaUrl)
     }
 
     override suspend fun getStreamUrl(trackId: String): String? = withContext(Dispatchers.IO) {
@@ -1205,7 +1228,28 @@ class RustCatalogRepository(
         ensureClientIdSeeded()
         val id = trackId.toULongOrNull() ?: return@withContext null
         val revision = cacheRevision.get()
-        val url = client.streamUrl(id, "playback", null).url
+        val url = try {
+            client.streamUrl(id, "playback", null).url
+        } catch (e: FfiException) {
+            // Paired accounts use an anonymous web catalog. A missing public stream does
+            // not mean the signed-in user lacks access. Never retry auth or rate limits.
+            when (e) {
+                is FfiException.NoStream -> Unit
+                is FfiException.Api -> if (e.status.toInt() !in listOf(403, 404)) {
+                    throw SoundCloudStatusException(e.status.toInt())
+                }
+                is FfiException.Network -> throw IOException("SoundCloud unavailable", e)
+                is FfiException.Preview -> throw StreamUnavailableException(TrackRestriction.PREVIEW_ONLY)
+                is FfiException.Drm -> throw StreamUnavailableException(TrackRestriction.UNSUPPORTED)
+                else -> throw e
+            }
+            currentCoroutineContext().ensureActive()
+            WebMutationClient.hydrateSession()
+            if (!WebMutationClient.hasOfficialSession()) throw e
+            val paths = pairedPlaylists.fullStreamPaths(id.toLong())
+            // Do not put an account-only URL in the public stream cache.
+            return@withContext resolveMobileMediaUrl(paths, WebMutationClient::mediaUrl)
+        }
         if (url.isNotBlank()) {
             loginMutex.withLock {
                 if (cacheRevision.get() == revision) {
@@ -1260,7 +1304,7 @@ class RustCatalogRepository(
 private val BITRATE_REGEX = Regex("(\\d{2,3})k")
 private val SLUG_REGEX = Regex("[^a-z0-9]+")
 
-internal suspend fun resolvePreviewUrl(paths: List<String>, fetch: suspend (String) -> String?): String? {
+internal suspend fun resolveMobileMediaUrl(paths: List<String>, fetch: suspend (String) -> String?): String? {
     for ((index, path) in paths.withIndex()) {
         currentCoroutineContext().ensureActive()
         try {
@@ -1291,13 +1335,29 @@ private fun JSONObject.imageUrl(field: String): String? {
     return (read(field) ?: read("${field}_template"))?.replace("{size}", "large")
 }
 
-internal fun parseJsonTrack(obj: JSONObject, forceLiked: Boolean = false, allowPreviews: Boolean = false): Track? {
+internal fun JSONObject.trackRestriction(): TrackRestriction? = when {
+    optBoolean("geo_blocked") || optString("blocked_reason").uppercase() in setOf("GEO_BLOCKED", "COUNTRY", "REGION") ->
+        TrackRestriction.REGION
+    optBoolean("blocked") || optString("policy").equals("BLOCK", true) -> TrackRestriction.BLOCKED
+    isRestrictedTrack() -> TrackRestriction.PREVIEW_ONLY
+    !optBoolean("streamable", true) -> TrackRestriction.BLOCKED
+    else -> null
+}
+
+internal fun parseJsonTrack(
+    obj: JSONObject,
+    forceLiked: Boolean = false,
+    allowPreviews: Boolean = false,
+    keepUnavailable: Boolean = false,
+): Track? {
     val id = obj.trackId() ?: return null
     if (obj.isNull("title")) return null
     val title = obj.optString("title").trim()
     if (title.isEmpty()) return null
-    val preview = obj.isRestrictedTrack()
-    if (preview && (!allowPreviews || obj.previewPaths().isEmpty())) return null
+    var restriction = obj.trackRestriction()
+    val preview = restriction == TrackRestriction.PREVIEW_ONLY && allowPreviews && obj.previewPaths().isNotEmpty()
+    if (preview) restriction = null
+    if (restriction != null && !keepUnavailable) return null
     val media = obj.optJSONObject("media")?.optJSONArray("transcodings")
     var codec = "AAC"
     var bitrate = 160
@@ -1321,7 +1381,10 @@ internal fun parseJsonTrack(obj: JSONObject, forceLiked: Boolean = false, allowP
                 BITRATE_REGEX.find(preset)?.groupValues?.get(1)?.toIntOrNull()?.let { bitrate = it }
             }
         }
-        if (!playable) return null
+        if (!playable) {
+            if (!keepUnavailable) return null
+            if (restriction == null) restriction = TrackRestriction.UNSUPPORTED
+        }
     }
     val user = obj.soundCloudUser()
     val stats = obj.optJSONObject("_embedded")?.optJSONObject("stats") ?: obj
@@ -1349,6 +1412,7 @@ internal fun parseJsonTrack(obj: JSONObject, forceLiked: Boolean = false, allowP
         durationMs = if (preview) obj.optLong("snip_duration", obj.optLong("duration")).coerceAtLeast(0L)
             else obj.optLong("duration", obj.optLong("full_duration", 0L)).coerceAtLeast(0L),
         isPreview = preview,
+        restriction = restriction,
         playsCount = stats.optLong("playback_count", 0L),
         likesCount = stats.optLong("likes_count", 0L),
         commentsCount = stats.optInt("comments_count", obj.optInt("comment_count", 0)),
@@ -1422,6 +1486,7 @@ internal fun parseJsonPlaylist(obj: JSONObject, allowPreviews: Boolean = false):
         artworkPalette = paletteFor(id.toLongOrNull() ?: id.hashCode().toLong(), title),
         artworkUrl = artworkUrl,
         isStation = obj.optString("feature_name").endsWith("-stations"),
+        isPersonalized = obj.optString("feature_name") == "personalized-tracks",
         canEdit = id.toULongOrNull() != null,
         tracks = tracks,
         isPartial = trackCount > tracks.size,
@@ -1466,6 +1531,7 @@ internal fun encodeCachedTracks(tracks: List<Track>): JSONArray {
                 .put("genre", t.genre)
                 .put("durationMs", t.durationMs)
                 .put("isPreview", t.isPreview)
+                .put("restriction", t.restriction?.name)
                 .put("plays", t.playsCount)
                 .put("likes", t.likesCount)
                 .put("comments", t.commentsCount)
@@ -1509,6 +1575,7 @@ internal fun parseCachedTracks(array: JSONArray?): List<Track> {
                     genre = obj.optString("genre").ifBlank { "SoundCloud" },
                     durationMs = obj.optLong("durationMs", 0L),
                     isPreview = obj.optBoolean("isPreview"),
+                    restriction = TrackRestriction.entries.firstOrNull { it.name == obj.optString("restriction") },
                     playsCount = obj.optLong("plays", 0L),
                     likesCount = obj.optLong("likes", 0L),
                     commentsCount = obj.optInt("comments", 0),

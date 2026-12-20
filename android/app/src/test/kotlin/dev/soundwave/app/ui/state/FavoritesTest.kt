@@ -6,6 +6,7 @@ import dev.soundwave.app.data.SoundCloudStatusException
 import dev.soundwave.app.domain.CatalogRepository
 import dev.soundwave.app.domain.LibrarySection
 import dev.soundwave.app.domain.Track
+import dev.soundwave.app.domain.TrackRestriction
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -42,6 +43,8 @@ class FavoritesTest {
         var offline = false
         var calls = 0
         var mutation: suspend (Boolean) -> Boolean = { it }
+        var likes: suspend () -> List<Track>? = { null }
+        override suspend fun getLikedTracks() = likes()
         override suspend fun restoreSession(): String? {
             if (offline) throw IOException()
             return accountId?.let { "Одинаковое имя" }
@@ -60,8 +63,14 @@ class FavoritesTest {
     @Before fun setup() = Dispatchers.setMain(dispatcher)
     @After fun teardown() = Dispatchers.resetMain()
 
+    private val cache = object : DeviceFavorites {
+        val data = mutableMapOf<String, List<Track>>()
+        override suspend fun read(owner: String) = data[owner].orEmpty()
+        override suspend fun write(owner: String, tracks: List<Track>) { data[owner] = tracks }
+    }
+
     private suspend fun open(repo: Catalog): SoundWaveViewModel {
-        val vm = SoundWaveViewModel(repository = repo, favorites = store, ioDispatcher = dispatcher)
+        val vm = SoundWaveViewModel(repository = repo, favorites = store, ioDispatcher = dispatcher, cloudCache = cache)
         withTimeout(5_000) {
             vm.uiState.first {
                 it.genres.isNotEmpty() && it.downloads.isNotEmpty() &&
@@ -171,6 +180,93 @@ class FavoritesTest {
         repo.mutation = { it }
         vm.toggleLike("t3")
         assertFalse(vm.uiState.value.tracksById.getValue("t3").isLiked)
+        assertEquals(2, repo.calls)
+    }
+
+    @Test fun confirmedLikesKeepServerOrderAcrossOfflineRestartAndExternalUnlikes() = runBlocking {
+        val repo = Catalog()
+        val tracks = repo.getAllTracks().associateBy { it.id }
+        val cloud = listOf("t6", "t2", "t3").map(tracks::getValue)
+        repo.likes = { cloud }
+        val vm = open(repo)
+        assertEquals(listOf("t6", "t2", "t3"), vm.uiState.value.libraryTracks.map { it.id })
+        assertFalse(vm.uiState.value.tracksById.getValue("t1").isLiked)
+        vm.toggleLike("t1")
+        vm.toggleLike("t2")
+        assertEquals(listOf("t1", "t6", "t3"), cache.read("41").map { it.id })
+        assertTrue(saved.isEmpty())
+
+        repo.likes = { throw IOException() }
+        val restored = open(repo)
+        assertEquals(listOf("t1", "t6", "t3"), restored.uiState.value.libraryTracks.map { it.id })
+        assertTrue(restored.uiState.value.likesError != null)
+        assertTrue(restored.uiState.value.localLikeIds.isEmpty())
+        assertEquals("disk", restored.uiState.value.tracksById.getValue("t3").localPath)
+        repo.likes = { cloud.reversed() }
+        restored.setLibrarySection(LibrarySection.LIKED)
+        assertNull(restored.uiState.value.likesError)
+        assertEquals(listOf("t3", "t2", "t6"), restored.uiState.value.libraryTracks.map { it.id })
+        repo.likes = { emptyList() }
+        restored.refreshCatalog()
+        assertTrue(restored.uiState.value.libraryTracks.isEmpty())
+        assertEquals(0, restored.uiState.value.likedTrackCount)
+        assertTrue(cache.read("41").isEmpty())
+    }
+
+    @Test fun concurrentRefreshCannotUndoATapOrLeakIntoAnotherProfile() = runBlocking {
+        val repo = Catalog()
+        val gate = CompletableDeferred<List<Track>>()
+        repo.likes = { gate.await() }
+        val vm = open(repo)
+        vm.toggleLike("t3")
+        gate.complete(emptyList())
+        assertEquals(listOf("t3"), vm.uiState.value.cloudLikeIds)
+        repo.likes = { emptyList() }
+        vm.setLibrarySection(LibrarySection.LIKED)
+        assertEquals(emptyList<String>(), vm.uiState.value.cloudLikeIds)
+        vm.toggleLike("t6")
+        val other = open(Catalog("42").apply { likes = { throw IOException() } })
+        assertFalse(other.uiState.value.tracksById.getValue("t6").isLiked)
+        val late = CompletableDeferred<List<Track>>()
+        repo.likes = { late.await() }
+        vm.setLibrarySection(LibrarySection.LIKED)
+        vm.logout()
+        late.complete(repo.getAllTracks())
+        assertNull(vm.uiState.value.cloudLikeIds)
+        assertFalse(vm.uiState.value.isLoadingLikes)
+        assertTrue(cache.read("guest").isEmpty())
+        assertEquals(listOf("t6"), cache.read("41").map { it.id })
+    }
+
+    @Test fun latePolicyRemovesBlockedTracksAndPreviewsFromFullQueue() = runBlocking {
+        val gate = CompletableDeferred<List<Track>>()
+        val repo = Catalog().apply { likes = { gate.await() } }
+        val vm = open(repo)
+        vm.playTrack("t1", listOf("t1", "t2", "t6", "t3"))
+        val tracks = repo.getAllTracks().associateBy { it.id }
+        gate.complete(listOf(
+            tracks.getValue("t2").copy(restriction = TrackRestriction.REGION),
+            tracks.getValue("t6").copy(isPreview = true),
+        ))
+        val state = vm.uiState.value
+        assertEquals("t1", state.currentTrackId)
+        assertEquals(listOf("t3"), state.queueTrackIds)
+        assertEquals(listOf("t2", "t6"), state.libraryTracks.map { it.id })
+    }
+
+    @Test fun previouslyOfflineFavoriteIsRemovedFromLocalGroupOnceSynced() = runBlocking {
+        val repo = Catalog().apply { likes = { emptyList() }; mutation = { throw IOException() } }
+        val vm = open(repo)
+        vm.toggleLike("t6")
+        assertEquals(setOf("t6"), vm.uiState.value.localLikeIds)
+        repo.likes = { repo.getAllTracks().filter { it.id == "t6" } }
+        vm.refreshCatalog()
+        assertTrue(vm.uiState.value.localLikeIds.isEmpty())
+        assertEquals(listOf("t6"), vm.uiState.value.libraryTracks.map { it.id })
+        assertTrue(store.read("41").isEmpty())
+        repo.mutation = { it }
+        vm.toggleLike("t6")
+        assertTrue(vm.uiState.value.libraryTracks.isEmpty())
         assertEquals(2, repo.calls)
     }
 }
