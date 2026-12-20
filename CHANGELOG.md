@@ -1,5 +1,15 @@
 # Изменения SoundWave
 
+## [1.1.4](https://github.com/sr9ch/SoundWave/releases/tag/v1.1.4) · 21 декабря 2026
+
+[Скачать APK](https://github.com/sr9ch/SoundWave/releases/download/v1.1.4/SoundWave-v1.1.4.apk) · [Инструкция для Android](docs/ANDROID.md) · [Все изменения с 1.1.3](https://github.com/sr9ch/SoundWave/compare/v1.1.3...v1.1.4)
+
+- Понравившиеся треки из аккаунта SoundCloud сохраняются в исходном порядке и не пропадают после перезапуска приложения.
+- В открытом плейлисте и в списке треков отображаются элементы управления воспроизведением и очередь с учётом недоступных записей и разрешённых фрагментов.
+- На главном экране загружаются жанровые чарты SoundCloud и подборки из библиотеки.
+
+Чтобы обновиться с версии 1.1.0 или новее, откройте **Библиотека → Обновления**. Также можно установить APK поверх текущей версии. Код сборки 9.
+
 ## [1.1.3](https://github.com/sr9ch/SoundWave/releases/tag/v1.1.3) · 20 декабря 2026
 
 [Скачать APK](https://github.com/sr9ch/SoundWave/releases/download/v1.1.3/SoundWave-v1.1.3.apk) · [Инструкция для Android](docs/ANDROID.md) · [Все изменения с 1.1.2](https://github.com/sr9ch/SoundWave/compare/v1.1.2...v1.1.3)

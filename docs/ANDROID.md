@@ -1,22 +1,22 @@
 # SoundWave на Android
 
-[Скачать APK 1.1.3](https://github.com/sr9ch/SoundWave/releases/download/v1.1.3/SoundWave-v1.1.3.apk) · [Что нового](../CHANGELOG.md) · [К проекту](../README.md)
+[Скачать APK 1.1.4](https://github.com/sr9ch/SoundWave/releases/download/v1.1.4/SoundWave-v1.1.4.apk) · [Что нового](../CHANGELOG.md) · [К проекту](../README.md)
 
 ## Какой файл скачать
 
-Для телефона или планшета с Android 8.0 и новее выберите **SoundWave-v1.1.3.apk**. Один APK подходит для 64-разрядных устройств ARM и x86. На устройствах с 32-разрядной системой он не установится.
+Для телефона или планшета с Android 8.0 и новее выберите **SoundWave-v1.1.4.apk**. Один APK подходит для 64-разрядных устройств ARM и x86. На устройствах с 32-разрядной системой он не установится.
 
-| Файл в [релизе](https://github.com/sr9ch/SoundWave/releases/tag/v1.1.3) | Для чего он нужен |
+| Файл в [релизе](https://github.com/sr9ch/SoundWave/releases/tag/v1.1.4) | Для чего он нужен |
 | --- | --- |
-| `SoundWave-v1.1.3.apk` | Установка и обновление на устройстве |
-| `SoundWave-v1.1.3.aab` | Android App Bundle для распространения через магазины приложений |
-| `sc-linux-x86_64-v1.1.3` | [Консольный клиент для Linux](CLI.md) |
+| `SoundWave-v1.1.4.apk` | Установка и обновление на устройстве |
+| `SoundWave-v1.1.4.aab` | Android App Bundle для распространения через магазины приложений |
+| `sc-linux-x86_64-v1.1.4` | [Консольный клиент для Linux](CLI.md) |
 | `SHA256SUMS.txt` | Контрольные суммы APK, AAB и клиента для Linux |
 
-Если хотите сверить APK вручную, скачайте в одну папку APK и `SHA256SUMS.txt` из одного выпуска. В Linux откройте терминал в этой папке и выполните команду ниже. При совпадении она выведет `SoundWave-v1.1.3.apk: OK`.
+Если хотите сверить APK вручную, скачайте в одну папку APK и `SHA256SUMS.txt` из одного выпуска. В Linux откройте терминал в этой папке и выполните команду ниже. При совпадении она выведет `SoundWave-v1.1.4.apk: OK`.
 
 ```bash
-awk '$2 == "SoundWave-v1.1.3.apk"' SHA256SUMS.txt | sha256sum --check -
+awk '$2 == "SoundWave-v1.1.4.apk"' SHA256SUMS.txt | sha256sum --check -
 ```
 
 ## Первый запуск и вход
