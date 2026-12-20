@@ -10,7 +10,6 @@ import androidx.core.net.toUri
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
-import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -18,6 +17,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import dev.soundwave.app.playback.PlaybackService
+import java.util.UUID
 
 /**
  * UI-side handle for the MediaSessionService. ExoPlayer lives in the service,
@@ -26,15 +26,14 @@ import dev.soundwave.app.playback.PlaybackService
 @OptIn(UnstableApi::class)
 class Media3AudioPlayer(context: Context) : AudioPlayer {
 
-    private enum class PendingKind { PLAY, SPEED, VOLUME, OTHER }
-
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val pending = ArrayDeque<Pair<PendingKind, (MediaController) -> Unit>>()
-
     private var controller: MediaController? = null
     private var controllerFuture: ListenableFuture<MediaController>? = null
-    private var playerListener: Player.Listener? = null
+
+    private val requests = PlaybackRequests()
+    private var parameters = PlaybackParameters.DEFAULT
+    private var volume = 1f
     private var released = false
     private var tickerScheduled = false
 
@@ -44,7 +43,7 @@ class Media3AudioPlayer(context: Context) : AudioPlayer {
         override fun run() {
             tickerScheduled = false
             val c = controller
-            if (released || c == null || !c.isPlaying) return
+            if (c == null || !isActive(c) || !c.isPlaying) return
             listener?.onProgress(c.currentPosition, c.duration.coerceAtLeast(0L))
             scheduleTicker()
         }
@@ -62,80 +61,107 @@ class Media3AudioPlayer(context: Context) : AudioPlayer {
         mainHandler.removeCallbacks(ticker)
     }
 
-    // Binding the MediaSessionService starts ExoPlayer in the service.
-    // Defer connection and progress polling until actual playback starts.
+    private fun isActive(player: Player): Boolean =
+        player === controller && requests.matches(player.currentMediaItem?.mediaId)
+
+    private val playerListener = object : Player.Listener {
+        override fun onEvents(player: Player, events: Player.Events) {
+            if (events.containsAny(
+                    Player.EVENT_PLAYBACK_STATE_CHANGED,
+                    Player.EVENT_PLAY_WHEN_READY_CHANGED,
+                    Player.EVENT_IS_PLAYING_CHANGED,
+                    Player.EVENT_PLAYER_ERROR,
+                    Player.EVENT_MEDIA_ITEM_TRANSITION,
+                    Player.EVENT_POSITION_DISCONTINUITY,
+                    Player.EVENT_TIMELINE_CHANGED,
+                )
+            ) {
+                publishState(player)
+            }
+        }
+    }
+
+    private fun publishState(player: Player) {
+        if (!isActive(player)) return
+        val error = player.playerError
+        if (error != null) {
+            failPlayback(error.message ?: error.errorCodeName)
+            return
+        }
+        if (player.playbackState == Player.STATE_ENDED) {
+            requests.clear()
+            stopTicker()
+            listener?.onIsPlayingChanged(false)
+            listener?.onEnded()
+            return
+        }
+        if (player.isPlaying) scheduleTicker() else stopTicker()
+        // While buffering the play button must still pause the pending audio.
+        // Pull the position on discontinuities too, including a lock-screen seek
+        // while paused, when the progress ticker is intentionally stopped.
+        listener?.onProgress(player.currentPosition, player.duration.coerceAtLeast(0L))
+        listener?.onIsPlayingChanged(player.playWhenReady && player.playbackState != Player.STATE_IDLE)
+    }
+
+    private fun failPlayback(message: String) {
+        if (!requests.clear()) return
+        stopTicker()
+        listener?.onError(message)
+    }
+
+    private val connectionListener = object : MediaController.Listener {
+        override fun onDisconnected(controller: MediaController) {
+            if (this@Media3AudioPlayer.controller !== controller) return
+            this@Media3AudioPlayer.controller = null
+            controllerFuture = null
+            failPlayback("Потеряно соединение с сервисом воспроизведения")
+        }
+    }
+
     private fun ensureConnected() {
-        if (released || controller != null || controllerFuture != null) return
-        val future = MediaController.Builder(
-            appContext,
-            SessionToken(appContext, ComponentName(appContext, PlaybackService::class.java)),
-        ).buildAsync()
+        if (controllerFuture != null) return
+        val future = try {
+            MediaController.Builder(
+                appContext,
+                SessionToken(appContext, ComponentName(appContext, PlaybackService::class.java)),
+            ).setListener(connectionListener).buildAsync()
+        } catch (error: RuntimeException) {
+            failPlayback("Не удалось запустить сервис воспроизведения: ${error.message}")
+            return
+        }
         controllerFuture = future
         future.addListener(
             {
+                if (controllerFuture !== future) return@addListener
                 val c = try {
                     future.get()
                 } catch (error: Exception) {
-                    // Clear future so subsequent play attempts can reconnect cleanly.
-                    if (controllerFuture === future) controllerFuture = null
-                    pending.clear()
-                    listener?.onError("Не удалось подключить сервис воспроизведения: ${error.message}")
+                    controllerFuture = null
+                    failPlayback("Не удалось подключить сервис воспроизведения: ${error.message}")
                     return@addListener
                 }
-                if (released) {
-                    MediaController.releaseFuture(future)
+                if (!c.isConnected) {
+                    controllerFuture = null
+                    failPlayback("Сервис воспроизведения отключён")
                     return@addListener
                 }
                 controller = c
-                val pl = object : Player.Listener {
-                    override fun onIsPlayingChanged(isPlaying: Boolean) {
-                        listener?.onIsPlayingChanged(isPlaying)
-                        if (isPlaying) {
-                            listener?.onProgress(c.currentPosition, c.duration.coerceAtLeast(0L))
-                            scheduleTicker()
-                        } else {
-                            stopTicker()
-                        }
-                    }
-
-                    override fun onPlaybackStateChanged(playbackState: Int) {
-                        if (playbackState == Player.STATE_ENDED) {
-                            stopTicker()
-                            listener?.onEnded()
-                        }
-                    }
-
-                    override fun onPlayerError(error: PlaybackException) {
-                        stopTicker()
-                        listener?.onError(error.message ?: error.errorCodeName)
-                    }
-                }
-                playerListener = pl
-                c.addListener(pl)
-                while (pending.isNotEmpty()) pending.removeFirst().second.invoke(c)
+                c.addListener(playerListener)
+                preparePending(c)
             },
             ContextCompat.getMainExecutor(appContext),
         )
     }
 
-    private fun withController(
-        kind: PendingKind = PendingKind.OTHER,
-        clearAll: Boolean = false,
-        action: (MediaController) -> Unit,
-    ) {
-        if (released) return
-        val c = controller
-        if (c != null) {
-            action(c)
-        } else {
-            if (clearAll) {
-                pending.clear()
-            } else if (kind != PendingKind.OTHER) {
-                pending.removeAll { it.first == kind }
-            }
-            pending.addLast(kind to action)
-            ensureConnected()
+    private fun preparePending(c: MediaController) {
+        requests.prepare { start ->
+            c.playbackParameters = parameters
+            c.volume = volume
+            c.setMediaItem(start.item, start.positionMs)
+            c.playWhenReady = start.playWhenReady
+            c.prepare()
         }
+        publishState(c)
     }
 
     override fun play(
@@ -146,57 +172,64 @@ class Media3AudioPlayer(context: Context) : AudioPlayer {
         artist: String?,
         artworkUrl: String?,
     ) {
-        withController(kind = PendingKind.PLAY) { c ->
-            val highResArt = artworkUrl?.let { ARTWORK_UPGRADE_REGEX.replace(it, "-t500x500.$2") }
-            val metadata = MediaMetadata.Builder()
-                .setTitle(title)
-                .setArtist(artist)
-                .setDisplayTitle(title)
-                .apply { highResArt?.let { setArtworkUri(it.toUri()) } }
-                .build()
-            val cleanPath = url.substringBefore('?')
-            val isHls = cleanPath.endsWith(".m3u8", ignoreCase = true) || cleanPath.contains("/hls")
-            val item = MediaItem.Builder()
-                .setUri(url)
-                .setMediaMetadata(metadata)
-                .apply {
-                    if (isHls) setMimeType(MimeTypes.APPLICATION_M3U8)
-                }
-                .build()
-            c.setMediaItem(item)
-            c.prepare()
-            if (positionMs > 0L) c.seekTo(positionMs)
-            c.playWhenReady = playWhenReady
-        }
+        if (released) return
+        val highResArt = artworkUrl?.let { ARTWORK_UPGRADE_REGEX.replace(it, "-t500x500.$2") }
+        val metadata = MediaMetadata.Builder()
+            .setTitle(title)
+            .setArtist(artist)
+            .setDisplayTitle(title)
+            .apply { highResArt?.let { setArtworkUri(it.toUri()) } }
+            .build()
+        val item = MediaItem.Builder()
+            // Even two consecutive plays of the same URL are distinct requests.
+            .setMediaId(UUID.randomUUID().toString())
+            .setUri(url)
+            .setMediaMetadata(metadata)
+            .apply {
+                if (isHlsStream(url)) setMimeType(MimeTypes.APPLICATION_M3U8)
+            }
+            .build()
+        stopTicker()
+        requests.enqueue(item, positionMs, playWhenReady)
+        val c = controller
+        if (c == null) ensureConnected() else preparePending(c)
     }
 
     override fun pause() {
-        withController { it.pause() }
+        requests.pending?.playWhenReady = false
+        if (requests.isActive) controller?.pause()
     }
 
     override fun resume() {
-        withController { it.play() }
+        requests.pending?.playWhenReady = true
+        val c = controller ?: return
+        if (!isActive(c)) return
+        if (c.playbackState == Player.STATE_IDLE) c.prepare()
+        c.play()
     }
 
     override fun seekTo(positionMs: Long) {
-        withController { it.seekTo(positionMs.coerceAtLeast(0L)) }
+        val target = positionMs.coerceAtLeast(0L)
+        requests.pending?.positionMs = target
+        if (requests.isActive) controller?.seekTo(target)
     }
 
     override fun setSpeed(speed: Float, pitch: Float) {
-        withController(kind = PendingKind.SPEED) {
-            it.playbackParameters = PlaybackParameters(
-                speed.coerceIn(0.25f, 4f),
-                pitch.coerceIn(0.25f, 4f),
-            )
-        }
+        if (!speed.isFinite() || !pitch.isFinite()) return
+        parameters = PlaybackParameters(speed.coerceIn(0.25f, 4f), pitch.coerceIn(0.25f, 4f))
+        if (requests.isActive) controller?.playbackParameters = parameters
     }
 
     override fun setVolume(volume: Float) {
-        withController(kind = PendingKind.VOLUME) { it.volume = volume.coerceIn(0f, 1f) }
+        if (!volume.isFinite()) return
+        this.volume = volume.coerceIn(0f, 1f)
+        if (requests.isActive) controller?.volume = this.volume
     }
 
     override fun stop() {
-        withController(clearAll = true) {
+        stopTicker()
+        requests.clear()
+        controller?.let {
             it.stop()
             it.clearMediaItems()
         }
@@ -207,16 +240,56 @@ class Media3AudioPlayer(context: Context) : AudioPlayer {
         released = true
         stopTicker()
         listener = null
-        pending.clear()
-        playerListener?.let { pl -> controller?.removeListener(pl) }
-        playerListener = null
-        controllerFuture?.let { MediaController.releaseFuture(it) }
-        controllerFuture = null
+        requests.clear()
+        controller?.removeListener(playerListener)
         controller = null
+        val future = controllerFuture
+        controllerFuture = null
+        if (future != null) MediaController.releaseFuture(future)
     }
 
     private companion object {
         const val PROGRESS_POLL_MS = 250L
         val ARTWORK_UPGRADE_REGEX = Regex("-(large|small|t67x67|t300x300|badge|mini|tiny|crop)\\.(jpg|jpeg|png)")
     }
+}
+
+/** Exactly one pending or prepared item. A cancelled bind must never start audio. */
+internal class PlaybackRequests {
+    class Start(val item: MediaItem, var positionMs: Long, var playWhenReady: Boolean)
+
+    var pending: Start? = null
+        private set
+    private var activeMediaId: String? = null
+    val isActive: Boolean get() = activeMediaId != null
+
+    fun matches(mediaId: String?): Boolean = isActive && mediaId == activeMediaId
+
+    fun enqueue(item: MediaItem, positionMs: Long, playWhenReady: Boolean) {
+        activeMediaId = null
+        pending = Start(item, positionMs.coerceAtLeast(0L), playWhenReady)
+    }
+
+    fun prepare(start: (Start) -> Unit) {
+        val request = pending ?: return
+        start(request)
+        // The controller can dispatch callbacks synchronously during prepare.
+        if (pending !== request) return
+        activeMediaId = request.item.mediaId
+        pending = null
+    }
+
+    fun clear(): Boolean {
+        val hadRequest = pending != null || isActive
+        pending = null
+        activeMediaId = null
+        return hadRequest
+    }
+}
+
+internal fun isHlsStream(url: String): Boolean {
+    val clean = url.substringBefore('?').substringBefore('#')
+    if (clean.endsWith(".m3u8", ignoreCase = true)) return true
+    if (!clean.startsWith("https://", true) && !clean.startsWith("http://", true)) return false
+    return clean.contains("/hls", ignoreCase = true)
 }

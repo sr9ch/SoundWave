@@ -50,8 +50,8 @@ import dev.soundwave.app.ui.theme.TextPrimary
 import dev.soundwave.app.ui.theme.TextSecondary
 import dev.soundwave.app.ui.theme.pressScale
 
-val ControlShape = RoundedCornerShape(12.dp)
-val CardShape = RoundedCornerShape(12.dp)
+val ControlShape = CircleShape
+val CardShape = RoundedCornerShape(6.dp)
 
 /** Single primary action style used across screens, sheets and login. */
 @Composable
@@ -73,9 +73,9 @@ fun PrimaryButton(
         shape = ControlShape,
         contentPadding = PaddingValues(horizontal = 18.dp),
         colors = ButtonDefaults.buttonColors(
-            containerColor = AccentOrange,
-            contentColor = Color.White,
-            disabledContainerColor = AccentOrange.copy(alpha = 0.35f),
+            containerColor = Color.White,
+            contentColor = Color.Black,
+            disabledContainerColor = SurfaceElevated,
             disabledContentColor = Color.White.copy(alpha = 0.6f),
         ),
     ) {
@@ -153,7 +153,7 @@ fun HeaderActionButton(
         label = "header_btn_fg",
     )
     val bg by animateColorAsState(
-        targetValue = if (active) AccentOrangeSoft else SurfaceElevated,
+        targetValue = if (active) AccentOrangeSoft else Color.Transparent,
         animationSpec = MotionTokens.easeOutTween(MotionTokens.DURATION_FAST_MS),
         label = "header_btn_bg",
     )
@@ -177,7 +177,7 @@ fun HeaderActionButton(
         if (icon != null) {
             Icon(
                 imageVector = icon,
-                contentDescription = label,
+                contentDescription = null,
                 tint = content,
                 modifier = Modifier.size(16.dp),
             )
@@ -264,7 +264,7 @@ fun SheetHeader(
     }
 }
 
-/** Uniform 40dp icon action for rows, players and composers. */
+/** Uniform 48dp icon action for rows, players and composers. */
 @Composable
 fun IconActionButton(
     icon: ImageVector,
@@ -277,7 +277,7 @@ fun IconActionButton(
 ) {
     IconButton(
         onClick = onClick,
-        modifier = modifier.size(40.dp),
+        modifier = modifier.size(48.dp),
         enabled = enabled,
     ) {
         Icon(

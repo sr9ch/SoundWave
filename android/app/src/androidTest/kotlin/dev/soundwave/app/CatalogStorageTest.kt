@@ -1,0 +1,74 @@
+package dev.soundwave.app
+
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import dev.soundwave.app.data.RustCatalogRepository
+import dev.soundwave.app.data.completePlaylistIds
+import dev.soundwave.app.data.parseJsonTrack
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import java.nio.file.Files
+
+@RunWith(AndroidJUnit4::class)
+class CatalogStorageTest {
+    @Test fun playlistEditsKeepStubsAndRejectMissingEntries() {
+        val playlist = JSONObject("""{"id":42,"track_count":3,"tracks":[{"id":8},{"id":9,"policy":"BLOCK"},{"id":8}]}""")
+        assertEquals(listOf(8uL, 9uL, 8uL), completePlaylistIds(playlist, 42uL))
+        assertNull(completePlaylistIds(playlist, 43uL))
+        assertNull(completePlaylistIds(playlist.put("track_count", 4), 42uL))
+        playlist.put("track_count", 3).getJSONArray("tracks").put(1, JSONObject())
+        assertNull(completePlaylistIds(playlist, 42uL))
+        assertTrue(completePlaylistIds(JSONObject("""{"id":1,"track_count":0,"tracks":[]}"""), 1uL)!!.isEmpty())
+    }
+
+    @Test fun mixedFormatsUseOnlyAnAvailableFullLengthStream() {
+        val track = JSONObject("""{"id":8,"title":"Track","media":{"transcodings":[
+            {"quality":"hq","preset":"aac_256k","format":{"protocol":"encrypted-hls"}},
+            {"preset":"mp3_128k","format":{"protocol":"progressive"}}
+        ]}}""")
+        val mapped = parseJsonTrack(track)
+        assertNotNull(mapped)
+        assertEquals("MP3", mapped!!.audioFormat.codec)
+        assertEquals(128, mapped.audioFormat.bitrateKbps)
+        track.getJSONObject("media").getJSONArray("transcodings").getJSONObject(1).put("snipped", true)
+        assertNull(parseJsonTrack(track))
+    }
+
+    @Test fun downloadManifestCannotDeleteOtherFilesAndSurvivesReopening() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val temp = Files.createTempDirectory(context.cacheDir.toPath(), "manifest").toFile()
+        try {
+            val dir = File(temp, "music").apply { mkdir() }
+            val other = File(temp, "keep.mp3").apply { writeText("keep") }
+            val audio = File(dir, "test.mp3").apply { writeText("audio") }
+            val manifest = File(dir, ".downloads.json")
+            manifest.writeText(JSONArray()
+                .put(JSONObject().put("trackId", "7").put("path", other.path))
+                .put(JSONObject().put("trackId", "9").put("path", audio.path))
+                .toString())
+            runBlocking {
+                RustCatalogRepository(downloadDir = dir).use { repo ->
+                    assertFalse(repo.deleteDownload("7"))
+                    assertEquals("keep", other.readText())
+                    assertEquals(listOf("9"), repo.getDownloads().map { it.id })
+                    assertTrue(repo.deleteDownload("9"))
+                    assertFalse(audio.exists())
+                }
+                RustCatalogRepository(downloadDir = dir).use { repo ->
+                    assertTrue(repo.getDownloads().isEmpty())
+                }
+            }
+        } finally {
+            temp.deleteRecursively()
+        }
+    }
+}

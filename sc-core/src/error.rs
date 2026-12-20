@@ -3,7 +3,7 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 pub enum ScError {
     #[error("http: {0}")]
-    Http(#[from] reqwest::Error),
+    Http(#[source] reqwest::Error),
     #[error("json: {0}")]
     Json(#[from] serde_json::Error),
     #[error("io: {0}")]
@@ -37,6 +37,13 @@ pub enum ScError {
 
     #[error("{0}")]
     Other(String),
+}
+
+impl From<reqwest::Error> for ScError {
+    fn from(error: reqwest::Error) -> Self {
+        // Signed media and private track URLs must not reach UI errors or logs.
+        Self::Http(error.without_url())
+    }
 }
 
 pub type Result<T> = std::result::Result<T, ScError>;

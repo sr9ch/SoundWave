@@ -50,7 +50,7 @@ class SoundWaveViewModelTest {
 
     @Test
     fun initialCatalogAndPlayerLoaded() {
-        val vm = SoundWaveViewModel(DemoCatalogRepository())
+        val vm = SoundWaveViewModel(DemoCatalogRepository(), ioDispatcher = dispatcher)
         val state = runBlocking {
             withTimeout(5_000) {
                 vm.uiState.first { !it.isLoading && it.tracksById.isNotEmpty() }
@@ -63,7 +63,7 @@ class SoundWaveViewModelTest {
 
     @Test
     fun searchAndFeedFilteringWork() {
-        val vm = SoundWaveViewModel(DemoCatalogRepository())
+        val vm = SoundWaveViewModel(DemoCatalogRepository(), ioDispatcher = dispatcher)
         vm.setSearchQuery("OPUS")
         assertTrue(vm.uiState.value.searchResults.tracks.all { it.audioFormat.codec == "OPUS" })
 
@@ -74,7 +74,7 @@ class SoundWaveViewModelTest {
 
     @Test
     fun audioLabAndTimedCommentsUpdateState() {
-        val vm = SoundWaveViewModel(DemoCatalogRepository())
+        val vm = SoundWaveViewModel(DemoCatalogRepository(), ioDispatcher = dispatcher)
         runBlocking {
             withTimeout(5_000) {
                 vm.uiState.first { !it.isLoading && it.currentTrackId != null }
@@ -148,7 +148,7 @@ class SoundWaveViewModelTest {
             override fun release() = Unit
         }
 
-        val vm = SoundWaveViewModel(repo, fakePlayer)
+        val vm = SoundWaveViewModel(repo, fakePlayer, ioDispatcher = dispatcher)
         runBlocking {
             withTimeout(5_000) {
                 vm.uiState.first { !it.isLoading && it.tracksById.isNotEmpty() && it.playlists.isNotEmpty() }
@@ -196,7 +196,7 @@ class SoundWaveViewModelTest {
 
     @Test
     fun navigationSheetsQueueAndExportDoNotCrash() {
-        val vm = SoundWaveViewModel(DemoCatalogRepository())
+        val vm = SoundWaveViewModel(DemoCatalogRepository(), ioDispatcher = dispatcher)
         runBlocking {
             withTimeout(5_000) {
                 vm.uiState.first { !it.isLoading && it.tracksById.isNotEmpty() && it.playlists.isNotEmpty() }
@@ -241,7 +241,7 @@ class SoundWaveViewModelTest {
 
     @Test
     fun playTrackSlicesQueueAfterSelectedAndSkipPreviousPopsHistoryStack() {
-        val vm = SoundWaveViewModel(DemoCatalogRepository())
+        val vm = SoundWaveViewModel(DemoCatalogRepository(), ioDispatcher = dispatcher)
         runBlocking {
             withTimeout(5_000) {
                 vm.uiState.first { !it.isLoading && it.tracksById.size >= 5 }
@@ -294,7 +294,7 @@ class SoundWaveViewModelTest {
             override fun release() = Unit
         }
 
-        val vm = SoundWaveViewModel(repo, fakePlayer)
+        val vm = SoundWaveViewModel(repo, fakePlayer, ioDispatcher = dispatcher)
         runBlocking {
             withTimeout(5_000) {
                 vm.uiState.first { !it.isLoading && it.tracksById.isNotEmpty() && it.playlists.isNotEmpty() }
@@ -308,7 +308,7 @@ class SoundWaveViewModelTest {
         assertFalse(vm.uiState.value.isPlaying)
         // Even once the network resolves, player.play must NOT start.
         streamGate.complete("https://example.invalid/t2.m3u8")
-        runBlocking { kotlinx.coroutines.delay(50) }
+        dispatcher.scheduler.runCurrent()
         assertEquals(0, playCalls)
         assertFalse(vm.uiState.value.isPlaying)
     }
@@ -325,7 +325,7 @@ class SoundWaveViewModelTest {
                 )
             }
         }
-        val vm = SoundWaveViewModel(repo)
+        val vm = SoundWaveViewModel(repo, ioDispatcher = dispatcher)
         runBlocking {
             withTimeout(5_000) {
                 vm.uiState.first { !it.isLoading && it.tracksById.size >= 7 }
@@ -368,7 +368,7 @@ class SoundWaveViewModelTest {
                 return SearchResults(tracks = listOf(match), artists = emptyList(), playlists = listOf(remotePlaylist))
             }
         }
-        val vm = SoundWaveViewModel(repo)
+        val vm = SoundWaveViewModel(repo, ioDispatcher = dispatcher)
         runBlocking {
             withTimeout(5_000) {
                 vm.uiState.first { !it.isLoading && it.tracksById.isNotEmpty() && it.playlists.isNotEmpty() }
@@ -430,7 +430,7 @@ class SoundWaveViewModelTest {
                 )
             }
         }
-        val vm = SoundWaveViewModel(repo)
+        val vm = SoundWaveViewModel(repo, ioDispatcher = dispatcher)
         runBlocking {
             withTimeout(5_000) {
                 vm.uiState.first { !it.isLoading && it.playlists.any { p -> p.id == "p_stub" } }
@@ -476,7 +476,7 @@ class SoundWaveViewModelTest {
                 loggedOut = true
             }
         }
-        val vm = SoundWaveViewModel(repo)
+        val vm = SoundWaveViewModel(repo, ioDispatcher = dispatcher)
         runBlocking {
             withTimeout(5_000) {
                 vm.uiState.first { !it.isLoading && it.likedTrackCount > 0 }

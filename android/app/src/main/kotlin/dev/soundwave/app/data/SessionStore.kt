@@ -18,6 +18,7 @@ data class StoredSession(
 data class StoredOfficialSession(
     val token: String,
     val datadome: String?,
+    val userId: Long? = null,
 )
 
 /**
@@ -25,15 +26,15 @@ data class StoredOfficialSession(
  * OAuth session and the official mobile pairing session so no token ever rests
  * in plaintext SharedPreferences.
  *
- * Recovers automatically if the Keystore master key is invalidated (e.g. after
- * device restore or OS Keystore reset) instead of crashing cold start.
+ * If Keystore is temporarily unavailable, leave the file intact. The caller
+ * can retry later without writing any credentials to plaintext preferences.
  */
 @Suppress("DEPRECATION")
 class SessionStore(context: Context) {
 
     private val appContext = context.applicationContext
 
-    private val prefs: SharedPreferences by lazy { openEncryptedPrefs(appContext) }
+    private val prefs: SharedPreferences by lazy { createEncryptedPrefs(appContext) }
 
     fun load(): StoredSession? {
         val access = prefs.getString(KEY_ACCESS, null)?.takeIf { it.isNotBlank() }
@@ -69,7 +70,8 @@ class SessionStore(context: Context) {
         val encryptedToken = prefs.getString(KEY_OFFICIAL_TOKEN, null)?.takeIf { it.isNotBlank() }
         if (encryptedToken != null) {
             val dd = prefs.getString(KEY_OFFICIAL_DATADOME, null)?.takeIf { it.isNotBlank() }
-            return StoredOfficialSession(encryptedToken, dd)
+            val userId = prefs.getLong(KEY_OFFICIAL_USER, 0L).takeIf { it > 0L }
+            return StoredOfficialSession(encryptedToken, dd, userId)
         }
 
         // One-time migration from legacy plaintext sc_official prefs, then wipe plaintext.
@@ -84,16 +86,22 @@ class SessionStore(context: Context) {
 
     fun saveOfficial(token: String, datadome: String?) {
         val cleanDd = datadome?.removePrefix("datadome=")?.takeIf { it.isNotBlank() }
-        prefs.edit {
+        prefs.edit(commit = true) {
             putString(KEY_OFFICIAL_TOKEN, token)
-            if (cleanDd != null) putString(KEY_OFFICIAL_DATADOME, cleanDd)
+            putString(KEY_OFFICIAL_DATADOME, cleanDd)
+            remove(KEY_OFFICIAL_USER)
         }
+    }
+
+    fun saveOfficialUserId(id: Long) {
+        prefs.edit { putLong(KEY_OFFICIAL_USER, id) }
     }
 
     fun clearOfficial() {
         prefs.edit {
             remove(KEY_OFFICIAL_TOKEN)
             remove(KEY_OFFICIAL_DATADOME)
+            remove(KEY_OFFICIAL_USER)
         }
         appContext.getSharedPreferences(LEGACY_OFFICIAL_FILE, Context.MODE_PRIVATE).edit { clear() }
     }
@@ -123,6 +131,7 @@ class SessionStore(context: Context) {
         const val KEY_REFRESH = "refresh_token"
         const val KEY_EXPIRES = "expires_at"
         const val KEY_USER = "user_id"
+        const val KEY_OFFICIAL_USER = "official_user_id"
         const val KEY_OFFICIAL_TOKEN = "official_token"
         const val KEY_OFFICIAL_DATADOME = "official_datadome"
 
@@ -137,23 +146,6 @@ class SessionStore(context: Context) {
                 EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
                 EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
             )
-        }
-
-        private fun openEncryptedPrefs(context: Context): SharedPreferences {
-            return try {
-                createEncryptedPrefs(context)
-            } catch (error: Exception) {
-                // Keystore corruption / backup restore invalidates the keyset.
-                // Wipe the unreadable file and recreate a fresh encrypted store.
-                Log.w(TAG, "encrypted prefs unreadable, recreating store", error)
-                runCatching { context.deleteSharedPreferences(FILE_NAME) }
-                try {
-                    createEncryptedPrefs(context)
-                } catch (secondError: Exception) {
-                    Log.e(TAG, "keystore unavailable, falling back to private prefs", secondError)
-                    context.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
-                }
-            }
         }
     }
 }

@@ -6,12 +6,13 @@ import android.content.Context
 import android.content.Intent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -25,14 +26,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.ArrowDownward
@@ -40,18 +42,18 @@ import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material3.AlertDialog
+import dev.soundwave.app.ui.components.CreatePlaylistDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -63,16 +65,19 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.soundwave.app.domain.AudioLabConfig
@@ -84,27 +89,59 @@ import dev.soundwave.app.domain.formatDuration
 import dev.soundwave.app.ui.components.ArtworkTile
 import dev.soundwave.app.ui.components.AvatarImage
 import dev.soundwave.app.ui.components.FilterPill
-import dev.soundwave.app.ui.components.HeaderActionButton
 import dev.soundwave.app.ui.components.IconActionButton
-import dev.soundwave.app.ui.components.PrimaryButton
-import dev.soundwave.app.ui.components.SecondaryButton
 import dev.soundwave.app.ui.components.SheetHeader
+import dev.soundwave.app.ui.openSoundCloudTrack
 import dev.soundwave.app.ui.theme.AccentOrange
-import dev.soundwave.app.ui.theme.BgCanvas
+import dev.soundwave.app.ui.theme.AccentOrangeBright
 import dev.soundwave.app.ui.theme.BorderSubtle
 import dev.soundwave.app.ui.theme.MotionTokens
-import dev.soundwave.app.ui.theme.SheetEntrance
+import dev.soundwave.app.ui.theme.StatusError
 import dev.soundwave.app.ui.theme.StatusOffline
 import dev.soundwave.app.ui.theme.SurfaceBase
-import dev.soundwave.app.ui.theme.SurfaceElevated
 import dev.soundwave.app.ui.theme.SurfaceHigh
 import dev.soundwave.app.ui.theme.TabularTelemetryStyle
 import dev.soundwave.app.ui.theme.TextMuted
 import dev.soundwave.app.ui.theme.TextPrimary
 import dev.soundwave.app.ui.theme.TextSecondary
 import java.io.File
+import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+// ModalBottomSheet uses its own window, above the activity's snackbar host.
+internal val LocalSheetSnackbarHost = staticCompositionLocalOf<@Composable () -> Unit> { {} }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun PlayerSheet(
+    title: String,
+    onDismiss: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = SurfaceBase,
+        contentColor = TextPrimary,
+        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+        dragHandle = {
+            Box(Modifier.padding(vertical = 10.dp).size(32.dp, 4.dp).background(TextMuted, CircleShape))
+        },
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().navigationBarsPadding().imePadding()
+                .padding(horizontal = 16.dp),
+        ) {
+            SheetHeader(title = title, onDismiss = onDismiss)
+            HorizontalDivider(color = BorderSubtle)
+            LocalSheetSnackbarHost.current()
+            content()
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AudioLabSheet(
     config: AudioLabConfig,
@@ -118,56 +155,12 @@ fun AudioLabSheet(
     onUpdateCrossfade: (Int) -> Unit,
     onSelectSleepTimer: (SleepTimerOption) -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val bandLabels = listOf("60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz")
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = SurfaceBase,
-        contentColor = TextPrimary,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-    ) {
-        SheetEntrance {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 4.dp),
-        ) {
-            SheetHeader(
-                title = "Audio Lab",
-                subtitle = "Эквалайзер, скорость, кроссфейд и таймер сна",
-                onDismiss = onDismiss,
-            )
+    val bands = listOf("60 Гц", "230 Гц", "910 Гц", "3,6 кГц", "14 кГц")
+    PlayerSheet("Audio Lab", onDismiss) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 20.dp)) {
+            ToggleRow("Эквалайзер", config.eqEnabled, onToggleEq)
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "Эквалайзер включён",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TextPrimary,
-                )
-                Switch(
-                    checked = config.eqEnabled,
-                    onCheckedChange = { onToggleEq() },
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color.White,
-                        checkedTrackColor = AccentOrange,
-                    ),
-                )
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // EQ Presets
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 EqPreset.entries.forEach { preset ->
@@ -178,179 +171,88 @@ fun AudioLabSheet(
                     )
                 }
             }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // 5-Band EQ Sliders with smooth preset transitions & enabled fade
-            val eqPanelAlphaState = animateFloatAsState(
-                targetValue = if (config.eqEnabled) 1f else 0.55f,
-                animationSpec = MotionTokens.easeOutTween(MotionTokens.DURATION_TAB_MS),
-                label = "eq_panel_alpha",
-            )
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .graphicsLayer { alpha = eqPanelAlphaState.value }
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(SurfaceElevated)
-                    .border(0.75.dp, BorderSubtle, RoundedCornerShape(14.dp))
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                config.eqBandsDb.forEachIndexed { idx, db ->
-                    // Animate smoothly when switching presets, but track finger 1:1 on manual drag.
-                    val animatedPresetDb by animateFloatAsState(
-                        targetValue = db,
-                        animationSpec = MotionTokens.SpringSnappy,
-                        label = "eq_band_$idx",
+            Spacer(Modifier.height(6.dp))
+            config.eqBandsDb.forEachIndexed { index, db ->
+                val animatedDb by animateFloatAsState(
+                    targetValue = db,
+                    animationSpec = MotionTokens.SpringSnappy,
+                    label = "eq_band_$index",
+                )
+                val frequency = bands.getOrElse(index) { "Полоса ${index + 1}" }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = frequency,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
+                        modifier = Modifier.width(58.dp),
                     )
-                    val sliderValue = if (config.activePreset != null) animatedPresetDb else db
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = bandLabels.getOrElse(idx) { "" },
-                            style = TabularTelemetryStyle,
-                            color = TextSecondary,
-                            modifier = Modifier.width(54.dp),
-                        )
-                        Slider(
-                            value = sliderValue,
-                            onValueChange = { onUpdateBand(idx, it) },
-                            valueRange = -12f..12f,
-                            enabled = config.eqEnabled,
-                            colors = SliderDefaults.colors(
-                                thumbColor = AccentOrange,
-                                activeTrackColor = AccentOrange,
-                                inactiveTrackColor = SurfaceHigh,
-                            ),
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            text = "%+.1f".format(db),
-                            style = TabularTelemetryStyle,
-                            color = if (config.eqEnabled) TextPrimary else TextMuted,
-                            modifier = Modifier.width(44.dp),
-                        )
-                    }
+                    AudioSlider(
+                        label = frequency,
+                        value = if (config.activePreset != null) animatedDb else db,
+                        onValueChange = { onUpdateBand(index, it) },
+                        range = -12f..12f,
+                        enabled = config.eqEnabled,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "%+.1f".format(db),
+                        style = MaterialTheme.typography.labelMedium,
+                        textAlign = TextAlign.End,
+                        color = if (config.eqEnabled) TextPrimary else TextMuted,
+                        modifier = Modifier.width(44.dp),
+                    )
                 }
             }
 
-            Spacer(modifier = Modifier.height(18.dp))
-
-            // Speed & Pitch Lab (Slowed + Reverb / Nightcore ready)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "Скорость и тональность",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = TextPrimary,
-                )
-                Text(
-                    text = "%.2fx".format(config.playbackSpeed),
-                    style = TabularTelemetryStyle,
-                    color = AccentOrange,
-                )
-            }
-            Slider(
-                value = config.playbackSpeed,
-                onValueChange = onUpdateSpeed,
-                valueRange = 0.5f..2.0f,
-                colors = SliderDefaults.colors(
-                    thumbColor = AccentOrange,
-                    activeTrackColor = AccentOrange,
-                    inactiveTrackColor = SurfaceHigh,
-                ),
-            )
+            HorizontalDivider(color = BorderSubtle, modifier = Modifier.padding(vertical = 10.dp))
+            SettingLabel("Скорость", "%.2f×".format(config.playbackSpeed))
+            AudioSlider("Скорость", config.playbackSpeed, onUpdateSpeed, 0.5f..2f)
             FlowRow(
-                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                listOf(0.85f to "0.85x Slowed", 1.0f to "1.0x Оригинал", 1.25f to "1.25x Sped Up").forEach { (spd, title) ->
+                listOf(0.85f to "0,85×", 1f to "Оригинал", 1.25f to "1,25×").forEach { (speed, label) ->
                     FilterPill(
-                        label = title,
-                        selected = kotlin.math.abs(config.playbackSpeed - spd) < 0.03f,
-                        onClick = { onUpdateSpeed(spd) },
+                        label = label,
+                        selected = kotlin.math.abs(config.playbackSpeed - speed) < 0.03f,
+                        onClick = { onUpdateSpeed(speed) },
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
-
+            Spacer(Modifier.height(6.dp))
             ToggleRow(
-                title = "Фиксация тональности (Pitch Lock)",
-                subtitle = if (config.pitchLock) "Тональность сохраняется при смене скорости" else "Виниловый эффект: скорость меняет тон",
+                title = "Сохранять тональность",
+                subtitle = "При изменении скорости",
                 checked = config.pitchLock,
-                onCheckedChange = { onTogglePitchLock() },
+                onToggle = onTogglePitchLock,
             )
-
-            HorizontalDivider(color = BorderSubtle, modifier = Modifier.padding(vertical = 10.dp))
-
+            HorizontalDivider(color = BorderSubtle)
             ToggleRow(
-                title = "ReplayGain (выравнивание громкости)",
-                subtitle = "Автобаланс громких и тихих андеграунд-записей",
+                title = "Выравнивать громкость",
+                subtitle = "ReplayGain",
                 checked = config.replayGainEnabled,
-                onCheckedChange = { onToggleReplayGain() },
+                onToggle = onToggleReplayGain,
             )
 
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Crossfade
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "Crossfade между треками",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = TextPrimary,
-                )
-                Text(
-                    text = if (config.crossfadeSeconds == 0) "Выкл" else "${config.crossfadeSeconds} сек",
-                    style = TabularTelemetryStyle,
-                    color = AccentOrange,
-                )
-            }
-            Slider(
+            Spacer(Modifier.height(8.dp))
+            SettingLabel(
+                "Плавный переход",
+                if (config.crossfadeSeconds == 0) "Выкл" else "${config.crossfadeSeconds} с",
+            )
+            AudioSlider(
+                label = "Плавный переход",
                 value = config.crossfadeSeconds.toFloat(),
-                onValueChange = { onUpdateCrossfade(it.toInt()) },
-                valueRange = 0f..12f,
+                onValueChange = { onUpdateCrossfade(it.roundToInt()) },
+                range = 0f..12f,
                 steps = 11,
-                colors = SliderDefaults.colors(
-                    thumbColor = AccentOrange,
-                    activeTrackColor = AccentOrange,
-                    inactiveTrackColor = SurfaceHigh,
-                ),
             )
-
             HorizontalDivider(color = BorderSubtle, modifier = Modifier.padding(vertical = 10.dp))
-
-            // Sleep Timer
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "Таймер сна",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = TextPrimary,
-                )
-                config.sleepTimerRemainingSec?.takeIf { it > 0 }?.let { rem ->
-                    Text(
-                        text = "Осталось ${formatDuration(rem * 1000L)}",
-                        style = TabularTelemetryStyle,
-                        color = AccentOrange,
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(8.dp))
+            SettingLabel(
+                "Таймер сна",
+                config.sleepTimerRemainingSec?.takeIf { it > 0 }?.let { formatDuration(it * 1000L) }.orEmpty(),
+            )
+            Spacer(Modifier.height(10.dp))
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -363,41 +265,81 @@ fun AudioLabSheet(
                     )
                 }
             }
-
-            Spacer(modifier = Modifier.height(24.dp))
-        }
         }
     }
 }
 
 @Composable
+private fun SettingLabel(title: String, value: String) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = TextPrimary)
+        Text(value, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AudioSlider(
+    label: String,
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    range: ClosedFloatingPointRange<Float>,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    steps: Int = 0,
+) {
+    val activeColor = if (enabled) TextPrimary else TextMuted
+    Slider(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier.semantics { contentDescription = label },
+        enabled = enabled,
+        valueRange = range,
+        steps = steps,
+        interactionSource = remember { MutableInteractionSource() },
+        thumb = { Box(Modifier.size(16.dp).background(activeColor, CircleShape)) },
+        track = { state ->
+            val fraction = ((state.value - range.start) / (range.endInclusive - range.start)).coerceIn(0f, 1f)
+            Box(Modifier.fillMaxWidth().height(3.dp).background(BorderSubtle, CircleShape)) {
+                Box(Modifier.fillMaxWidth(fraction).height(3.dp).background(activeColor, CircleShape))
+            }
+        },
+    )
+}
+
+@Composable
 private fun ToggleRow(
     title: String,
-    subtitle: String,
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
+    onToggle: () -> Unit,
+    subtitle: String? = null,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth()
+            .toggleable(value = checked, role = Role.Switch, onValueChange = { onToggle() })
+            .heightIn(min = 54.dp)
+            .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(text = title, style = MaterialTheme.typography.bodyLarge, color = TextPrimary)
-            Text(text = subtitle, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+            Text(title, style = MaterialTheme.typography.bodyLarge, color = TextPrimary)
+            if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
         }
         Switch(
             checked = checked,
-            onCheckedChange = onCheckedChange,
+            onCheckedChange = null,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
+                checkedThumbColor = TextPrimary,
                 checkedTrackColor = AccentOrange,
+                uncheckedThumbColor = TextSecondary,
+                uncheckedTrackColor = SurfaceHigh,
+                uncheckedBorderColor = BorderSubtle,
             ),
         )
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun QueueSheet(
     currentTrack: Track?,
@@ -411,370 +353,284 @@ fun QueueSheet(
     onToggleAutoplay: () -> Unit,
     onSaveQueueAsPlaylist: (String) -> Unit = {},
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var showSaveDialog by remember { mutableStateOf(false) }
-    var playlistTitle by remember { mutableStateOf("") }
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = SurfaceBase,
-        contentColor = TextPrimary,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp),
-        ) {
-            SheetHeader(
-                title = "Очередь воспроизведения",
-                onDismiss = onDismiss,
-            )
-
-            if (currentTrack != null) {
-                Spacer(modifier = Modifier.height(10.dp))
-                Text(
-                    text = "СЕЙЧАС ИГРАЕТ",
-                    style = TabularTelemetryStyle,
-                    color = TextMuted,
+    var showSaveDialog by rememberSaveable { mutableStateOf(false) }
+    var playlistTitle by rememberSaveable { mutableStateOf("") }
+    PlayerSheet("Очередь", onDismiss) {
+        // Keep the autoplay and playlist controls reachable on landscape displays.
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 552.dp)) {
+            item {
+                if (currentTrack != null) {
+                    TrackSummary(currentTrack, isCurrent = true)
+                    HorizontalDivider(color = BorderSubtle)
+                }
+                ToggleRow(
+                    title = "Автовоспроизведение",
+                    subtitle = "Похожие треки после очереди",
+                    checked = autoplayRadio,
+                    onToggle = onToggleAutoplay,
                 )
-                Spacer(modifier = Modifier.height(6.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(SurfaceElevated)
-                        .padding(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    ArtworkTile(
-                        palette = currentTrack.artworkPalette,
-                        artworkUrl = currentTrack.artworkUrl,
-                        modifier = Modifier.size(42.dp),
-                        cornerRadius = 6.dp,
-                        monogramSizeSp = 11f,
+                HorizontalDivider(color = BorderSubtle)
+                if (queueTracks.isEmpty()) {
+                    Text(
+                        text = "Очередь пуста. Добавьте треки из ленты или поиска.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextSecondary,
+                        modifier = Modifier.padding(vertical = 24.dp),
                     )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = currentTrack.title,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = AccentOrange,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = currentTrack.artist,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary,
-                            maxLines = 1,
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-            ToggleRow(
-                title = "Бесконечное радио (Autoplay)",
-                subtitle = "Подбирать похожие треки после конца очереди",
-                checked = autoplayRadio,
-                onCheckedChange = { onToggleAutoplay() },
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "ДАЛЕЕ (${queueTracks.size})",
-                    style = TabularTelemetryStyle,
-                    color = TextMuted,
-                )
-                if (queueTracks.isNotEmpty()) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        HeaderActionButton(
-                            label = "В плейлист",
-                            icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
-                            onClick = {
-                                playlistTitle = currentTrack?.title?.let { "Микс: $it" } ?: "Моя очередь"
-                                showSaveDialog = true
-                            },
-                        )
-                        HeaderActionButton(
-                            label = "Очистить",
-                            onClick = onClearQueue,
-                        )
-                    }
-                }
-            }
-            Spacer(modifier = Modifier.height(6.dp))
-
-            if (queueTracks.isEmpty()) {
-                Text(
-                    text = "Очередь пуста — добавь треки кнопкой «+» из ленты или поиска.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TextSecondary,
-                    modifier = Modifier.padding(vertical = 20.dp),
-                )
-            } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(280.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    itemsIndexed(
-                        items = queueTracks,
-                        key = { _, t -> t.id },
-                        contentType = { _, _ -> "queue_item" },
-                    ) { index, track ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(SurfaceElevated.copy(alpha = 0.7f))
-                                .clickable { onPlayFromQueue(track.id) }
-                                .padding(start = 8.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            ArtworkTile(
-                                palette = track.artworkPalette,
-                                artworkUrl = track.artworkUrl,
-                                modifier = Modifier.size(40.dp),
-                                cornerRadius = 6.dp,
-                                monogramSizeSp = 10f,
+                } else {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Box(Modifier.heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
+                            Text(
+                                text = "Далее · ${queueTracks.size}",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = TextPrimary,
                             )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = track.title,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = TextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = "${track.artist} · ${formatDuration(track.durationMs)}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = TextSecondary,
-                                    maxLines = 1,
-                                )
+                        }
+                        Row {
+                            TextButton(
+                                onClick = {
+                                    playlistTitle = currentTrack?.title?.let { "Микс · $it" } ?: "Моя очередь"
+                                    showSaveDialog = true
+                                },
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null, Modifier.size(20.dp), tint = TextPrimary)
+                                Spacer(Modifier.width(6.dp))
+                                Text("В плейлист", color = TextPrimary)
                             }
-                            IconActionButton(
-                                icon = Icons.Rounded.ArrowUpward,
-                                contentDescription = "Выше",
-                                onClick = { onMoveItem(index, -1) },
-                                enabled = index > 0,
-                                tint = TextSecondary,
-                                iconSize = 18.dp,
-                            )
-                            IconActionButton(
-                                icon = Icons.Rounded.ArrowDownward,
-                                contentDescription = "Ниже",
-                                onClick = { onMoveItem(index, 1) },
-                                enabled = index < queueTracks.lastIndex,
-                                tint = TextSecondary,
-                                iconSize = 18.dp,
-                            )
-                            IconActionButton(
-                                icon = Icons.Rounded.DeleteOutline,
-                                contentDescription = "Убрать из очереди",
-                                onClick = { onRemoveItem(index) },
-                                tint = TextSecondary,
-                                iconSize = 18.dp,
-                            )
+                            TextButton(onClick = onClearQueue) { Text("Очистить", color = TextSecondary) }
                         }
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(16.dp))
+            itemsIndexed(
+                items = queueTracks,
+                key = { _, track -> track.id },
+                contentType = { _, _ -> "queue_item" },
+            ) { index, track ->
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .clickable(onClickLabel = "Воспроизвести") { onPlayFromQueue(track.id) },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TrackSummary(track, modifier = Modifier.weight(1f))
+                    IconActionButton(
+                        icon = Icons.Rounded.ArrowUpward,
+                        contentDescription = "Выше",
+                        onClick = { onMoveItem(index, -1) },
+                        enabled = index > 0,
+                        iconSize = 18.dp,
+                    )
+                    IconActionButton(
+                        icon = Icons.Rounded.ArrowDownward,
+                        contentDescription = "Ниже",
+                        onClick = { onMoveItem(index, 1) },
+                        enabled = index < queueTracks.lastIndex,
+                        iconSize = 18.dp,
+                    )
+                    IconActionButton(
+                        icon = Icons.Rounded.DeleteOutline,
+                        contentDescription = "Убрать из очереди",
+                        onClick = { onRemoveItem(index) },
+                        iconSize = 19.dp,
+                    )
+                }
+            }
+            item { Spacer(Modifier.height(12.dp)) }
         }
     }
 
     if (showSaveDialog) {
-        AlertDialog(
-            onDismissRequest = { showSaveDialog = false },
-            containerColor = SurfaceElevated,
-            titleContentColor = TextPrimary,
-            textContentColor = TextSecondary,
-            title = { Text("Сохранить очередь как плейлист") },
-            text = {
-                OutlinedTextField(
-                    value = playlistTitle,
-                    onValueChange = { playlistTitle = it },
-                    label = { Text("Название плейлиста") },
-                    singleLine = true,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onSaveQueueAsPlaylist(playlistTitle)
-                        showSaveDialog = false
-                    },
-                    enabled = playlistTitle.isNotBlank(),
-                ) { Text("Сохранить", color = AccentOrange) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showSaveDialog = false }) {
-                    Text("Отмена", color = TextSecondary)
-                }
-            },
+        CreatePlaylistDialog(
+            onDismiss = { showSaveDialog = false },
+            onCreate = onSaveQueueAsPlaylist,
+            initialTitle = playlistTitle,
+            action = "Сохранить",
         )
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TrackSummary(
+    track: Track,
+    modifier: Modifier = Modifier,
+    isCurrent: Boolean = false,
+    details: Boolean = false,
+) {
+    Row(
+        modifier = modifier.fillMaxWidth().padding(vertical = if (details) 16.dp else 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ArtworkTile(
+            palette = track.artworkPalette,
+            artworkUrl = track.artworkUrl,
+            modifier = Modifier.size(if (details) 58.dp else 44.dp),
+            cornerRadius = 3.dp,
+            monogramSizeSp = 12f,
+        )
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = track.title,
+                style = MaterialTheme.typography.titleMedium,
+                color = if (isCurrent) AccentOrangeBright else TextPrimary,
+                maxLines = if (details) Int.MAX_VALUE else 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = if (details) {
+                    listOf(track.artist, track.artistHandle).filter { it.isNotBlank() }.distinct().joinToString(" · ")
+                } else {
+                    "${track.artist} · ${formatDuration(track.durationMs)}"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary,
+                maxLines = if (details) Int.MAX_VALUE else 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (isCurrent) {
+            Icon(
+                imageVector = Icons.Rounded.GraphicEq,
+                contentDescription = "Сейчас играет",
+                tint = AccentOrange,
+                modifier = Modifier.size(24.dp),
+            )
+        }
+    }
+}
+
 @Composable
 fun CommentsSheet(
     comments: List<TimedComment>,
+    total: Int,
+    loaded: Boolean,
+    failed: Boolean,
+    onRetry: () -> Unit,
+    durationMs: Long,
     positionMsProvider: () -> Long,
     onDismiss: () -> Unit,
     onSeekToComment: (Long) -> Unit,
     onPostComment: (String) -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var draft by remember { mutableStateOf("") }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = SurfaceBase,
-        contentColor = TextPrimary,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .imePadding()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp),
+    var draft by rememberSaveable { mutableStateOf("") }
+    val title = when {
+        !loaded -> "Комментарии"
+        total > comments.size -> "Комментарии · ${comments.size} из $total"
+        else -> "Комментарии · ${comments.size}"
+    }
+    PlayerSheet(title, onDismiss) {
+        LazyColumn(
+            modifier = Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 400.dp),
         ) {
-            SheetHeader(
-                title = "Комментарии на таймлайне (${comments.size})",
-                subtitle = "Нажми на любой комментарий, чтобы перейти к таймкоду",
-                onDismiss = onDismiss,
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-
-            if (comments.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(120.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(SurfaceElevated)
-                        .border(0.75.dp, BorderSubtle, RoundedCornerShape(12.dp)),
-                    contentAlignment = Alignment.Center,
-                ) {
+            if (failed) {
+                item {
+                    TextButton(onClick = onRetry, modifier = Modifier.fillMaxWidth()) {
+                        Text("Не удалось загрузить. Повторить", color = TextPrimary)
+                    }
+                }
+            } else if (comments.isEmpty()) {
+                item {
                     Text(
-                        text = "Комментариев пока нет — напиши первый",
+                        text = when {
+                            !loaded -> "Загружаем комментарии…"
+                            total > 0 -> "Нет доступных комментариев"
+                            else -> "Пока нет комментариев"
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextSecondary,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 44.dp),
+                        textAlign = TextAlign.Center,
                     )
                 }
-            } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(260.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(
-                    items = comments,
-                    key = { it.id },
-                    contentType = { "comment_row" },
-                ) { comment ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(SurfaceElevated)
-                            .clickable {
-                                onSeekToComment(comment.timestampMs)
-                                onDismiss()
-                            }
-                            .padding(12.dp),
-                        verticalAlignment = Alignment.Top,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        AvatarImage(
-                            name = comment.author,
-                            avatarUrl = comment.authorAvatarUrl,
-                            accent = comment.avatarColor,
-                            textStyle = MaterialTheme.typography.labelMedium,
-                            modifier = Modifier.size(30.dp),
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = comment.author,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = TextPrimary,
-                                )
-                                Text(
-                                    text = "в ${formatDuration(comment.timestampMs)} · ${comment.postedAgo}",
-                                    style = TabularTelemetryStyle,
-                                    color = AccentOrange,
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(3.dp))
+            }
+            itemsIndexed(
+                items = comments,
+                key = { index, comment -> "comment_${comment.id}_$index" },
+                contentType = { _, _ -> "comment_row" },
+            ) { _, comment ->
+                val canSeek = durationMs > 0L && comment.timestampMs in 0..durationMs
+                val time = formatDuration(comment.timestampMs)
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .clickable(enabled = canSeek, onClickLabel = "Перейти к $time") {
+                            onSeekToComment(comment.timestampMs)
+                            onDismiss()
+                        }
+                        .padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    AvatarImage(
+                        name = comment.author,
+                        avatarUrl = comment.authorAvatarUrl,
+                        accent = comment.avatarColor,
+                        textStyle = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.size(36.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Text(
-                                text = comment.body,
-                                style = MaterialTheme.typography.bodyMedium,
+                                text = comment.author,
+                                modifier = Modifier.weight(1f, fill = false),
+                                style = MaterialTheme.typography.labelMedium,
                                 color = TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (canSeek) {
+                                Text(time, style = MaterialTheme.typography.labelMedium, color = AccentOrangeBright)
+                            }
+                            Text(
+                                text = comment.postedAgo,
+                                color = TextMuted,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
                             )
                         }
+                        Spacer(Modifier.height(3.dp))
+                        Text(comment.body, style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
                     }
                 }
             }
-            }
+        }
 
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Composer pinned to current playback timestamp
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(SurfaceElevated)
-                    .border(0.75.dp, BorderSubtle, RoundedCornerShape(12.dp))
-                    .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(modifier = Modifier.weight(1f)) {
-                    if (draft.isEmpty()) {
-                        CommentTimestampPlaceholder(positionMsProvider = positionMsProvider)
+        HorizontalDivider(color = BorderSubtle)
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BasicTextField(
+                value = draft,
+                onValueChange = { draft = it },
+                modifier = Modifier.weight(1f).semantics { contentDescription = "Комментарий" },
+                textStyle = MaterialTheme.typography.bodyMedium.copy(color = TextPrimary),
+                cursorBrush = SolidColor(AccentOrange),
+                maxLines = 4,
+                decorationBox = { field ->
+                    Box(Modifier.fillMaxWidth().heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
+                        if (draft.isEmpty()) CommentTimestampPlaceholder(positionMsProvider)
+                        field()
                     }
-                    BasicTextField(
-                        value = draft,
-                        onValueChange = { draft = it },
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = TextPrimary),
-                        cursorBrush = SolidColor(AccentOrange),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                IconActionButton(
-                    icon = Icons.AutoMirrored.Rounded.Send,
-                    contentDescription = "Отправить комментарий",
-                    onClick = {
-                        if (draft.isNotBlank()) {
-                            onPostComment(draft)
-                            draft = ""
-                        }
-                    },
-                    iconSize = 18.dp,
-                    tint = if (draft.isNotBlank()) AccentOrange else TextMuted,
-                )
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
+                },
+            )
+            IconActionButton(
+                icon = Icons.AutoMirrored.Rounded.Send,
+                contentDescription = "Отправить комментарий",
+                onClick = {
+                    onPostComment(draft)
+                    draft = ""
+                },
+                enabled = draft.isNotBlank(),
+                iconSize = 22.dp,
+                tint = AccentOrange,
+            )
         }
     }
 }
@@ -785,13 +641,12 @@ private fun CommentTimestampPlaceholder(positionMsProvider: () -> Long) {
         derivedStateOf { (positionMsProvider() / 1000L).coerceAtLeast(0L) }
     }
     Text(
-        text = "Комментарий на ${formatDuration(sec * 1000L)}...",
+        text = "Комментарий на ${formatDuration(sec * 1000L)}…",
         style = MaterialTheme.typography.bodyMedium,
         color = TextMuted,
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun TrackInfoSheet(
     track: Track,
@@ -803,7 +658,6 @@ fun TrackInfoSheet(
     onAddToPlaylist: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var playlistMenuExpanded by remember { mutableStateOf(false) }
     val offlineSizeLabel by produceState<String?>(initialValue = null, track.localPath) {
         val path = track.localPath
@@ -817,63 +671,16 @@ fun TrackInfoSheet(
             }
         }
     }
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = SurfaceBase,
-        contentColor = TextPrimary,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-    ) {
-        SheetEntrance {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 6.dp),
-        ) {
-            SheetHeader(
-                title = "Технические данные трека",
-                onDismiss = onDismiss,
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-            InfoRow("Трек", track.title)
-            InfoRow("Исполнитель", "${track.artist} (${track.artistHandle})")
-            InfoRow("Кодек / Битрейт", "${track.audioFormat.codec} · ${track.audioFormat.bitrateKbps} kbps")
-            InfoRow("Частота дискретизации", "${track.audioFormat.sampleRateHz} Hz")
-            track.audioFormat.bpm?.let { InfoRow("Темп / Тональность", "$it BPM · ${track.audioFormat.musicalKey ?: "—"}") }
-            InfoRow("Опубликовано", track.uploadedAgo)
-            offlineSizeLabel?.let { sizeLabel ->
-                InfoRow("Офлайн-файл", sizeLabel, valueColor = StatusOffline)
-            }
-
-            if (track.tags.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(12.dp))
-                Text(text = "Теги", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
-                Spacer(modifier = Modifier.height(6.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    track.tags.forEach { tag ->
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(SurfaceElevated)
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
-                        ) {
-                            Text(text = "#$tag", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-                        }
-                    }
-                }
-            }
-            Spacer(modifier = Modifier.height(12.dp))
+    PlayerSheet("О треке", onDismiss) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+            TrackSummary(track, details = true)
+            HorizontalDivider(color = BorderSubtle)
             if (playlists.isNotEmpty()) {
-                Box(modifier = Modifier.fillMaxWidth()) {
-                    SecondaryButton(
+                Box(Modifier.fillMaxWidth()) {
+                    SheetAction(
                         text = "Добавить в плейлист",
                         onClick = { playlistMenuExpanded = true },
                         icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
-                        modifier = Modifier.fillMaxWidth(),
                     )
                     DropdownMenu(
                         expanded = playlistMenuExpanded,
@@ -890,10 +697,14 @@ fun TrackInfoSheet(
                         }
                     }
                 }
-                Spacer(modifier = Modifier.height(8.dp))
             }
             if (!track.permalinkUrl.isNullOrBlank()) {
-                SecondaryButton(
+                SheetAction(
+                    text = "Открыть в SoundCloud",
+                    onClick = { context.openSoundCloudTrack(track.permalinkUrl) },
+                    icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                )
+                SheetAction(
                     text = "Поделиться треком",
                     onClick = {
                         val share = Intent(Intent.ACTION_SEND).apply {
@@ -904,11 +715,9 @@ fun TrackInfoSheet(
                         runCatching { context.startActivity(Intent.createChooser(share, "Поделиться треком")) }
                     },
                     icon = Icons.Rounded.Share,
-                    modifier = Modifier.fillMaxWidth(),
                 )
-                Spacer(modifier = Modifier.height(8.dp))
             }
-            PrimaryButton(
+            SheetAction(
                 text = when {
                     isDownloading -> "Скачивание…"
                     track.localPath == null -> "Скачать для офлайна"
@@ -917,21 +726,56 @@ fun TrackInfoSheet(
                 enabled = !isDownloading && !track.id.startsWith("local_"),
                 onClick = onDownload,
                 icon = Icons.Rounded.SaveAlt,
-                modifier = Modifier.fillMaxWidth(),
             )
             if (track.localPath != null) {
-                Spacer(modifier = Modifier.height(8.dp))
-                SecondaryButton(
+                SheetAction(
                     text = "Удалить скачанное",
+                    enabled = !isDownloading,
                     onClick = onDeleteDownload,
                     icon = Icons.Rounded.DeleteOutline,
-                    destructive = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    tint = StatusError,
                 )
             }
-            Spacer(modifier = Modifier.height(22.dp))
+
+            HorizontalDivider(color = BorderSubtle, modifier = Modifier.padding(vertical = 10.dp))
+            InfoRow("Длительность", formatDuration(track.durationMs))
+            InfoRow("Опубликовано", track.uploadedAgo)
+            val audio = track.audioFormat
+            InfoRow("Формат", "${audio.codec} · ${audio.bitrateKbps} кбит/с")
+            InfoRow("Частота", "${audio.sampleRateHz} Гц")
+            audio.bpm?.let { InfoRow("Темп", "$it BPM") }
+            audio.musicalKey?.takeIf { it.isNotBlank() }?.let { InfoRow("Тональность", it) }
+            offlineSizeLabel?.let { InfoRow("На устройстве", it, valueColor = StatusOffline) }
+
+            if (track.tags.isNotEmpty()) {
+                Text(
+                    text = track.tags.joinToString("   ") { "#${it.trimStart('#')}" },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextSecondary,
+                    modifier = Modifier.padding(top = 12.dp),
+                )
+            }
         }
-        }
+    }
+}
+
+@Composable
+private fun SheetAction(
+    text: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    tint: Color = TextPrimary,
+) {
+    val color = if (enabled) tint else TextMuted
+    Row(
+        modifier = Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .heightIn(min = 50.dp).padding(vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp), tint = color)
+        Text(text, style = MaterialTheme.typography.bodyLarge, color = color)
     }
 }
 
@@ -942,75 +786,36 @@ private fun InfoRow(
     valueColor: Color = TextPrimary,
 ) {
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 6.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(text = label, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-        Spacer(modifier = Modifier.width(12.dp))
+        Text(text = label, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
         Text(
             text = value,
+            modifier = Modifier.weight(1f),
             style = MaterialTheme.typography.bodyMedium,
             color = valueColor,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.End,
         )
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ExportBackupSheet(
     jsonPreview: String,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var copied by remember { mutableStateOf(false) }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = SurfaceBase,
-        contentColor = TextPrimary,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-    ) {
-        SheetEntrance {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 6.dp),
-        ) {
-            SheetHeader(
-                title = "Экспорт медиатеки (JSON)",
-                onDismiss = onDismiss,
-            )
+    var copied by remember(jsonPreview) { mutableStateOf(false) }
+    PlayerSheet("Экспорт библиотеки", onDismiss) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
             Text(
-                text = "Снимок твоих лайков, плейлистов и скачанных треков для резервного копирования.",
-                style = MaterialTheme.typography.bodySmall,
+                text = "Список лайков и плейлистов, а также число скачанных треков в формате JSON.",
+                style = MaterialTheme.typography.bodyMedium,
                 color = TextSecondary,
+                modifier = Modifier.padding(vertical = 12.dp),
             )
-            Spacer(modifier = Modifier.height(12.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 260.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(BgCanvas)
-                    .border(0.75.dp, BorderSubtle, RoundedCornerShape(12.dp))
-                    .verticalScroll(rememberScrollState())
-                    .padding(12.dp),
-            ) {
-                Text(
-                    text = jsonPreview,
-                    style = TabularTelemetryStyle,
-                    color = StatusOffline,
-                )
-            }
-            Spacer(modifier = Modifier.height(14.dp))
-            PrimaryButton(
+            SheetAction(
                 text = if (copied) "Скопировано в буфер" else "Скопировать JSON",
                 icon = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
                 onClick = {
@@ -1018,11 +823,9 @@ fun ExportBackupSheet(
                     clipboard.setPrimaryClip(ClipData.newPlainText("SoundWave backup", jsonPreview))
                     copied = true
                 },
-                modifier = Modifier.fillMaxWidth(),
             )
-            Spacer(modifier = Modifier.height(8.dp))
-            SecondaryButton(
-                text = "Поделиться бэкапом",
+            SheetAction(
+                text = "Поделиться копией",
                 icon = Icons.Rounded.Share,
                 onClick = {
                     val share = Intent(Intent.ACTION_SEND).apply {
@@ -1030,12 +833,17 @@ fun ExportBackupSheet(
                         putExtra(Intent.EXTRA_SUBJECT, "SoundWave library backup")
                         putExtra(Intent.EXTRA_TEXT, jsonPreview)
                     }
-                    runCatching { context.startActivity(Intent.createChooser(share, "Экспорт медиатеки")) }
+                    runCatching { context.startActivity(Intent.createChooser(share, "Экспорт библиотеки")) }
                 },
-                modifier = Modifier.fillMaxWidth(),
             )
-            Spacer(modifier = Modifier.height(20.dp))
-        }
+            HorizontalDivider(color = BorderSubtle)
+            Text(
+                text = jsonPreview,
+                style = TabularTelemetryStyle,
+                color = TextSecondary,
+                modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp)
+                    .verticalScroll(rememberScrollState()).padding(vertical = 12.dp),
+            )
         }
     }
 }

@@ -1,0 +1,328 @@
+package dev.soundwave.app
+
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.isDisplayed
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import dev.soundwave.app.data.DemoCatalogRepository
+import dev.soundwave.app.data.DeviceFavorites
+import dev.soundwave.app.data.SoundCloudStatusException
+import dev.soundwave.app.domain.AppTab
+import dev.soundwave.app.domain.CatalogRepository
+import dev.soundwave.app.domain.FeedFilter
+import dev.soundwave.app.domain.Playlist
+import dev.soundwave.app.domain.TimedComment
+import dev.soundwave.app.domain.Track
+import dev.soundwave.app.ui.SoundWaveContent
+import dev.soundwave.app.ui.state.ActiveModalSheet
+import dev.soundwave.app.ui.state.SoundWaveViewModel
+import dev.soundwave.app.ui.theme.SoundWaveTheme
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** Real Compose surfaces and ViewModel, with no live account, player, media files or network. */
+@RunWith(AndroidJUnit4::class)
+class SoundWaveDeviceTest {
+    @get:Rule val compose = createComposeRule()
+
+    private val catalog = DeviceCatalog()
+    private lateinit var model: SoundWaveViewModel
+    private val queued = mutableListOf<String>()
+    private val seekFractions = mutableListOf<Float>()
+    private val state get() = model.uiState.value
+
+    @Before
+    fun renderClient() {
+        compose.setContent {
+            val vm = viewModel<SoundWaveViewModel> {
+                SoundWaveViewModel(repository = catalog, favorites = catalog)
+            }
+            model = vm
+            val ui by vm.uiState.collectAsState()
+            SoundWaveTheme {
+                SoundWaveContent(
+                    state = ui,
+                    onSelectTab = vm::selectTab,
+                    onPlayTrack = vm::playTrack,
+                    onSeekFraction = { fraction ->
+                        seekFractions.add(fraction)
+                        vm.seekToFraction(fraction)
+                    },
+                    onSeekMs = vm::seekTo,
+                    onToggleLike = vm::toggleLike,
+                    onToggleRepost = vm::toggleRepost,
+                    onQueueNext = { id ->
+                        queued.add(id)
+                        vm.addToQueueNext(id)
+                    },
+                    onSelectFeedFilter = vm::setFeedFilter,
+                    onOpenArtist = vm::openArtist,
+                    onCloseArtist = vm::closeArtist,
+                    onClosePlaylist = vm::closePlaylist,
+                    onToggleFollowArtist = vm::toggleFollowArtist,
+                    onOpenNowPlaying = vm::openNowPlaying,
+                    onCloseNowPlaying = vm::closeNowPlaying,
+                    onOpenSheet = vm::openSheet,
+                    onDismissSheet = vm::dismissSheet,
+                    onPostComment = vm::postTimedComment,
+                    onSelectLibrarySection = vm::setLibrarySection,
+                    onCloseLibrarySection = vm::closeLibrarySection,
+                    onCreatePlaylist = vm::createPlaylist,
+                    onSaveQueueAsPlaylist = vm::saveQueueAsPlaylist,
+                    onAddTrackToPlaylist = vm::addTrackToPlaylist,
+                    onDownloadTrack = vm::downloadTrack,
+                    onExportDownloads = vm::exportDownloads,
+                    exportJsonProvider = vm::exportLibraryJsonPreview,
+                )
+            }
+        }
+        compose.waitUntil(timeoutMillis = 10_000) {
+            state.accountName == "demo" && state.currentTrackId == "t1" &&
+                state.playlists.isNotEmpty() && state.feedItems.isNotEmpty() && !state.isRefreshing
+        }
+    }
+
+    private fun tapText(text: String) = compose.onNodeWithText(text).performClick()
+    private fun tapIcon(label: String) {
+        val button = if (state.activeTab == AppTab.FEED) {
+            // Scrolling a short viewport may compose another card with the same actions.
+            compose.onAllNodesWithContentDescription(label)[0]
+        } else compose.onNodeWithContentDescription(label)
+        // The landscape feed can be shorter than its controls. Bring the real touch target into view.
+        if (!button.isDisplayed()) button.performScrollTo()
+        button.assertIsDisplayed().performClick()
+    }
+    private fun enter(text: String) = compose.onNode(hasSetTextAction()).performTextReplacement(text)
+
+    @Test
+    fun feedFilterRepostAndQueue() {
+        tapText(AppTab.FEED.label)
+        tapText(FeedFilter.LONG_SETS.label)
+        compose.runOnIdle { assertEquals("t2", state.filteredFeedItems.first().trackId) }
+        tapIcon("Сделать репост")
+        compose.runOnIdle { assertTrue(state.tracksById.getValue("t2").isReposted) }
+        tapIcon("Слушать следующим")
+        compose.runOnIdle {
+            assertEquals("Feed action should enqueue the displayed track once", listOf("t2"), queued)
+            assertEquals("t2", state.queueTrackIds.first())
+        }
+        tapIcon("Отменить репост")
+        compose.runOnIdle { assertFalse(state.tracksById.getValue("t2").isReposted) }
+    }
+
+    @Test
+    fun deniedLikeSavesLocallyAndRemovalDoesNotRetryServer() {
+        tapText(AppTab.FEED.label)
+        val count = state.tracksById.getValue("t1").likesCount
+        tapIcon("Нравится")
+        compose.runOnIdle {
+            assertEquals(setOf("t1"), state.localLikeIds)
+            assertEquals("t1", catalog.saved.single().id)
+            assertEquals(count, state.tracksById.getValue("t1").likesCount)
+            assertTrue(state.snackbarMessage.orEmpty().contains("403"))
+        }
+        tapIcon("Убрать из понравившихся")
+        compose.runOnIdle {
+            assertTrue(state.localLikeIds.isEmpty())
+            assertTrue(catalog.saved.isEmpty())
+            assertEquals(1, catalog.likeAttempts)
+        }
+    }
+
+    @Test
+    fun timedCommentReplacesOptimisticRow() {
+        compose.runOnIdle { model.seekTo(12_000L) }
+        tapText(AppTab.FEED.label)
+        tapIcon("Комментарии")
+        enter("  Проверка времени  ")
+        tapIcon("Отправить комментарий")
+        compose.runOnIdle {
+            val posted = state.currentComments.single { it.body == "Проверка времени" }
+            assertEquals("confirmed", posted.id)
+            assertEquals(12_000L, posted.timestampMs)
+            assertEquals("t1", posted.trackId)
+        }
+    }
+
+    @Test
+    fun commentDraftStaysWithItsTrack() {
+        compose.runOnIdle { model.openSheet(ActiveModalSheet.COMMENTS) }
+        enter("Для первого трека")
+        compose.runOnIdle { model.playTrack("t2") }
+        compose.onNodeWithText("Для первого трека").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Отправить комментарий").assertIsNotEnabled()
+    }
+
+    @Test
+    fun unknownDurationDisablesWaveformAndCommentSeeking() {
+        compose.runOnIdle {
+            model.playTrack("t10")
+            model.openNowPlaying()
+        }
+        val waveform = compose.onNodeWithContentDescription("Дорожка перемотки трека", substring = true)
+        if (!waveform.isDisplayed()) waveform.performScrollTo()
+        waveform.assertIsDisplayed().performTouchInput { click() }
+        compose.runOnIdle {
+            assertEquals(0L, state.currentTrack!!.durationMs)
+            assertTrue(seekFractions.isEmpty())
+            model.openSheet(ActiveModalSheet.COMMENTS)
+        }
+        compose.waitUntil(timeoutMillis = 5_000) { state.currentComments.isNotEmpty() }
+        compose.onNodeWithText(state.currentComments.first().body).assertIsNotEnabled()
+    }
+
+    @Test
+    fun secondOccurrenceStartsTheQueueAtTheTappedRow() {
+        compose.runOnIdle {
+            if (state.autoplayRadio) model.toggleAutoplayRadio()
+            model.openPlaylist("repeated")
+        }
+        // Item 0 is the cover. Items 1 and 3 are the same track.
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(3)
+        val title = state.tracksById.getValue("t2").title
+        compose.onAllNodesWithText(title).onLast().performClick()
+        compose.runOnIdle {
+            assertEquals("t2", state.currentTrackId)
+            assertEquals(listOf("t4"), state.queueTrackIds)
+        }
+    }
+
+    @Test
+    fun followAndUnfollowArtist() {
+        compose.runOnIdle { model.openArtist("a1") }
+        tapText("Подписаться")
+        compose.runOnIdle { assertTrue(state.artists.single { it.id == "a1" }.isFollowing) }
+        tapText("Вы подписаны")
+        compose.runOnIdle { assertFalse(state.selectedArtist!!.isFollowing) }
+    }
+
+    @Test
+    fun createPlaylistWithTrimmedName() {
+        tapIcon("Создать плейлист")
+        compose.onNodeWithText("Создать").assertIsNotEnabled()
+        enter("  Новый микс  ")
+        tapText("Создать")
+        compose.runOnIdle {
+            assertEquals(AppTab.LIBRARY, state.activeTab)
+            assertEquals("Новый микс", state.playlists.first().title)
+        }
+    }
+
+    @Test
+    fun saveQueueInPlayOrder() {
+        val expected = listOf("t1") + state.queueTrackIds
+        compose.runOnIdle { model.openNowPlaying() }
+        tapIcon("Очередь")
+        tapText("В плейлист")
+        enter("Очередь на вечер")
+        tapText("Сохранить")
+        compose.runOnIdle {
+            val playlist = state.playlists.single { it.title == "Очередь на вечер" }
+            assertEquals(expected, playlist.trackIds)
+            assertEquals(expected, playlist.tracks.map { it.id })
+        }
+    }
+
+    @Test
+    fun downloadAndExportThroughOfflineLibrary() {
+        compose.runOnIdle { model.openNowPlaying() }
+        tapIcon("Скачать")
+        compose.waitUntil(timeoutMillis = 5_000) { state.downloads.singleOrNull()?.id == "t1" }
+        compose.onNodeWithContentDescription("Скачано").assertIsDisplayed()
+        tapIcon("Свернуть плеер")
+        tapText(AppTab.LIBRARY.label)
+        tapText("Скачанные")
+        tapText("Экспортировать в Music/SoundWave")
+        compose.waitUntil(timeoutMillis = 5_000) {
+            state.snackbarMessage == "Экспортировано в Music/SoundWave: 1"
+        }
+    }
+
+    private class DeviceCatalog(
+        private val demo: DemoCatalogRepository = DemoCatalogRepository(),
+    ) : CatalogRepository by demo, DeviceFavorites {
+        override val accountId = "42"
+        override suspend fun restoreSession() = "demo"
+
+        override suspend fun getAllTracks() = demo.getAllTracks().map {
+            it.copy(
+                isLiked = false,
+                isReposted = false,
+                durationMs = if (it.id == "t10") 0L else it.durationMs,
+            )
+        }
+
+        override suspend fun getPlaylists(): List<Playlist> {
+            val playlists = demo.getPlaylists()
+            val tracksById = getAllTracks().associateBy { it.id }
+            val ids = listOf("t2", "t3", "t2", "t4")
+            return playlists + playlists.first().copy(
+                id = "repeated",
+                title = "Повторяющийся трек",
+                trackIds = ids,
+                tracks = ids.map(tracksById::getValue),
+                isStation = false,
+            )
+        }
+
+        var likeAttempts = 0
+        override suspend fun setLiked(trackId: String, liked: Boolean): Boolean {
+            likeAttempts++
+            throw SoundCloudStatusException(403)
+        }
+
+        var saved: List<Track> = emptyList()
+        override suspend fun read(owner: String) = saved
+        override suspend fun write(owner: String, tracks: List<Track>) {
+            check(owner == accountId)
+            saved = tracks
+        }
+
+        override suspend fun postComment(trackId: String, body: String, timestampMs: Long): TimedComment =
+            demo.postComment(trackId, body, timestampMs).copy(id = "confirmed")
+
+        override suspend fun createPlaylist(title: String): Playlist =
+            demo.getPlaylists().first().copy(
+                id = "created",
+                title = title,
+                isStation = false,
+                trackIds = emptyList(),
+                tracks = emptyList(),
+            )
+
+        override suspend fun createPlaylistWithTracks(title: String, trackIds: List<String>) =
+            createPlaylist(title).copy(trackIds = trackIds)
+
+        @Volatile private var offline: List<Track> = emptyList()
+        override suspend fun downloadTrack(trackId: String): String {
+            val path = "memory://$trackId"
+            offline = listOf(getAllTracks().single { it.id == trackId }.copy(localPath = path))
+            return path
+        }
+
+        override suspend fun getDownloads() = offline
+        override suspend fun exportDownloads() = offline.size
+    }
+}

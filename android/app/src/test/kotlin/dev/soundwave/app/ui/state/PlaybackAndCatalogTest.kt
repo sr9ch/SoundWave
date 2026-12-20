@@ -1,0 +1,215 @@
+package dev.soundwave.app.ui.state
+
+import dev.soundwave.app.data.DemoCatalogRepository
+import dev.soundwave.app.data.playback.AudioPlayer
+import dev.soundwave.app.data.playback.NoopAudioPlayer
+import dev.soundwave.app.domain.CatalogRepository
+import dev.soundwave.app.domain.SearchResults
+import dev.soundwave.app.domain.TimedComment
+import dev.soundwave.app.domain.Track
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class PlaybackAndCatalogTest {
+    private val dispatcher = UnconfinedTestDispatcher()
+    private val demo = DemoCatalogRepository()
+    private val player = RecordingPlayer()
+
+    @Before fun setup() = Dispatchers.setMain(dispatcher)
+    @After fun teardown() = Dispatchers.resetMain()
+
+    private class RecordingPlayer : AudioPlayer by NoopAudioPlayer {
+        override var listener: AudioPlayer.Listener? = null
+        var media: String? = null
+        var startAt = 0L
+        var resumes = 0
+        override fun play(
+            url: String,
+            positionMs: Long,
+            playWhenReady: Boolean,
+            title: String?,
+            artist: String?,
+            artworkUrl: String?,
+        ) {
+            media = url
+            startAt = positionMs
+        }
+        override fun resume() { resumes++ }
+        override fun stop() {
+            media = null
+            listener?.onIsPlayingChanged(false)
+        }
+    }
+
+    private fun model(repository: CatalogRepository) =
+        SoundWaveViewModel(repository, player, ioDispatcher = dispatcher)
+
+    @Test fun changingTracksStopsOldAudioAndHonorsSeekWhileResolving() {
+        val gate = CompletableDeferred<String?>()
+        val vm = model(object : CatalogRepository by demo {
+            override suspend fun getStreamUrl(trackId: String) = if (trackId == "t2") gate.await() else trackId
+        })
+        vm.playTrack("t1")
+        assertEquals("t1", player.media)
+        vm.playTrack("t2")
+        assertNull(player.media)
+        assertTrue(vm.uiState.value.isPlaying)
+        vm.seekTo(12_000)
+        player.listener!!.onProgress(90_000, 100_000)
+        player.listener!!.onEnded()
+        gate.complete("t2")
+        assertEquals("t2", player.media)
+        assertEquals(12_000L, player.startAt)
+        assertEquals(12_000L, vm.playbackPositionMs.value)
+    }
+
+    @Test fun failedSwitchAndPlaybackErrorNeverResumePreviousMedia() {
+        var attempts = 0
+        val vm = model(object : CatalogRepository by demo {
+            override suspend fun getStreamUrl(trackId: String): String? =
+                if (trackId == "t2" && ++attempts == 1) null else trackId
+        })
+        vm.playTrack("t1")
+        vm.playTrack("t2")
+        assertNull(player.media)
+        assertFalse(vm.uiState.value.isPlaying)
+        vm.togglePlayPause()
+        assertEquals("t2", player.media)
+        player.listener!!.onError("test")
+        vm.togglePlayPause()
+        assertEquals(3, attempts)
+        assertEquals(0, player.resumes)
+    }
+
+    @Test fun emptyQueueStopsPlaybackAndRepeatAllLoopsSingleTrack() {
+        val vm = model(object : CatalogRepository by demo {
+            override suspend fun getStreamUrl(trackId: String) = trackId
+        })
+        vm.toggleAutoplayRadio()
+        vm.playTrack("t1", emptyList())
+        vm.cycleRepeatMode()
+        player.listener!!.onEnded()
+        assertTrue(vm.uiState.value.isPlaying)
+        assertEquals("t1", vm.uiState.value.currentTrackId)
+        vm.cycleRepeatMode()
+        vm.cycleRepeatMode()
+        vm.skipNext()
+        assertNull(player.media)
+        assertFalse(vm.uiState.value.isPlaying)
+        assertEquals(0L, vm.playbackPositionMs.value)
+    }
+
+    @Test fun lateRadioCannotUndoPauseOrManualSelection() {
+        for (pause in listOf(true, false)) {
+            val gate = CompletableDeferred<List<Track>>()
+            val vm = model(object : CatalogRepository by demo {
+                override suspend fun getRelatedTracks(trackId: String) = gate.await()
+                override suspend fun getStreamUrl(trackId: String) = trackId
+            })
+            vm.playTrack("t1", emptyList())
+            vm.skipNext()
+            if (pause) vm.togglePlayPause() else vm.playTrack("t3", listOf("t4", "t5"))
+            gate.complete(listOf(vm.uiState.value.tracksById.getValue("t2")))
+            assertEquals(if (pause) "t1" else "t3", vm.uiState.value.currentTrackId)
+            assertEquals(!pause, vm.uiState.value.isPlaying)
+            assertEquals(if (pause) null else "t3", player.media)
+        }
+    }
+
+    @Test fun refreshPreservesPausedSearchTrackAndExplicitQueueIncludingEmptyQueue() {
+        val vm = model(object : CatalogRepository by demo {
+            override suspend fun getStreamUrl(trackId: String) = trackId
+            override suspend fun search(query: String): SearchResults {
+                val hit = demo.getAllTracks().first().copy(id = "external")
+                return SearchResults(listOf(hit, hit), emptyList(), emptyList())
+            }
+        })
+        vm.submitSearch("test")
+        assertEquals(listOf("external"), vm.uiState.value.remoteSearchTrackIds)
+        vm.playTrack("external", listOf("missing", "t2", "t3"))
+        vm.togglePlayPause()
+        vm.refreshCatalog()
+        assertEquals("external", vm.uiState.value.currentTrackId)
+        assertEquals(listOf("t2", "t3"), vm.uiState.value.queueTrackIds)
+        vm.clearQueue()
+        vm.refreshCatalog()
+        assertTrue(vm.uiState.value.queueTrackIds.isEmpty())
+    }
+
+    @Test fun delayedCatalogCannotOverwriteFreshSnapshot() {
+        val gate = CompletableDeferred<List<Track>>()
+        var calls = 0
+        val vm = model(object : CatalogRepository by demo {
+            override suspend fun getAllTracks() = if (++calls == 1) gate.await() else demo.getAllTracks()
+        })
+        vm.refreshCatalog()
+        gate.complete(emptyList())
+        assertEquals("t1", vm.uiState.value.currentTrackId)
+        assertFalse(vm.uiState.value.isRefreshing)
+        assertFalse(vm.uiState.value.isLoading)
+    }
+
+    @Test fun stationOutsideLibraryOpensAndPlays() {
+        val vm = model(object : CatalogRepository by demo {
+            override suspend fun getPlaylists() = emptyList<dev.soundwave.app.domain.Playlist>()
+        })
+        val station = vm.uiState.value.homeFeed.stations.first()
+        vm.openPlaylist(station.id)
+        assertEquals(station.id, vm.uiState.value.selectedPlaylistId)
+        vm.playPlaylist(station.id)
+        assertEquals(station.trackIds.first(), vm.uiState.value.currentTrackId)
+    }
+
+    @Test fun commentPageKeepsConcurrentPostAndTotalCount() {
+        val gate = CompletableDeferred<List<TimedComment>>()
+        val vm = model(object : CatalogRepository by demo {
+            override suspend fun getCommentsForTrack(trackId: String) = gate.await()
+        })
+        val before = vm.uiState.value.currentTrack!!.commentsCount
+        vm.postTimedComment("new comment")
+        gate.complete(emptyList())
+        assertEquals("new comment", vm.uiState.value.currentComments.single().body)
+        assertEquals(before + 1, vm.uiState.value.currentTrack!!.commentsCount)
+    }
+
+    @Test fun failedCommentLeavesExistingTotalUnchanged() {
+        val vm = model(object : CatalogRepository by demo {
+            override suspend fun postComment(trackId: String, body: String, timestampMs: Long) = null
+        })
+        val before = vm.uiState.value
+        vm.postTimedComment("rejected")
+        assertEquals(before.currentComments, vm.uiState.value.currentComments)
+        assertEquals(before.currentTrack!!.commentsCount, vm.uiState.value.currentTrack!!.commentsCount)
+    }
+
+    @Test fun lateMutationResultsCannotRepopulateLoggedOutAccount() {
+        val gate = CompletableDeferred<Boolean>()
+        val vm = model(object : CatalogRepository by demo {
+            override suspend fun setReposted(trackId: String, reposted: Boolean) = gate.await()
+            override suspend fun setFollowing(artistId: String, following: Boolean) = gate.await()
+            override suspend fun createPlaylist(title: String) =
+                demo.getPlaylists().first().copy(id = if (gate.await()) "late" else "never")
+        })
+        vm.toggleRepost("t1")
+        vm.openArtist("a1")
+        vm.toggleFollowArtist()
+        vm.createPlaylist("late")
+        vm.logout()
+        gate.complete(true)
+        assertNull(vm.uiState.value.selectedArtist)
+        assertFalse(vm.uiState.value.tracksById.getValue("t1").isReposted)
+        assertTrue(vm.uiState.value.playlists.none { it.id == "late" })
+    }
+}

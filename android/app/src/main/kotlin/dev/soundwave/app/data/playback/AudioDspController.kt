@@ -4,7 +4,7 @@ import android.media.audiofx.Equalizer
 import android.util.Log
 import androidx.media3.common.util.UnstableApi
 import dev.soundwave.app.BuildConfig
-import kotlin.math.abs
+import kotlin.math.ln
 
 /**
  * Owns the platform equalizer attached to the playback AudioTrack and forwards
@@ -21,13 +21,10 @@ object AudioDspController {
     private val targetFrequenciesHz = floatArrayOf(60f, 230f, 910f, 3600f, 14000f)
     private val lock = Any()
 
-    @Volatile
     private var eqEnabled: Boolean = false
 
-    @Volatile
-    private var eqBandsDb: FloatArray = floatArrayOf(0f, 0f, 0f, 0f, 0f)
+    private var eqBandsDb = FloatArray(targetFrequenciesHz.size)
 
-    @Volatile
     private var replayGainEnabled: Boolean = true
 
     private var equalizer: Equalizer? = null
@@ -38,16 +35,18 @@ object AudioDspController {
             releaseEqualizerLocked()
             activeReplayGain = replayGainProcessor
             replayGainProcessor.enabled = replayGainEnabled
+            // An unset session must never attach the EQ to the global mix.
+            if (audioSessionId <= 0) return
             try {
-                equalizer = Equalizer(0, audioSessionId).also { effect ->
-                    runCatching { effect.enabled = eqEnabled }
-                    applyEqualizerLocked(effect)
-                }
+                val effect = Equalizer(0, audioSessionId)
+                equalizer = effect
+                runCatching { effect.enabled = eqEnabled }
+                applyEqualizerLocked(effect)
                 if (BuildConfig.DEBUG) {
-                    Log.i(TAG, "equalizer attached: session=$audioSessionId bands=${equalizer?.numberOfBands}")
+                    Log.i(TAG, "equalizer attached: session=$audioSessionId bands=${effect.numberOfBands}")
                 }
             } catch (error: Exception) {
-                equalizer = null
+                releaseEqualizerLocked()
                 Log.w(TAG, "equalizer unavailable: ${error.message}")
             }
         }
@@ -64,7 +63,7 @@ object AudioDspController {
         synchronized(lock) {
             eqEnabled = enabled
             eqBandsDb = FloatArray(targetFrequenciesHz.size) { index ->
-                bandsDb.getOrElse(index) { 0f }
+                bandsDb.getOrNull(index)?.takeIf { it.isFinite() } ?: 0f
             }
             equalizer?.let { effect ->
                 runCatching { effect.enabled = enabled }
@@ -83,36 +82,30 @@ object AudioDspController {
     private fun applyEqualizerLocked(effect: Equalizer) {
         if (!eqEnabled) return
         val range = runCatching { effect.bandLevelRange }.getOrNull() ?: return
-        if (range.size < 2) return
+        if (range.size < 2 || range[0] > range[1]) return
         val minLevel = range[0].toInt()
         val maxLevel = range[1].toInt()
-        val usedBands = mutableSetOf<Short>()
-
-        targetFrequenciesHz.forEachIndexed { index, frequencyHz ->
-            val band = nearestBand(effect, frequencyHz, usedBands) ?: return@forEachIndexed
-            usedBands += band
-            val millibels = (eqBandsDb.getOrElse(index) { 0f } * 100f)
+        val count = runCatching { effect.numberOfBands.toInt() }.getOrDefault(0)
+        for (index in 0 until count) {
+            val band = index.toShort()
+            val centerHz = runCatching { effect.getCenterFreq(band) / 1000f }.getOrNull() ?: continue
+            val millibels = (gainAtFrequency(centerHz, eqBandsDb) * 100f)
                 .toInt()
                 .coerceIn(minLevel, maxLevel)
             runCatching { effect.setBandLevel(band, millibels.toShort()) }
         }
     }
 
-    private fun nearestBand(effect: Equalizer, frequencyHz: Float, excluded: Set<Short>): Short? {
-        val count = runCatching { effect.numberOfBands.toInt() }.getOrDefault(0)
-        var bestBand: Short? = null
-        var bestDistance = Float.MAX_VALUE
-        for (band in 0 until count) {
-            val shortBand = band.toShort()
-            if (shortBand in excluded) continue
-            val centerHz = runCatching { effect.getCenterFreq(shortBand) / 1000f }.getOrNull() ?: continue
-            val distance = abs(centerHz - frequencyHz)
-            if (distance < bestDistance) {
-                bestDistance = distance
-                bestBand = shortBand
-            }
-        }
-        return bestBand
+    // Hardware EQs may have fewer or more than five bands. Sample the whole
+    // slider curve on a logarithmic frequency axis so treble is never dropped.
+    internal fun gainAtFrequency(centerHz: Float, bandsDb: FloatArray): Float {
+        val upper = targetFrequenciesHz.indexOfFirst { it >= centerHz }
+        if (upper < 0) return bandsDb.last()
+        if (upper == 0) return bandsDb.first()
+        val lower = upper - 1
+        val base = targetFrequenciesHz[lower]
+        val weight = ln(centerHz / base) / ln(targetFrequenciesHz[upper] / base)
+        return bandsDb[lower] + (bandsDb[upper] - bandsDb[lower]) * weight
     }
 
     private fun releaseEqualizerLocked() {

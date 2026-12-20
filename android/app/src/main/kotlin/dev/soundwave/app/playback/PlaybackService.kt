@@ -5,7 +5,6 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.media.AudioManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -77,9 +76,14 @@ class PlaybackService : MediaSessionService() {
             .build()
         exoPlayer = rawPlayer
 
-        val audioSessionId = getSystemService(AudioManager::class.java).generateAudioSessionId()
-        rawPlayer.setAudioSessionId(audioSessionId)
-        AudioDspController.attach(audioSessionId, replayGainProcessor)
+        // AudioTrack can be recreated with a different session (for example
+        // after changing the output device). Always follow the actual player.
+        AudioDspController.attach(rawPlayer.audioSessionId, replayGainProcessor)
+        rawPlayer.addListener(object : Player.Listener {
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                AudioDspController.attach(audioSessionId, replayGainProcessor)
+            }
+        })
 
         val sessionPlayer = QueueForwardingPlayer(rawPlayer, mainHandler)
 
@@ -103,12 +107,27 @@ class PlaybackService : MediaSessionService() {
                     session: MediaSession,
                     controller: MediaSession.ControllerInfo,
                 ): MediaSession.ConnectionResult {
+                    val ownController = controller.uid == applicationInfo.uid
+                    if (!ownController && !controller.isTrusted) {
+                        return MediaSession.ConnectionResult.accept(
+                            MediaSession.ConnectionResult.DEFAULT_UNTRUSTED_SESSION_COMMANDS,
+                            MediaSession.ConnectionResult.DEFAULT_UNTRUSTED_PLAYER_COMMANDS,
+                        )
+                    }
                     val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS
                         .buildUpon()
                         .add(likeCommand)
                         .build()
                     val playerCommands = MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS
                         .buildUpon()
+                        .apply {
+                            // Transport controls may navigate the app's queue.
+                            // Only our controller supplies the actual stream.
+                            if (!ownController) {
+                                remove(Player.COMMAND_SET_MEDIA_ITEM)
+                                remove(Player.COMMAND_CHANGE_MEDIA_ITEMS)
+                            }
+                        }
                         .add(Player.COMMAND_SEEK_TO_NEXT)
                         .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
                         .add(Player.COMMAND_SEEK_TO_PREVIOUS)
@@ -124,7 +143,12 @@ class PlaybackService : MediaSessionService() {
                     args: Bundle,
                 ): ListenableFuture<SessionResult> {
                     if (customCommand.customAction == PlaybackCommandBridge.ACTION_TOGGLE_LIKE) {
-                        mainHandler.post { PlaybackCommandBridge.onToggleLike?.invoke() }
+                        if (controller.uid != applicationInfo.uid && !controller.isTrusted) {
+                            return Futures.immediateFuture(SessionResult(SessionError.ERROR_PERMISSION_DENIED))
+                        }
+                        val toggle = PlaybackCommandBridge.onToggleLike
+                            ?: return Futures.immediateFuture(SessionResult(SessionError.ERROR_INVALID_STATE))
+                        toggle()
                         return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                     }
                     return Futures.immediateFuture(
@@ -164,13 +188,6 @@ class PlaybackService : MediaSessionService() {
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =
         mediaSession
-
-    override fun onTaskRemoved(rootIntent: Intent?) {
-        val player = exoPlayer
-        if (player == null || !player.playWhenReady || player.mediaItemCount == 0) {
-            stopSelf()
-        }
-    }
 
     override fun onDestroy() {
         PlaybackCommandBridge.onLikeStateChanged = null

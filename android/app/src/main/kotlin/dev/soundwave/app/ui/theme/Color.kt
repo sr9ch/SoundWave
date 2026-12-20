@@ -5,11 +5,11 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 
 // Core OLED Dark Surfaces (SoundCloud heritage, precision console craft)
-val BgCanvas = Color(0xFF0D0D0F)
-val SurfaceBase = Color(0xFF151518)
-val SurfaceElevated = Color(0xFF1E1E22)
-val SurfaceHigh = Color(0xFF28282E)
-val BorderSubtle = Color(0xFF2C2C33)
+val BgCanvas = Color(0xFF000000)
+val SurfaceBase = Color(0xFF121212)
+val SurfaceElevated = Color(0xFF202020)
+val SurfaceHigh = Color(0xFF2A2A2A)
+val BorderSubtle = Color(0xFF333333)
 
 // Signature SoundCloud Orange Accent — used with restraint
 val AccentOrange = Color(0xFFFF5500)
@@ -18,9 +18,9 @@ val AccentOrangePressed = Color(0xFFE04800)
 val AccentOrangeSoft = Color(0x29FF5500) // ~16%
 
 // High-Contrast Ink Hierarchy
-val TextPrimary = Color(0xFFF5F5F7)
-val TextSecondary = Color(0xFF9E9EA8)
-val TextMuted = Color(0xFF6B6B76)
+val TextPrimary = Color(0xFFFFFFFF)
+val TextSecondary = Color(0xFFB5B5B5)
+val TextMuted = Color(0xFF939393)
 
 // Semantic Status
 val StatusOffline = Color(0xFF34D399)

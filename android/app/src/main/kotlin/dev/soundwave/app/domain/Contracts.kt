@@ -8,6 +8,9 @@ package dev.soundwave.app.domain
  * All calls are suspend: the Rust core talks to api-v2 off the main thread.
  */
 interface CatalogRepository {
+    /** Stable numeric profile ID for grouping on-device favorites. Never use a display name as a key. */
+    val accountId: String? get() = null
+
     /** Instant disk-cached home snapshot for zero-wait cold starts, if available. */
     suspend fun getCachedHome(): Pair<List<Track>, HomeFeedData>? = null
 

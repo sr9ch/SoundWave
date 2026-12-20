@@ -8,7 +8,6 @@ import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.core.net.toUri
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -16,12 +15,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
@@ -30,6 +27,9 @@ import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Icon
+import androidx.compose.ui.res.painterResource
+import dev.soundwave.app.R
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -42,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -52,9 +53,7 @@ import dev.soundwave.app.ui.components.PrimaryButton
 import dev.soundwave.app.ui.components.SecondaryButton
 import dev.soundwave.app.ui.theme.AccentOrange
 import dev.soundwave.app.ui.theme.BgCanvas
-import dev.soundwave.app.ui.theme.BorderSubtle
 import dev.soundwave.app.ui.theme.StatusError
-import dev.soundwave.app.ui.theme.SurfaceElevated
 import dev.soundwave.app.ui.theme.TextMuted
 import dev.soundwave.app.ui.theme.TextPrimary
 import dev.soundwave.app.ui.theme.TextSecondary
@@ -73,6 +72,7 @@ fun PairingLoginScreen(
 ) {
     BackHandler(onBack = onClose)
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     var code by remember { mutableStateOf<String?>(null) }
     var status by remember { mutableStateOf("Создаём код…") }
     var error by remember { mutableStateOf<String?>(null) }
@@ -81,6 +81,7 @@ fun PairingLoginScreen(
     var attempt by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(attempt) {
+        focusManager.clearFocus()
         code = null
         error = null
         copied = false
@@ -157,49 +158,40 @@ fun PairingLoginScreen(
         }
     }
 
-    val cardShape = RoundedCornerShape(16.dp)
-
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(BgCanvas)
-            .statusBarsPadding()
-            .navigationBarsPadding()
+            .safeDrawingPadding()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp, vertical = 16.dp),
+            .padding(horizontal = 24.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Вход в SoundCloud",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = TextPrimary,
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = "Страница откроется с кодом — вход подтвердится автоматически",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary,
-                )
-            }
+            Icon(painterResource(R.drawable.ic_stat_soundwave), "SoundWave", Modifier.size(44.dp), tint = AccentOrange)
             TextButton(onClick = onClose) {
-                Text("Пропустить", color = TextSecondary)
+                Text("Пропустить", color = TextPrimary)
             }
         }
-
-        Spacer(Modifier.height(4.dp))
-
+        Spacer(Modifier.height(20.dp))
+        Text(
+            text = "Вход в SoundCloud",
+            style = MaterialTheme.typography.headlineLarge,
+            color = TextPrimary,
+        )
+        Text(
+            text = "Подтверди вход на сайте SoundCloud. Если сайт попросит код, введи его вручную.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = TextSecondary,
+        )
         if (code == null && error == null) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(SurfaceElevated, cardShape)
-                    .border(0.75.dp, BorderSubtle, cardShape)
                     .padding(vertical = 40.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -208,12 +200,10 @@ fun PairingLoginScreen(
                 Text(text = status, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
             }
         } else if (code != null) {
-            val formattedCode = code.orEmpty().chunked(1).joinToString(" ")
+            val formattedCode = code.orEmpty()
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(SurfaceElevated, cardShape)
-                    .border(0.75.dp, BorderSubtle, cardShape)
                     .padding(horizontal = 20.dp, vertical = 24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -226,8 +216,8 @@ fun PairingLoginScreen(
                 )
                 Text(
                     text = formattedCode,
-                    color = AccentOrange,
-                    fontSize = 38.sp,
+                    color = TextPrimary,
+                    fontSize = if (formattedCode.length > 6) 26.sp else 34.sp,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 2.sp,
@@ -261,12 +251,6 @@ fun PairingLoginScreen(
                 },
                 modifier = Modifier.fillMaxWidth(),
             )
-            Text(
-                text = "После подтверждения на сайте приложение авторизуется автоматически. Если код не подставился сам, введи его вручную.",
-                style = MaterialTheme.typography.bodySmall,
-                color = TextSecondary,
-            )
-
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),

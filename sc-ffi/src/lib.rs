@@ -85,7 +85,10 @@ impl From<ScError> for FfiError {
             ScError::Url(e) => FfiError::Other {
                 detail: format!("url: {e}"),
             },
-            ScError::Api { status, body } => FfiError::Api { status, detail: body },
+            ScError::Api { status, body } => FfiError::Api {
+                status,
+                detail: body,
+            },
             ScError::Unauthorized => FfiError::Auth {
                 detail: "oauth token missing, expired or revoked".into(),
             },
@@ -255,12 +258,15 @@ fn handle_from_url(url: &Option<String>) -> Option<String> {
 }
 
 fn tags(raw: &Option<String>) -> Vec<String> {
-    raw.as_deref()
-        .unwrap_or_default()
-        .split_whitespace()
-        .map(|tag| tag.trim_matches('"').to_string())
-        .filter(|tag| !tag.is_empty())
-        .collect()
+    let mut result = Vec::new();
+    for (index, group) in raw.as_deref().unwrap_or_default().split('"').enumerate() {
+        if index % 2 == 0 {
+            result.extend(group.split_whitespace().map(str::to_owned));
+        } else if !group.trim().is_empty() {
+            result.push(group.trim().to_owned());
+        }
+    }
+    result
 }
 
 /// Charts and search include region-blocked (`BLOCK`), deleted stubs, and
@@ -273,8 +279,18 @@ fn playable(track: &Track) -> bool {
     !track.title.is_empty()
         && track.streamable != Some(false)
         && policy_ok
-        && !track.has_drm()
+        && (track.transcodings().is_empty() || track.transcodings().iter().any(|t| t.is_playable()))
         && !track.is_snippet()
+}
+
+fn stale_metadata(err: &ScError) -> bool {
+    matches!(
+        err,
+        ScError::Api {
+            status: 404 | 410,
+            ..
+        } | ScError::NoStream(_)
+    )
 }
 
 fn map_user(user: &User) -> FfiUser {
@@ -333,14 +349,7 @@ struct StreamEntry {
     track: Option<Track>,
 }
 
-#[derive(Debug, Deserialize)]
-struct StreamPage {
-    #[serde(default)]
-    collection: Vec<StreamEntry>,
-    #[serde(default)]
-    #[allow(dead_code)]
-    next_href: Option<String>,
-}
+type StreamPage = sc_core::Page<StreamEntry>;
 
 // -------------------------------------------------------------------- client
 
@@ -392,8 +401,8 @@ impl ScClient {
         let mut session = Session::from_cookie(&token);
         session.refresh_token = refresh_token;
         session.expires_at = expires_at;
-        self.core.set_session(session).await?;
-        let me = self.core.me().await?;
+        let me = self.core.set_session_and_me(session).await?;
+        self.clear_account_cache();
         Ok(map_user(&me))
     }
 
@@ -409,10 +418,7 @@ impl ScClient {
 
     pub async fn logout(&self) -> Result<(), FfiError> {
         self.core.clear_session().await;
-        self.reposted
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
+        self.clear_account_cache();
         Ok(())
     }
 
@@ -460,10 +466,10 @@ impl ScClient {
             self.core.search_playlists(&query, limit),
             self.core.search_users(&query, limit)
         );
-        if let (Err(err), Err(_), Err(_)) = (&tracks_res, &playlists_res, &users_res) {
-            return Err(FfiError::Other {
-                detail: err.to_string(),
-            });
+        if playlists_res.is_err() && users_res.is_err() {
+            if let Err(err) = tracks_res {
+                return Err(err.into());
+            }
         }
         Ok(FfiSearchResults {
             tracks: tracks_res
@@ -476,7 +482,12 @@ impl ScClient {
                 })
                 .unwrap_or_default(),
             playlists: playlists_res
-                .map(|p| p.collection.iter().map(|pl| self.map_playlist(pl)).collect())
+                .map(|p| {
+                    p.collection
+                        .iter()
+                        .map(|pl| self.map_playlist(pl))
+                        .collect()
+                })
                 .unwrap_or_default(),
             users: users_res
                 .map(|p| p.collection.iter().map(map_user).collect())
@@ -519,24 +530,14 @@ impl ScClient {
 
         // Region-blocked or unavailable charts can arrive empty or return an error.
         // Fall back to search so a fresh account still gets a usable home screen.
-        if trending.is_empty() {
+        if trending.is_empty() && !matches!(chart_err, Some(ScError::Api { status: 429, .. })) {
             for query in ["lofi", "house", "music"] {
                 if let Ok(page) = self.core.search_tracks(query, limit).await {
-                    trending = page
-                        .collection
-                        .into_iter()
-                        .filter(playable)
-                        .collect();
+                    trending = page.collection.into_iter().filter(playable).collect();
                     if !trending.is_empty() {
                         break;
                     }
                 }
-            }
-        }
-
-        if trending.is_empty() {
-            if let Some(err) = chart_err {
-                return Err(err.into());
             }
         }
 
@@ -551,6 +552,12 @@ impl ScClient {
                     .collect();
                 feed.retain(playable);
                 personalized = !feed.is_empty();
+            }
+        }
+
+        if trending.is_empty() && !personalized {
+            if let Some(err) = chart_err {
+                return Err(err.into());
             }
         }
 
@@ -599,11 +606,7 @@ impl ScClient {
             .collect())
     }
 
-    pub async fn comments(
-        &self,
-        track_id: u64,
-        limit: u32,
-    ) -> Result<Vec<FfiComment>, FfiError> {
+    pub async fn comments(&self, track_id: u64, limit: u32) -> Result<Vec<FfiComment>, FfiError> {
         let page = self.core.track_comments(track_id, limit).await?;
         Ok(page.collection.iter().map(map_comment).collect())
     }
@@ -614,7 +617,10 @@ impl ScClient {
         body: String,
         timestamp_ms: u64,
     ) -> Result<FfiComment, FfiError> {
-        let comment = self.core.post_comment(track_id, &body, timestamp_ms).await?;
+        let comment = self
+            .core
+            .post_comment(track_id, &body, timestamp_ms)
+            .await?;
         Ok(map_comment(&comment))
     }
 
@@ -707,7 +713,10 @@ impl ScClient {
         playlist_id: u64,
         track_id: u64,
     ) -> Result<FfiPlaylist, FfiError> {
-        let playlist = self.core.add_track_to_playlist(playlist_id, track_id).await?;
+        let playlist = self
+            .core
+            .add_track_to_playlist(playlist_id, track_id)
+            .await?;
         Ok(self.map_playlist(&playlist))
     }
 
@@ -716,7 +725,10 @@ impl ScClient {
         playlist_id: u64,
         track_id: u64,
     ) -> Result<FfiPlaylist, FfiError> {
-        let playlist = self.core.remove_track_from_playlist(playlist_id, track_id).await?;
+        let playlist = self
+            .core
+            .remove_track_from_playlist(playlist_id, track_id)
+            .await?;
         Ok(self.map_playlist(&playlist))
     }
 
@@ -753,6 +765,11 @@ impl ScClient {
             self.core.my_playlists(limit),
             self.core.followings(user.id, limit)
         );
+        if playlists.is_err() && followings.is_err() {
+            if let Err(err) = likes {
+                return Err(err.into());
+            }
+        }
         Ok(FfiLibrary {
             likes: likes
                 .map(|p| {
@@ -764,7 +781,12 @@ impl ScClient {
                 })
                 .unwrap_or_default(),
             playlists: playlists
-                .map(|p| p.collection.iter().map(|pl| self.map_playlist(pl)).collect())
+                .map(|p| {
+                    p.collection
+                        .iter()
+                        .map(|pl| self.map_playlist(pl))
+                        .collect()
+                })
                 .unwrap_or_default(),
             followings: followings
                 .map(|p| p.collection.iter().map(map_user).collect())
@@ -777,11 +799,7 @@ impl ScClient {
 
     pub async fn streams(&self, track_id: u64) -> Result<Vec<FfiTranscoding>, FfiError> {
         let track = self.core.track(track_id).await?;
-        Ok(track
-            .transcodings()
-            .iter()
-            .map(map_transcoding)
-            .collect())
+        Ok(track.transcodings().iter().map(map_transcoding).collect())
     }
 
     /// `kind` is `playback` or `download`. Returns the signed CDN url Media3
@@ -809,16 +827,21 @@ impl ScClient {
             }
             match self.core.stream_info(&cached_track, kind).await {
                 Ok(info) => info,
-                Err(_) => {
-                    let mut fresh = self.core.track(track_id).await?;
-                    fresh.secret_token = secret_token;
+                Err(err) if stale_metadata(&err) => {
+                    let fresh = self
+                        .core
+                        .track_with_secret(track_id, cached_track.secret_token.as_deref())
+                        .await?;
                     self.cache_track(&fresh);
                     self.core.stream_info(&fresh, kind).await?
                 }
+                Err(err) => return Err(err.into()),
             }
         } else {
-            let mut track = self.core.track(track_id).await?;
-            track.secret_token = secret_token;
+            let track = self
+                .core
+                .track_with_secret(track_id, secret_token.as_deref())
+                .await?;
             self.cache_track(&track);
             self.core.stream_info(&track, kind).await?
         };
@@ -853,13 +876,17 @@ impl ScClient {
             if secret_token.is_some() {
                 cached_track.secret_token = secret_token.clone();
             }
-            if let Ok(path) = self.core.download_track(&cached_track, &dir).await {
-                return Ok(path.to_string_lossy().into_owned());
+            match self.core.download_track(&cached_track, &dir).await {
+                Ok(path) => return Ok(path.to_string_lossy().into_owned()),
+                Err(err) if stale_metadata(&err) => {}
+                Err(err) => return Err(err.into()),
             }
         }
 
-        let mut track = self.core.track(track_id).await?;
-        track.secret_token = secret_token;
+        let track = self
+            .core
+            .track_with_secret(track_id, secret_token.as_deref())
+            .await?;
         self.cache_track(&track);
         let path = self.core.download_track(&track, &dir).await?;
         Ok(path.to_string_lossy().into_owned())
@@ -867,14 +894,19 @@ impl ScClient {
 }
 
 impl ScClient {
+    fn clear_account_cache(&self) {
+        self.reposted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        *self.tracks_cache.write().unwrap_or_else(|e| e.into_inner()) = TrackCache::default();
+    }
+
     fn cache_track(&self, track: &Track) {
-        if track.transcodings().is_empty() {
+        if track.transcodings().is_empty() || track.secret_token.is_some() {
             return;
         }
-        let mut cache = self
-            .tracks_cache
-            .write()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut cache = self.tracks_cache.write().unwrap_or_else(|e| e.into_inner());
         cache.insert(track.clone());
     }
 
@@ -915,11 +947,7 @@ impl ScClient {
             is_snippet: track.is_snippet(),
             has_drm: track.has_drm(),
             secret_token: track.secret_token.clone(),
-            transcodings: track
-                .transcodings()
-                .iter()
-                .map(map_transcoding)
-                .collect(),
+            transcodings: track.transcodings().iter().map(map_transcoding).collect(),
         }
     }
 
@@ -931,9 +959,7 @@ impl ScClient {
             permalink_url: playlist.permalink_url.clone(),
             artwork_url: playlist.artwork_url.clone(),
             duration_ms: playlist.duration.unwrap_or(0),
-            track_count: playlist
-                .track_count
-                .unwrap_or(playlist.tracks.len() as u64),
+            track_count: playlist.track_count.unwrap_or(playlist.tracks.len() as u64),
             likes_count: playlist.likes_count.unwrap_or(0),
             is_album: playlist.is_album.unwrap_or(false),
             user: playlist.user.as_ref().map(map_user),
@@ -950,6 +976,37 @@ impl ScClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preserves_quoted_multiword_tags() {
+        assert_eq!(
+            tags(&Some(r#"pop "deep house" "indie rock" jazz"#.into())),
+            ["pop", "deep house", "indie rock", "jazz"]
+        );
+    }
+
+    #[test]
+    fn ordinary_streams_remain_playable_in_mixed_catalog_entries() {
+        let mut track: Track = serde_json::from_str(r#"{"id":42,"title":"Title","media":{"transcodings":[{"url":"https://example.org/encrypted-hls"},{"url":"https://example.org/progressive"}]}}"#).unwrap();
+        assert!(playable(&track));
+        track.media.as_mut().unwrap().transcodings.pop();
+        assert!(!playable(&track));
+    }
+
+    #[tokio::test]
+    async fn logout_drops_track_and_repost_cache() {
+        let client = ScClient::new().unwrap();
+        let track: Track = serde_json::from_str(
+            r#"{"id":42,"media":{"transcodings":[{"url":"https://example.org/hls"}]}}"#,
+        )
+        .unwrap();
+        client.cache_track(&track);
+        client.reposted.lock().unwrap().insert(42);
+        assert!(client.tracks_cache.read().unwrap().get(42).is_some());
+        client.logout().await.unwrap();
+        assert!(client.tracks_cache.read().unwrap().get(42).is_none());
+        assert!(client.reposted.lock().unwrap().is_empty());
+    }
 
     #[test]
     fn playable_rejects_stubs_unstreamable_and_snippets() {

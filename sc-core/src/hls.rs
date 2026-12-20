@@ -2,7 +2,7 @@ use crate::error::{Result, ScError};
 use crate::USER_AGENT;
 use aes::cipher::{block_padding::Pkcs7, generic_array::GenericArray, BlockDecryptMut, KeyIvInit};
 use futures_util::stream::{self, StreamExt};
-use m3u8_rs::{Key, KeyMethod, Map, MediaPlaylist, Playlist};
+use m3u8_rs::{ByteRange, Key, KeyMethod, Playlist};
 use reqwest::StatusCode;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -12,24 +12,64 @@ use url::Url;
 type Aes128CbcDec = cbc::Decryptor<aes::Aes128>;
 const HLS_CONCURRENCY: usize = 6;
 
+#[derive(Debug, PartialEq, Eq, Clone)]
+struct Resource {
+    url: Url,
+    // Inclusive HTTP byte offsets.
+    range: Option<(u64, u64)>,
+}
+
+impl Resource {
+    fn new(
+        base: &Url,
+        uri: &str,
+        range: Option<&ByteRange>,
+        previous: Option<&Self>,
+    ) -> Result<Self> {
+        let url = base.join(uri)?;
+        let range = if let Some(range) = range {
+            let start = range
+                .offset
+                .or_else(|| {
+                    let prev = previous.filter(|p| p.url == url)?;
+                    prev.range?.1.checked_add(1)
+                })
+                .ok_or_else(|| ScError::Hls("missing byte range offset".into()))?;
+            let end = range
+                .length
+                .checked_sub(1)
+                .and_then(|n| start.checked_add(n))
+                .ok_or_else(|| ScError::Hls("invalid byte range".into()))?;
+            Some((start, end))
+        } else {
+            None
+        };
+        Ok(Self { url, range })
+    }
+
+    async fn load(&self, http: &reqwest::Client) -> Result<Vec<u8>> {
+        Ok(fetch_bytes(http, self.url.as_str(), self.range).await?.0)
+    }
+}
+
 /// Download an audio-only HLS stream: pick the fattest variant, fetch every
 /// segment, decrypt AES-128 when the playlist asks for it, concatenate to `dest`.
 pub async fn download(http: &reqwest::Client, master_url: &str, dest: &Path) -> Result<u64> {
-    let master = fetch_playlist(http, master_url).await?;
+    let (master, base) = fetch_playlist(http, master_url).await?;
 
-    let (media, playlist_url): (MediaPlaylist, Url) = match master {
-        Playlist::MediaPlaylist(media) => (media, Url::parse(master_url)?),
+    let (media, playlist_url) = match master {
+        Playlist::MediaPlaylist(media) => (media, base),
         Playlist::MasterPlaylist(master) => {
-            let base = Url::parse(master_url)?;
             let variant = master
                 .variants
                 .iter()
+                .filter(|v| !v.is_i_frame)
                 .max_by_key(|v| v.bandwidth)
                 .ok_or_else(|| ScError::Hls("master playlist has no variants".into()))?;
             let variant_url = base.join(&variant.uri)?;
             match fetch_playlist(http, variant_url.as_str()).await? {
-                Playlist::MediaPlaylist(media) => (media, variant_url),
-                Playlist::MasterPlaylist(_) => {
+                (Playlist::MediaPlaylist(media), effective_url) => (media, effective_url),
+                (Playlist::MasterPlaylist(_), _) => {
                     return Err(ScError::Hls("variant is a master playlist".into()))
                 }
             }
@@ -43,15 +83,14 @@ pub async fn download(http: &reqwest::Client, master_url: &str, dest: &Path) -> 
     // Pre-resolve segment plans (init maps, keys, URLs) so segment bytes can be
     // fetched with bounded concurrency while still being written strictly in order.
     struct SegmentPlan {
-        map_url: Option<String>,
-        segment_url: String,
+        init: Option<Resource>,
+        segment: Resource,
         key: Option<Key>,
         sequence: u64,
     }
 
     let mut current_key: Option<Key> = None;
-    let mut current_map: Option<Map> = None;
-    let mut seen_maps: HashSet<String> = HashSet::new();
+    let mut current_map: Option<Resource> = None;
     let mut key_urls: Vec<String> = Vec::new();
     let mut seen_keys: HashSet<String> = HashSet::new();
     let mut plans: Vec<SegmentPlan> = Vec::with_capacity(media.segments.len());
@@ -60,15 +99,19 @@ pub async fn download(http: &reqwest::Client, master_url: &str, dest: &Path) -> 
         if let Some(key) = &segment.key {
             current_key = Some(key.clone());
         }
+        let mut init = None;
         if let Some(map) = &segment.map {
-            current_map = Some(map.clone());
-        }
-        let map_url = match current_map.as_ref() {
-            Some(map) if seen_maps.insert(map.uri.clone()) => {
-                Some(playlist_url.join(&map.uri)?.to_string())
+            let next = Resource::new(
+                &playlist_url,
+                &map.uri,
+                map.byte_range.as_ref(),
+                current_map.as_ref(),
+            )?;
+            if current_map.as_ref() != Some(&next) {
+                current_map = Some(next.clone());
+                init = Some(next);
             }
-            _ => None,
-        };
+        }
         if let Some(key) = current_key.as_ref() {
             if matches!(key.method, KeyMethod::AES128) {
                 if let Some(uri) = key.uri.as_deref() {
@@ -80,8 +123,13 @@ pub async fn download(http: &reqwest::Client, master_url: &str, dest: &Path) -> 
             }
         }
         plans.push(SegmentPlan {
-            map_url,
-            segment_url: playlist_url.join(&segment.uri)?.to_string(),
+            init,
+            segment: Resource::new(
+                &playlist_url,
+                &segment.uri,
+                segment.byte_range.as_ref(),
+                plans.last().map(|plan| &plan.segment),
+            )?,
             key: current_key.clone(),
             sequence: media.media_sequence.saturating_add(index as u64),
         });
@@ -89,7 +137,7 @@ pub async fn download(http: &reqwest::Client, master_url: &str, dest: &Path) -> 
 
     let mut keys: HashMap<String, Vec<u8>> = HashMap::with_capacity(key_urls.len());
     for key_url in key_urls {
-        let bytes = fetch_bytes(http, &key_url).await?;
+        let (bytes, _) = fetch_bytes(http, &key_url, None).await?;
         if bytes.len() != 16 {
             return Err(ScError::Hls(format!(
                 "aes key is {} bytes, expected 16",
@@ -103,11 +151,11 @@ pub async fn download(http: &reqwest::Client, master_url: &str, dest: &Path) -> 
         .map(|plan| {
             let http = http.clone();
             async move {
-                let init = match plan.map_url.as_deref() {
-                    Some(url) => Some(fetch_bytes(&http, url).await?),
+                let init = match plan.init {
+                    Some(resource) => Some(resource.load(&http).await?),
                     None => None,
                 };
-                let data = fetch_bytes(&http, &plan.segment_url).await?;
+                let data = plan.segment.load(&http).await?;
                 Ok::<_, ScError>((init, data, plan.key, plan.sequence))
             }
         })
@@ -168,29 +216,66 @@ pub async fn download(http: &reqwest::Client, master_url: &str, dest: &Path) -> 
     Ok(total)
 }
 
-async fn fetch_playlist(http: &reqwest::Client, url: &str) -> Result<Playlist> {
-    let bytes = fetch_bytes(http, url).await?;
-    m3u8_rs::parse_playlist_res(&bytes)
-        .map_err(|err| ScError::Hls(format!("playlist parse: {err:?}")))
+async fn fetch_playlist(http: &reqwest::Client, url: &str) -> Result<(Playlist, Url)> {
+    let (bytes, effective_url) = fetch_bytes(http, url, None).await?;
+    let playlist =
+        m3u8_rs::parse_playlist_res(&bytes).map_err(|_| ScError::Hls("invalid playlist".into()))?;
+    Ok((playlist, effective_url))
 }
 
-async fn fetch_bytes(http: &reqwest::Client, url: &str) -> Result<Vec<u8>> {
+async fn fetch_bytes(
+    http: &reqwest::Client,
+    url: &str,
+    range: Option<(u64, u64)>,
+) -> Result<(Vec<u8>, Url)> {
     let mut last_err: Option<reqwest::Error> = None;
     for attempt in 0..3 {
         if attempt > 0 {
             tokio::time::sleep(std::time::Duration::from_millis(250 * attempt as u64)).await;
         }
-        match http
+        let mut request = http
             .get(url)
-            .header(reqwest::header::USER_AGENT, USER_AGENT)
-            .send()
-            .await
-        {
+            .header(reqwest::header::USER_AGENT, USER_AGENT);
+        if let Some((start, end)) = range {
+            request = request
+                .header(reqwest::header::RANGE, format!("bytes={start}-{end}"))
+                .header(reqwest::header::ACCEPT_ENCODING, "identity");
+        }
+        match request.send().await {
             Ok(resp) => match resp.error_for_status() {
-                Ok(ok_resp) => match ok_resp.bytes().await {
-                    Ok(bytes) => return Ok(bytes.to_vec()),
-                    Err(err) => last_err = Some(err),
-                },
+                Ok(ok_resp) => {
+                    let effective_url = ok_resp.url().clone();
+                    if let Some((start, end)) = range {
+                        let requested = format!("bytes {start}-{end}/");
+                        let actual = ok_resp
+                            .headers()
+                            .get(reqwest::header::CONTENT_RANGE)
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or_default();
+                        if ok_resp.status() != StatusCode::PARTIAL_CONTENT
+                            || !actual.starts_with(&requested)
+                        {
+                            return Err(ScError::Hls(
+                                "server did not return requested byte range".into(),
+                            ));
+                        }
+                    }
+                    match ok_resp.bytes().await {
+                        Ok(bytes) => {
+                            if bytes.is_empty()
+                                || range.is_some_and(|(start, end)| {
+                                    bytes.len() as u64 != end - start + 1
+                                })
+                            {
+                                return Err(ScError::Hls(
+                                    "empty or incomplete HLS resource".into(),
+                                ));
+                            }
+                            return Ok((bytes.to_vec(), effective_url));
+                        }
+                        Err(err) => last_err = Some(err),
+                    }
+                }
                 Err(err) => {
                     let retryable = err
                         .status()
@@ -253,6 +338,43 @@ mod tests {
     use super::*;
     use aes::cipher::BlockEncryptMut;
 
+    #[tokio::test]
+    async fn follows_redirects_and_joins_explicit_and_implicit_ranges_in_order() {
+        let (http, base) = crate::test_http::serve(4, |request| {
+            if request.starts_with("GET /start ") {
+                return "HTTP/1.1 302 Found\r\nLocation: /media/list.m3u8\r\nConnection: close\r\n\r\n";
+            }
+            if request.starts_with("GET /media/list.m3u8 ") {
+                return "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\n#EXT-X-BYTERANGE:3@2\nfile\n#EXTINF:1,\n#EXT-X-BYTERANGE:3\nfile\n#EXT-X-ENDLIST\n";
+            }
+            assert!(request.starts_with("GET /media/file "));
+            if request.to_lowercase().contains("range: bytes=2-4") {
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 2-4/8\r\nConnection: close\r\n\r\nabc"
+            } else {
+                assert!(request.to_lowercase().contains("range: bytes=5-7"));
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 5-7/8\r\nConnection: close\r\n\r\ndef"
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("audio");
+        let count = download(&http, base.join("start").unwrap().as_str(), &output)
+            .await
+            .unwrap();
+        assert_eq!(count, 6);
+        assert_eq!(std::fs::read(output).unwrap(), b"abcdef");
+    }
+
+    #[tokio::test]
+    async fn rejects_server_ignoring_range() {
+        let (http, base) = crate::test_http::serve(1, |_| {
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nwhole file"
+        });
+        assert!(matches!(
+            fetch_bytes(&http, base.as_str(), Some((0, 3))).await,
+            Err(ScError::Hls(_))
+        ));
+    }
+
     #[test]
     fn iv_from_sequence() {
         let iv = iv_bytes(None, 1).unwrap();
@@ -282,8 +404,10 @@ mod tests {
         let plaintext = b"soundwave-hls-segment-payload";
         let mut buf = vec![0u8; plaintext.len() + 16];
         buf[..plaintext.len()].copy_from_slice(plaintext);
-        let cipher =
-            Aes128CbcEnc::new(GenericArray::from_slice(&key), GenericArray::from_slice(&iv));
+        let cipher = Aes128CbcEnc::new(
+            GenericArray::from_slice(&key),
+            GenericArray::from_slice(&iv),
+        );
         let encrypted = cipher
             .encrypt_padded_mut::<Pkcs7>(&mut buf, plaintext.len())
             .unwrap()

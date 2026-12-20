@@ -7,6 +7,9 @@ pub mod models;
 pub mod session;
 pub mod stream;
 
+#[cfg(test)]
+mod test_http;
+
 pub use api::{Resolved, SoundCloud};
 pub use error::{Result, ScError};
 pub use models::{ChartEntry, ChartPage, Comment, Page, Playlist, Track, Transcoding, User};

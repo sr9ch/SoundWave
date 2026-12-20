@@ -31,13 +31,15 @@ val allowDebugSigningForRelease = providers.gradleProperty("allowDebugSigning")
 android {
   namespace = "dev.soundwave.app"
   compileSdk = 36
+  ndkVersion = "29.0.14206865"
 
   defaultConfig {
     applicationId = "dev.soundwave.app"
     minSdk = 26
     targetSdk = 36
-    versionCode = providers.gradleProperty("versionCode").map { it.toInt() }.getOrElse(1)
-    versionName = providers.gradleProperty("versionName").getOrElse("1.0.0")
+    testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    versionCode = providers.gradleProperty("versionCode").map { it.toInt() }.getOrElse(5)
+    versionName = providers.gradleProperty("versionName").getOrElse("1.1.0")
     ndk {
       abiFilters += listOf("arm64-v8a", "x86_64")
     }
@@ -55,6 +57,9 @@ android {
   }
 
   buildTypes {
+    debug {
+      applicationIdSuffix = ".debug"
+    }
     release {
       isMinifyEnabled = true
       isShrinkResources = true

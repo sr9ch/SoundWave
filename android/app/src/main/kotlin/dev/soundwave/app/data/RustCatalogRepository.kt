@@ -23,6 +23,7 @@ import dev.soundwave.app.domain.TimedComment
 import dev.soundwave.app.domain.Track
 import dev.soundwave.app.domain.formatCompactCount
 import dev.soundwave.app.domain.formatTrackCount
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -30,6 +31,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+import uniffi.sc_ffi.FfiException
 import uniffi.sc_ffi.FfiComment
 import uniffi.sc_ffi.FfiFeedItem
 import uniffi.sc_ffi.FfiHome
@@ -40,6 +43,7 @@ import uniffi.sc_ffi.ScClient
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.time.Duration
 import java.time.Instant
 import java.time.OffsetDateTime
@@ -67,15 +71,19 @@ class RustCatalogRepository(
 
     private val homeMutex = Mutex()
     private val loginMutex = Mutex()
+    private val playlistWriteMutex = Mutex()
     private val manifestMutex = Mutex()
-    private var homeCache: FfiHome? = null
-    private var homeCachedAt = 0L
-    private var clientIdSeeded = false
+    private val cacheRevision = AtomicLong()
+    private val clientIdMutex = Mutex()
+    @Volatile private var homeCache: FfiHome? = null
+    @Volatile private var homeCachedAt = 0L
+    @Volatile private var clientIdSeeded = false
     private var manifestCache: List<JSONObject>? = null
     private val streamUrlCache = ConcurrentHashMap<String, Pair<String, Long>>()
-    private var sessionReady = false
-    private var loggedIn = oauthToken != null
-    private var myUserId: ULong? = null
+    @Volatile private var sessionReady = false
+    @Volatile private var loggedIn = oauthToken != null
+    @Volatile private var myUserId: ULong? = null
+    override val accountId: String? get() = myUserId?.toString()
     private var greetingShown = true
     private var greetingLoaded = false
     private val sessionStoreLazy: SessionStore? by lazy {
@@ -84,16 +92,18 @@ class RustCatalogRepository(
 
     private suspend fun ensureClientIdSeeded() {
         if (clientIdSeeded) return
-        withContext(Dispatchers.IO) {
-            if (clientIdSeeded) return@withContext
-            clientIdSeeded = true
-            val ctx = appContext ?: return@withContext
-            val prefs = ctx.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE)
-            val cachedId = prefs.getString(KEY_CLIENT_ID, null)?.takeIf { it.length == 32 } ?: return@withContext
-            val cachedAt = prefs.getLong(KEY_CLIENT_ID_AT, 0L)
-            if (System.currentTimeMillis() - cachedAt < CLIENT_ID_TTL_MS) {
-                runCatching { client.setClientId(cachedId) }
+        clientIdMutex.withLock {
+            if (clientIdSeeded) return
+            withContext(Dispatchers.IO) {
+                val ctx = appContext ?: return@withContext
+                val prefs = ctx.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE)
+                val cachedId = prefs.getString(KEY_CLIENT_ID, null)?.takeIf { it.length == 32 } ?: return@withContext
+                val cachedAt = prefs.getLong(KEY_CLIENT_ID_AT, 0L)
+                if (System.currentTimeMillis() - cachedAt in 0 until CLIENT_ID_TTL_MS) {
+                    runCatching { client.setClientId(cachedId) }
+                }
             }
+            clientIdSeeded = true
         }
     }
 
@@ -102,7 +112,9 @@ class RustCatalogRepository(
         withContext(Dispatchers.IO) {
             val id = runCatching { client.clientId() }.getOrNull()?.takeIf { it.length == 32 } ?: return@withContext
             val prefs = ctx.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE)
-            if (prefs.getString(KEY_CLIENT_ID, null) != id) {
+            if (prefs.getString(KEY_CLIENT_ID, null) != id ||
+                System.currentTimeMillis() - prefs.getLong(KEY_CLIENT_ID_AT, 0L) >= CLIENT_ID_TTL_MS
+            ) {
                 prefs.edit {
                     putString(KEY_CLIENT_ID, id)
                     putLong(KEY_CLIENT_ID_AT, System.currentTimeMillis())
@@ -168,24 +180,27 @@ class RustCatalogRepository(
 
     override suspend fun restoreSession(): String? = withContext(Dispatchers.IO) {
         WebMutationClient.hydrateSession()
-        ensureGreetingLoaded()
-        val stored = sessionStoreLazy?.load()
-        if (stored == null) {
-            if (BuildConfig.DEBUG) android.util.Log.i("SoundWave", "restore: no stored session")
-            return@withContext null
-        }
-        if (BuildConfig.DEBUG) {
-            android.util.Log.i("SoundWave", "restore: stored user=${stored.userId}")
-        }
-        runCatching {
-            loginInternal(stored.accessToken, stored.refreshToken, stored.expiresAt).also {
-                greetingShown = true
-                sessionStoreLazy?.markGreetingShown()
+        loginMutex.withLock {
+            ensureGreetingLoaded()
+            val stored = sessionStoreLazy?.load() ?: return@withLock null
+            try {
+                loginLocked(stored.accessToken, stored.refreshToken, stored.expiresAt).also {
+                    greetingShown = true
+                    sessionStoreLazy?.markGreetingShown()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: FfiException) {
+                if (e is FfiException.Auth || (e is FfiException.Api && e.status.toInt() == 401)) {
+                    sessionStoreLazy?.clear()
+                    myUserId = null
+                    null
+                } else {
+                    // A connection failure says nothing about the validity of the saved session.
+                    myUserId = stored.userId?.toULong()
+                    throw IOException("Не удалось восстановить профиль SoundCloud", e)
+                }
             }
-        }.getOrElse {
-            sessionStoreLazy?.clear()
-            android.util.Log.w("SoundWave", "stored session rejected", it)
-            null
         }
     }
 
@@ -193,20 +208,20 @@ class RustCatalogRepository(
         token: String,
         refreshToken: String?,
         expiresAt: Long?,
-    ): String? = withContext(Dispatchers.IO) {
-        loginMutex.withLock {
-            client.setWebCookies(webCookieHeader())
-            val user = client.login(token, refreshToken, expiresAt)
-            if (BuildConfig.DEBUG) {
-                android.util.Log.i("SoundWave", "login: FFI accepted user=${user.id}")
-            }
-            sessionReady = true
-            loggedIn = true
-            myUserId = user.id
-            invalidateHome()
-            persistSessionLocked()
-            user.username
-        }
+    ): String = withContext(Dispatchers.IO) {
+        loginMutex.withLock { loginLocked(token, refreshToken, expiresAt) }
+    }
+
+    private suspend fun loginLocked(token: String, refreshToken: String?, expiresAt: Long?): String {
+        client.setWebCookies(webCookieHeader())
+        val user = client.login(token, refreshToken, expiresAt)
+        sessionReady = true
+        loggedIn = true
+        myUserId = user.id
+        streamUrlCache.clear()
+        invalidateHome()
+        persistSessionLocked()
+        return user.username
     }
 
     override suspend fun logout() {
@@ -236,7 +251,7 @@ class RustCatalogRepository(
             accessToken = session.accessToken,
             refreshToken = session.refreshToken,
             expiresAt = session.expiresAt,
-            userId = session.userId?.toLong(),
+            userId = (session.userId ?: myUserId)?.toLong(),
         )
     }
 
@@ -279,7 +294,7 @@ class RustCatalogRepository(
             val entries = manifest.filter { entry ->
                 val f = File(entry.optString("path"))
                 f.isFile && f.length() > 0L
-            }.map { entry ->
+            }.distinctBy { it.optString("path") }.map { entry ->
                 if (entry.optLong("durationMs", 0L) <= 0L) {
                     val f = File(entry.optString("path"))
                     val kbps = entry.optInt("bitrateKbps", 160).coerceAtLeast(64)
@@ -388,7 +403,11 @@ class RustCatalogRepository(
             val entries = readManifestLocked(dir)
             val removed = entries.filter { it.optString("trackId") == trackId }
             if (removed.isEmpty()) return@withLock false
-            removed.forEach { File(it.optString("path")).delete() }
+            if (removed.any { entry ->
+                    val file = File(entry.optString("path"))
+                    file.exists() && !file.delete()
+                }
+            ) return@withLock false
             writeManifestLocked(dir, entries.filterNot { it.optString("trackId") == trackId })
             true
         }
@@ -419,10 +438,7 @@ class RustCatalogRepository(
                 arrayOf(file.name, "$relative/"),
                 null,
             )?.use { it.moveToFirst() } ?: false
-            if (existing) {
-                exported++
-                continue
-            }
+            if (existing) continue
             val values = ContentValues().apply {
                 put(MediaStore.Audio.Media.DISPLAY_NAME, file.name)
                 put(MediaStore.Audio.Media.MIME_TYPE, mime)
@@ -431,17 +447,16 @@ class RustCatalogRepository(
             }
             val uri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
                 ?: continue
-            val ok = runCatching {
+            try {
                 resolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } }
-                    ?: error("no output stream")
-            }.isSuccess
-            if (ok) {
+                    ?: throw IOException("Не удалось открыть файл для экспорта")
                 values.clear()
                 values.put(MediaStore.Audio.Media.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
+                if (resolver.update(uri, values, null, null) != 1) throw IOException("Ошибка публикации трека")
                 exported++
-            } else {
-                resolver.delete(uri, null, null)
+            } catch (e: Exception) {
+                runCatching { resolver.delete(uri, null, null) }
+                if (e is CancellationException) throw e
             }
         }
         if (BuildConfig.DEBUG) {
@@ -491,10 +506,8 @@ class RustCatalogRepository(
         manifestMutex.withLock {
             val entries = readManifestLocked(dir)
             val trackId = ffiTrack.id.toString()
-            entries.filter { it.optString("trackId") == trackId }
-                .map { it.optString("path") }
-                .filter { it != path }
-                .forEach { runCatching { File(it).delete() } }
+            val replaced = entries.filter { it.optString("trackId") == trackId }
+                .map { it.optString("path") }.filter { it != path }
             val format = audioFormat(ffiTrack.transcodings)
             val entry = JSONObject()
                 .put("trackId", trackId)
@@ -513,7 +526,13 @@ class RustCatalogRepository(
                 .put("tags", JSONArray(ffiTrack.tags))
                 .put("path", path)
                 .put("downloadedAt", System.currentTimeMillis())
-            writeManifestLocked(dir, entries.filterNot { it.optString("trackId") == trackId } + entry)
+            // The orphan scan can discover a new file between Rust's rename and registration.
+            val remaining = entries.filterNot {
+                it.optString("trackId") == trackId || it.optString("path") == path
+            }
+            writeManifestLocked(dir, remaining + entry)
+            replaced.filterNot { old -> remaining.any { it.optString("path") == old } }
+                .forEach { File(it).delete() }
         }
     }
 
@@ -526,26 +545,33 @@ class RustCatalogRepository(
             runCatching {
                 val array = JSONArray(file.readText())
                 buildList {
-                    for (i in 0 until array.length()) array.optJSONObject(i)?.let(::add)
+                    for (i in 0 until array.length()) {
+                        val entry = array.optJSONObject(i) ?: continue
+                        val path = File(entry.optString("path"))
+                        if (entry.optString("trackId").isBlank() || path.parentFile != dir ||
+                            path.canonicalFile.parentFile != dir.canonicalFile || path.name.startsWith('.') ||
+                            path.isDirectory
+                        ) continue
+                        add(entry)
+                    }
                 }
-            }.getOrDefault(emptyList())
+            }.getOrElse { throw IOException("Не удалось прочитать список загрузок", it) }
         }
         manifestCache = parsed
         return parsed
     }
 
     private fun writeManifestLocked(dir: File, entries: List<JSONObject>) {
-        manifestCache = entries
         val array = JSONArray()
         entries.forEach(array::put)
         val file = File(dir, MANIFEST_NAME)
-        runCatching {
-            val tmp = File(dir, "$MANIFEST_NAME.tmp")
+        val tmp = File.createTempFile(".manifest", ".tmp", dir)
+        try {
             tmp.writeText(array.toString())
-            if (!tmp.renameTo(file)) {
-                file.writeText(array.toString())
-                tmp.delete()
-            }
+            if (!tmp.renameTo(file)) throw IOException("Не удалось сохранить список загрузок")
+            manifestCache = entries
+        } finally {
+            tmp.delete()
         }
     }
 
@@ -588,6 +614,7 @@ class RustCatalogRepository(
     }
 
     private fun invalidateHome() {
+        cacheRevision.incrementAndGet()
         homeCache = null
         homeCachedAt = 0L
     }
@@ -601,19 +628,24 @@ class RustCatalogRepository(
         val now = System.currentTimeMillis()
         val cached = homeCache
         if (cached != null && now - homeCachedAt < HOME_TTL_MS) return@withLock cached
+        val revision = cacheRevision.get()
         val fresh = client.home(50u)
         android.util.Log.i(
             "SoundWave",
             "home: quick=${fresh.quickPicks.size} trending=${fresh.trending.size} personalized=${fresh.personalized}",
         )
-        homeCache = fresh
-        homeCachedAt = now
         persistClientId()
-        saveHomeDiskCache(
-            quickPicks = fresh.quickPicks.map(FfiTrack::toUi),
-            trending = fresh.trending.map(FfiTrack::toUi),
-        )
-        if (loggedIn) persistSessionLocked()
+        loginMutex.withLock {
+            if (cacheRevision.get() == revision) {
+                homeCache = fresh
+                homeCachedAt = now
+                saveHomeDiskCache(
+                    quickPicks = fresh.quickPicks.map(FfiTrack::toUi),
+                    trending = fresh.trending.map(FfiTrack::toUi),
+                )
+                if (loggedIn) persistSessionLocked()
+            }
+        }
         fresh
     }
 
@@ -853,7 +885,7 @@ class RustCatalogRepository(
         val pid = playlistId.toULongOrNull() ?: return@withContext null
         ensureClientIdSeeded()
         ensureSession()
-        runCatching { client.playlist(pid).toUi() }.getOrNull()
+        runCatching { client.playlist(pid).toUi().copy(isPartial = false) }.getOrNull()
     }
 
     override suspend fun getRelatedTracks(trackId: String): List<Track> = withContext(Dispatchers.IO) {
@@ -872,7 +904,7 @@ class RustCatalogRepository(
     ): Playlist? = withContext(Dispatchers.IO) {
         val clean = title.trim()
         if (clean.isEmpty()) return@withContext null
-        val numericIds = trackIds.mapNotNull { it.toULongOrNull() }
+        val numericIds = trackIds.map { it.toULongOrNull() ?: return@withContext null }
         if (WebMutationClient.hasOfficialSession()) {
             val tracksArr = JSONArray().apply {
                 numericIds.forEach { id -> put(JSONObject().put("id", id.toLong())) }
@@ -886,11 +918,14 @@ class RustCatalogRepository(
             ).toString()
             val resp = runCatching {
                 WebMutationClient.requestApiV2("POST", "/playlists", webClientId(), payload)
-            }.getOrNull()?.takeIf { it.ok } ?: runCatching {
-                WebMutationClient.requestOfficial("POST", "/playlists", payload)
             }.getOrNull()
-            if (resp != null && resp.ok) {
-                return@withContext runCatching { parseJsonPlaylist(JSONObject(resp.body)) }.getOrNull()
+            // Retry another endpoint only on a definitive "route unsupported" response.
+            // A timeout may already have created a playlist or posted the comment.
+            val result = if (resp?.status == 404 || resp?.status == 405) {
+                WebMutationClient.requestOfficial("POST", "/playlists", payload)
+            } else resp
+            if (result != null && result.ok) {
+                return@withContext runCatching { parseJsonPlaylist(JSONObject(result.body)) }.getOrNull()
             }
             return@withContext null
         }
@@ -899,7 +934,7 @@ class RustCatalogRepository(
             val created = client.createPlaylist(clean)
             var latest = created
             for (tid in numericIds) {
-                latest = runCatching { client.addTrackToPlaylist(created.id, tid) }.getOrDefault(latest)
+                latest = client.addTrackToPlaylist(created.id, tid)
             }
             latest.toUi()
         }.getOrNull()
@@ -918,33 +953,27 @@ class RustCatalogRepository(
     ): Boolean = withContext(Dispatchers.IO) {
         val pid = playlistId.toULongOrNull() ?: return@withContext false
         val tid = trackId.toULongOrNull() ?: return@withContext false
-        if (WebMutationClient.hasOfficialSession()) {
-            ensureClientIdSeeded()
-            val current = runCatching { client.playlist(pid) }.getOrNull() ?: return@withContext false
-            val ids = current.tracks.map { it.id }.toMutableList()
-            if (add) {
-                if (tid !in ids) ids.add(tid)
+        // Each update replaces the complete ordered list. Serialize the entire read/modify/write.
+        playlistWriteMutex.withLock {
+            if (WebMutationClient.hasOfficialSession()) {
+                val path = "/playlists/$pid"
+                val clientId = webClientId()
+                val current = WebMutationClient.requestApiV2("GET", path, clientId)
+                if (!current.ok) return@withLock false
+                val ids = completePlaylistIds(JSONObject(current.body), pid) ?: return@withLock false
+                if ((tid in ids) == add) return@withLock true
+                val updated = if (add) ids + tid else ids.filterNot { it == tid }
+                val tracks = JSONArray().apply {
+                    updated.forEach { id -> put(JSONObject().put("id", id.toLong())) }
+                }
+                val payload = JSONObject().put("playlist", JSONObject().put("tracks", tracks))
+                WebMutationClient.requestApiV2("PUT", path, clientId, payload.toString()).ok
             } else {
-                ids.removeAll { it == tid }
+                ensureSession()
+                if (add) client.addTrackToPlaylist(pid, tid) else client.removeTrackFromPlaylist(pid, tid)
+                true
             }
-            val tracksArr = JSONArray().apply {
-                ids.forEach { id -> put(JSONObject().put("id", id.toLong())) }
-            }
-            val payload = JSONObject()
-                .put("playlist", JSONObject().put("tracks", tracksArr))
-                .toString()
-            val resp = runCatching {
-                WebMutationClient.requestApiV2("PUT", "/playlists/$pid", webClientId(), payload)
-            }.getOrNull()?.takeIf { it.ok } ?: runCatching {
-                WebMutationClient.requestOfficial("PUT", "/playlists/$pid", payload)
-            }.getOrNull()
-            return@withContext resp?.ok == true
         }
-        ensureSession()
-        runCatching {
-            if (add) client.addTrackToPlaylist(pid, tid) else client.removeTrackFromPlaylist(pid, tid)
-            true
-        }.getOrDefault(false)
     }
 
     override suspend fun getArtists(): List<ArtistSummary> {
@@ -1014,9 +1043,7 @@ class RustCatalogRepository(
     override suspend fun getCommentsForTrack(trackId: String): List<TimedComment> = withContext(Dispatchers.IO) {
         val id = trackId.toULongOrNull() ?: return@withContext emptyList()
         ensureClientIdSeeded()
-        runCatching {
-            client.comments(id, 200u).map { it.toUi(trackId) }
-        }.getOrDefault(emptyList())
+        client.comments(id, 200u).map { it.toUi(trackId) }
     }
 
     override suspend fun postComment(
@@ -1034,11 +1061,14 @@ class RustCatalogRepository(
             ).toString()
             val resp = runCatching {
                 WebMutationClient.requestApiV2("POST", "/tracks/$id/comments", webClientId(), payload)
-            }.getOrNull()?.takeIf { it.ok } ?: runCatching {
-                WebMutationClient.requestOfficial("POST", "/tracks/$id/comments", payload)
             }.getOrNull()
-            if (resp != null && resp.ok) {
-                return@withContext runCatching { parseJsonComment(JSONObject(resp.body), trackId) }.getOrNull()
+            // Retry another endpoint only on a definitive "route unsupported" response.
+            // A timeout may already have created a playlist or posted the comment.
+            val result = if (resp?.status == 404 || resp?.status == 405) {
+                WebMutationClient.requestOfficial("POST", "/tracks/$id/comments", payload)
+            } else resp
+            if (result != null && result.ok) {
+                return@withContext runCatching { parseJsonComment(JSONObject(result.body), trackId) }.getOrNull()
             }
             return@withContext null
         }
@@ -1074,7 +1104,7 @@ class RustCatalogRepository(
     }
 
     override suspend fun setFollowing(artistId: String, following: Boolean): Boolean = withContext(Dispatchers.IO) {
-        val id = artistId.toULongOrNull() ?: return@withContext following
+        val id = requireNotNull(artistId.toULongOrNull()) { "Некорректный ID артиста" }
         if (WebMutationClient.hasOfficialSession()) {
             val method = if (following) "PUT" else "DELETE"
             val official = WebMutationClient.requestOfficial(method, "/me/followings/$id")
@@ -1103,7 +1133,7 @@ class RustCatalogRepository(
     }
 
     override suspend fun setLiked(trackId: String, liked: Boolean): Boolean = withContext(Dispatchers.IO) {
-        val id = trackId.toULongOrNull() ?: return@withContext liked
+        val id = requireNotNull(trackId.toULongOrNull()) { "Некорректный ID трека" }
         val body = """{"likes":[{"target_urn":"soundcloud:tracks:$id"}]}"""
         webMutation(
             "POST",
@@ -1114,7 +1144,7 @@ class RustCatalogRepository(
     }
 
     override suspend fun setReposted(trackId: String, reposted: Boolean): Boolean = withContext(Dispatchers.IO) {
-        val id = trackId.toULongOrNull() ?: return@withContext reposted
+        val id = requireNotNull(trackId.toULongOrNull()) { "Некорректный ID трека" }
         webMutation(
             if (reposted) "POST" else "DELETE",
             "/reposts/tracks/$id",
@@ -1126,7 +1156,9 @@ class RustCatalogRepository(
         WebMutationClient.hydrateSession()
         if (WebMutationClient.hasOfficialSession()) {
             val official = WebMutationClient.requestOfficial(method, path, body)
-            if (!official.ok) throw IllegalStateException("SoundCloud ${official.status}: ${official.body.take(200)}")
+            if (!official.ok) throw SoundCloudStatusException(
+                official.status, official.status == 403 && official.body.contains("captcha", ignoreCase = true),
+            )
             return
         }
         if (!loggedIn) throw IllegalStateException("нужен вход в аккаунт")
@@ -1138,7 +1170,9 @@ class RustCatalogRepository(
             method, path, body, clientId, token, session.refreshToken,
         )
         if (!result.ok) {
-            throw IllegalStateException("SoundCloud ${result.status}: ${result.body.take(200)}")
+            throw SoundCloudStatusException(
+                result.status, result.status == 403 && result.body.contains("captcha", ignoreCase = true),
+            )
         }
     }
 
@@ -1163,9 +1197,15 @@ class RustCatalogRepository(
         }
         ensureClientIdSeeded()
         val id = trackId.toULongOrNull() ?: return@withContext null
+        val revision = cacheRevision.get()
         val url = client.streamUrl(id, "playback", null).url
         if (url.isNotBlank()) {
-            streamUrlCache[trackId] = url to now
+            loginMutex.withLock {
+                if (cacheRevision.get() == revision) {
+                    streamUrlCache.entries.removeIf { now - it.value.second >= STREAM_URL_TTL_MS }
+                    streamUrlCache[trackId] = url to now
+                }
+            }
         }
         url
     }
@@ -1213,7 +1253,7 @@ class RustCatalogRepository(
 private val BITRATE_REGEX = Regex("(\\d{2,3})k")
 private val SLUG_REGEX = Regex("[^a-z0-9]+")
 
-private fun parseJsonTrack(obj: JSONObject, forceLiked: Boolean = false): Track? {
+internal fun parseJsonTrack(obj: JSONObject, forceLiked: Boolean = false): Track? {
     val id = obj.optLong("id", 0L).takeIf { it > 0L }
         ?: obj.optString("urn").substringAfterLast(':').toLongOrNull()
         ?: return null
@@ -1225,17 +1265,16 @@ private fun parseJsonTrack(obj: JSONObject, forceLiked: Boolean = false): Track?
     var codec = "AAC"
     var bitrate = 160
     if (media != null && media.length() > 0) {
-        var allSnipped = true
-        var hasDrm = false
+        var playable = false
         for (i in 0 until media.length()) {
             val tr = media.optJSONObject(i) ?: continue
             val proto = tr.optJSONObject("format")?.optString("protocol").orEmpty()
-            if (proto.startsWith("ctr-") || proto.startsWith("cbc-") || proto == "encrypted-hls") {
-                hasDrm = true
-            }
-            if (!tr.optBoolean("snipped", false)) allSnipped = false
+            if (tr.optBoolean("snipped", false) || proto.startsWith("ctr-") ||
+                proto.startsWith("cbc-") || proto == "encrypted-hls"
+            ) continue
             val preset = tr.optString("preset")
-            if (tr.optString("quality") == "hq" || i == 0) {
+            if (!playable || tr.optString("quality") == "hq") {
+                playable = true
                 codec = when {
                     preset.contains("aac", true) -> "AAC"
                     preset.contains("opus", true) -> "OPUS"
@@ -1245,7 +1284,7 @@ private fun parseJsonTrack(obj: JSONObject, forceLiked: Boolean = false): Track?
                 BITRATE_REGEX.find(preset)?.groupValues?.get(1)?.toIntOrNull()?.let { bitrate = it }
             }
         }
-        if (hasDrm || allSnipped) return null
+        if (!playable) return null
     }
     val user = obj.optJSONObject("user")
     val artist = user?.optString("username")?.ifBlank { null } ?: "Unknown"
@@ -1269,7 +1308,7 @@ private fun parseJsonTrack(obj: JSONObject, forceLiked: Boolean = false): Track?
         artistAvatarUrl = avatarUrl,
         isVerifiedArtist = user?.optBoolean("verified", false) ?: false,
         genre = obj.optString("genre").ifBlank { "SoundCloud" },
-        durationMs = obj.optLong("duration", obj.optLong("full_duration", 0L)),
+        durationMs = obj.optLong("duration", obj.optLong("full_duration", 0L)).coerceAtLeast(0L),
         playsCount = obj.optLong("playback_count", 0L),
         likesCount = obj.optLong("likes_count", 0L),
         commentsCount = obj.optInt("comment_count", 0),
@@ -1303,6 +1342,18 @@ private fun parseJsonComment(obj: JSONObject, trackId: String): TimedComment? {
     )
 }
 
+/** Never write back the filtered list of playable tracks. A stub with just an ID is still a member. */
+internal fun completePlaylistIds(obj: JSONObject, expectedId: ULong): List<ULong>? {
+    if (obj.optString("id").toULongOrNull() != expectedId) return null
+    val tracks = obj.optJSONArray("tracks") ?: return null
+    if (tracks.length() != obj.optInt("track_count", -1)) return null
+    return List(tracks.length()) { index ->
+        val id = tracks.optJSONObject(index)?.optString("id")?.toLongOrNull() ?: return null
+        if (id <= 0) return null
+        id.toULong()
+    }
+}
+
 private fun parseJsonPlaylist(obj: JSONObject): Playlist? {
     val id = obj.optLong("id", 0L).takeIf { it > 0L }
         ?: obj.optString("urn").substringAfterLast(':').toLongOrNull()
@@ -1330,6 +1381,7 @@ private fun parseJsonPlaylist(obj: JSONObject): Playlist? {
         artworkUrl = artworkUrl,
         isStation = false,
         tracks = tracks,
+        isPartial = trackCount > tracks.size,
     )
 }
 
@@ -1356,7 +1408,7 @@ private fun parseJsonArtist(obj: JSONObject, isFollowing: Boolean): ArtistSummar
     )
 }
 
-private fun encodeCachedTracks(tracks: List<Track>): JSONArray {
+internal fun encodeCachedTracks(tracks: List<Track>): JSONArray {
     val array = JSONArray()
     for (t in tracks) {
         array.put(
@@ -1384,7 +1436,7 @@ private fun encodeCachedTracks(tracks: List<Track>): JSONArray {
     return array
 }
 
-private fun parseCachedTracks(array: JSONArray?): List<Track> {
+internal fun parseCachedTracks(array: JSONArray?): List<Track> {
     if (array == null) return emptyList()
     return buildList(array.length()) {
         for (i in 0 until array.length()) {
@@ -1481,6 +1533,7 @@ private fun FfiPlaylist.toUi(): Playlist {
             ?: mappedTracks.firstOrNull { !it.artworkUrl.isNullOrBlank() }?.artworkUrl,
         isStation = false,
         tracks = mappedTracks,
+        isPartial = trackCount > mappedTracks.size.toULong(),
     )
 }
 

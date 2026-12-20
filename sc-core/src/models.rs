@@ -127,6 +127,13 @@ impl Transcoding {
             || proto == "encrypted-hls"
             || self.url.contains("/encrypted-hls")
     }
+
+    pub fn is_playable(&self) -> bool {
+        !self.url.is_empty()
+            && !self.preset.starts_with("abr")
+            && !self.is_drm()
+            && self.snipped != Some(true)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -237,7 +244,11 @@ impl Track {
     }
 
     pub fn has_full_stream(&self) -> bool {
-        self.streamable.unwrap_or(false) && self.policy.as_deref() != Some("BLOCK")
+        self.streamable.unwrap_or(false)
+            && self.policy.as_deref() != Some("BLOCK")
+            && !self.is_snippet()
+            && (self.transcodings().is_empty()
+                || self.transcodings().iter().any(Transcoding::is_playable))
     }
 }
 
@@ -311,7 +322,7 @@ pub struct ChartEntry {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ChartPage {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "vec_skip_nulls")]
     pub collection: Vec<ChartEntry>,
     #[serde(default)]
     pub next_href: Option<String>,

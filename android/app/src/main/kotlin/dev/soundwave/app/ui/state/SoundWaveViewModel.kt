@@ -10,7 +10,10 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.util.UnstableApi
 import dev.soundwave.app.BuildConfig
+import dev.soundwave.app.data.DeviceFavorites
+import dev.soundwave.app.data.FileDeviceFavorites
 import dev.soundwave.app.data.RustCatalogRepository
+import dev.soundwave.app.data.SoundCloudStatusException
 import dev.soundwave.app.data.WebMutationClient
 import dev.soundwave.app.data.playback.AudioDspController
 import dev.soundwave.app.data.playback.AudioPlayer
@@ -36,20 +39,27 @@ import dev.soundwave.app.domain.TimedComment
 import dev.soundwave.app.domain.Track
 import dev.soundwave.app.domain.formatTrackCount
 import dev.soundwave.app.playback.PlaybackCommandBridge
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import kotlin.math.abs
 
 enum class ActiveModalSheet {
@@ -71,6 +81,7 @@ data class SoundWaveUiState(
     val artists: List<ArtistSummary> = emptyList(),
     val genres: List<GenreTile> = emptyList(),
     val commentsByTrack: Map<String, List<TimedComment>> = emptyMap(),
+    val failedCommentLoads: Set<String> = emptySet(),
     val searchQuery: String = "",
     val searchTab: SearchTab = SearchTab.ALL,
     val isSearching: Boolean = false,
@@ -80,6 +91,8 @@ data class SoundWaveUiState(
     val remoteSearchArtists: List<ArtistSummary> = emptyList(),
     val remoteSearchPlaylists: List<Playlist> = emptyList(),
     val recentSearches: List<String> = emptyList(),
+    val localLikeIds: Set<String> = emptySet(),
+    val isLibrarySectionOpen: Boolean = false,
     val librarySection: LibrarySection = LibrarySection.LIKED,
     val librarySort: LibrarySort = LibrarySort.RECENT,
     val historyTrackIds: List<String> = emptyList(),
@@ -98,6 +111,7 @@ data class SoundWaveUiState(
     val selectedPlaylistId: String? = null,
     val isPlaylistLoading: Boolean = false,
     val snackbarMessage: String? = null,
+    val likeNotice: Pair<String, String?>? = null,
     val isLoading: Boolean = false,
     val isRefreshing: Boolean = false,
     val accountName: String? = null,
@@ -111,8 +125,17 @@ data class SoundWaveUiState(
     val downloads: List<Track> = emptyList(),
     val downloadingTrackIds: Set<String> = emptySet(),
 ) {
+    val snackbarTrackUrl: String?
+        get() = likeNotice?.takeIf { it.first == snackbarMessage }?.second
+
     val currentTrack: Track?
         get() = currentTrackId?.let { tracksById[it] }
+
+    fun findPlaylist(id: String): Playlist? =
+        playlists.firstOrNull { it.id == id }
+            ?: artistPlaylists.firstOrNull { it.id == id }
+            ?: remoteSearchPlaylists.firstOrNull { it.id == id }
+            ?: homeFeed.stations.firstOrNull { it.id == id }
 
     val queueTracks: List<Track>
         get() = queueTrackIds.mapNotNull { tracksById[it] }
@@ -168,7 +191,7 @@ data class SoundWaveUiState(
             val base = when (librarySection) {
                 LibrarySection.LIKED -> tracksById.values.filter { it.isLiked }
                 LibrarySection.HISTORY -> historyTrackIds.mapNotNull { tracksById[it] }
-                LibrarySection.DOWNLOADED -> downloads
+                LibrarySection.DOWNLOADED -> downloads.map { tracksById[it.id] ?: it }
                 LibrarySection.PLAYLISTS, LibrarySection.FOLLOWING -> emptyList()
             }
 
@@ -188,6 +211,8 @@ class SoundWaveViewModel(
     private val repository: CatalogRepository = RustCatalogRepository(),
     private val player: AudioPlayer = NoopAudioPlayer,
     private val appContext: Context? = null,
+    private val favorites: DeviceFavorites? = appContext?.let { FileDeviceFavorites(it.noBackupFilesDir) },
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SoundWaveUiState())
@@ -200,6 +225,24 @@ class SoundWaveViewModel(
     private val _playbackPositionMs = MutableStateFlow(0L)
     val playbackPositionMs: StateFlow<Long> = _playbackPositionMs.asStateFlow()
 
+    private val favoritesMutex = Mutex()
+    private var favoritesOwner: String? = null
+    private var accountEpoch = 0L
+    private val pendingReposts = mutableSetOf<Pair<Long, String>>()
+    private val pendingFollows = mutableSetOf<Pair<Long, String>>()
+    private val repostEdits = mutableMapOf<String, Boolean>()
+    private val followEdits = mutableMapOf<String, Boolean>()
+    private val commentsLoading = mutableSetOf<Pair<Long, String>>()
+    private var commentSequence = 0L
+    private val pendingLikes = mutableSetOf<Pair<Long, String>>()
+    private val likeEdits = mutableMapOf<String, Boolean>()
+
+    private var sessionJob: Job? = null
+    private var catalogJob: Job? = null
+    private var downloadsJob: Job? = null
+    private var playlistPlaybackJob: Job? = null
+    private var queueEdited = false
+    private var waitingForRadio = false
     private var playbackJob: Job? = null
     private var prefetchJob: Job? = null
     private var radioJob: Job? = null
@@ -217,6 +260,7 @@ class SoundWaveViewModel(
     init {
         player.listener = object : AudioPlayer.Listener {
             override fun onProgress(positionMs: Long, durationMs: Long) {
+                if (!hasPreparedMedia) return
                 val state = _uiState.value
                 val current = state.currentTrack
                 if (current != null && current.durationMs <= 0L && durationMs > 0L) {
@@ -233,6 +277,7 @@ class SoundWaveViewModel(
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (!hasPreparedMedia) return
                 if (_uiState.value.isPlaying != isPlaying) {
                     _uiState.update {
                         it.copy(isPlaying = isPlaying, positionMs = _playbackPositionMs.value)
@@ -241,6 +286,7 @@ class SoundWaveViewModel(
             }
 
             override fun onEnded() {
+                if (!hasPreparedMedia) return
                 hasPreparedMedia = false
                 val state = _uiState.value
                 if (state.audioLab.sleepTimer == SleepTimerOption.END_OF_TRACK) {
@@ -265,6 +311,8 @@ class SoundWaveViewModel(
             }
 
             override fun onError(message: String) {
+                if (!hasPreparedMedia) return
+                hasPreparedMedia = false
                 _uiState.update {
                     it.copy(isPlaying = false, snackbarMessage = "Аудио: $message")
                 }
@@ -281,12 +329,12 @@ class SoundWaveViewModel(
         // Instant startup: hydrate local downloads + disk-cached home first, then refresh live.
         refreshDownloads()
         hydrateThenRefreshCatalog()
-        viewModelScope.launch { restoreAccount() }
+        sessionJob = viewModelScope.launch { restoreAccount() }
     }
 
     private fun loadPersistedState() {
         val ctx = appContext ?: return
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(ioDispatcher) {
             val prefs = ctx.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE)
             val savedRecents = prefs.getString(KEY_RECENT_SEARCHES, null)?.let { raw ->
                 runCatching {
@@ -397,28 +445,156 @@ class SoundWaveViewModel(
     }.getOrNull()
 
     private suspend fun restoreAccount() {
-        val restored = withContext(Dispatchers.IO) {
-            runCatching { repository.restoreSession() }.getOrNull()
+        val epoch = accountEpoch
+        val restored = try {
+            withContext(ioDispatcher) { repository.restoreSession() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: IOException) {
+            if (epoch == accountEpoch) {
+                _uiState.update { it.copy(snackbarMessage = "Нет связи с SoundCloud") }
+                loadFavorites(repository.accountId, epoch)
+            }
+            return
+        } catch (_: Exception) {
+            if (epoch == accountEpoch) {
+                _uiState.update { it.copy(snackbarMessage = "Не удалось открыть сохранённую сессию") }
+            }
+            return
         }
+        if (epoch != accountEpoch) return
         if (restored != null) {
             _uiState.update { it.copy(accountName = restored) }
+            loadFavorites(repository.accountId, epoch)
             refreshCatalog(force = true)
             return
         }
-        WebMutationClient.hydrateSession()
-        if (!WebMutationClient.hasOfficialSession()) return
-        val name = runCatching { WebMutationClient.officialAccountName() }.getOrNull()
-        if (!name.isNullOrBlank()) {
-            _uiState.update { it.copy(accountName = name) }
-        } else {
-            WebMutationClient.clearMobileToken()
+        if (appContext != null) {
+            WebMutationClient.hydrateSession()
+            if (WebMutationClient.hasOfficialSession()) {
+                val user = runCatching { WebMutationClient.officialUserJson() }.getOrNull()
+                if (epoch != accountEpoch) return
+                val name = user?.optString("username")
+                if (!name.isNullOrBlank()) {
+                    _uiState.update { it.copy(accountName = name) }
+                    loadFavorites(user.profileId(), epoch)
+                    return
+                }
+                // A missing profile can be a temporary network failure. Keep the saved
+                // session and never substitute a guest library for an unidentified account.
+                loadFavorites(WebMutationClient.officialAccountId?.toString(), epoch)
+                _uiState.update { it.copy(snackbarMessage = "Не удалось загрузить профиль SoundCloud") }
+                return
+            }
         }
+        if (appContext != null && WebMutationClient.hasOfficialSessionHint()) {
+            _uiState.update { it.copy(snackbarMessage = "Не удалось открыть сохранённую сессию") }
+            return
+        }
+        loadFavorites(GUEST, epoch)
+    }
+
+    private fun JSONObject.profileId(): String? =
+        optLong("id").takeIf { it > 0 }?.toString()
+            ?: optString("urn").substringAfterLast(':').toULongOrNull()?.toString()
+
+    private fun switchAccount() {
+        accountEpoch++
+        favoritesOwner = null
+        likeEdits.clear()
+        repostEdits.clear()
+        followEdits.clear()
+        catalogJob?.cancel()
+        accountSectionsJob?.cancel()
+        searchJob?.cancel()
+        debounceSearchJob?.cancel()
+        playlistLoadJob?.cancel()
+        playlistPlaybackJob?.cancel()
+        artistLoadJob?.cancel()
+        cancelRadio()
+        _uiState.update { state ->
+            state.copy(
+                accountName = null,
+                localLikeIds = emptySet(),
+                likeNotice = null,
+                isSearching = false,
+                isLoading = false,
+                isRefreshing = false,
+                selectedPlaylistId = null,
+                isPlaylistLoading = false,
+                selectedArtist = null,
+                isOwnProfile = false,
+                isArtistLoading = false,
+                artistTracks = emptyList(),
+                artistPlaylists = emptyList(),
+                remoteSearchTrackIds = emptyList(),
+                remoteSearchArtists = emptyList(),
+                remoteSearchPlaylists = emptyList(),
+                searchCompletedQuery = null,
+                commentsByTrack = emptyMap(),
+                failedCommentLoads = emptySet(),
+                feedItems = emptyList(),
+                playlists = emptyList(),
+                artists = emptyList(),
+                tracksById = state.tracksById.mapValues { (_, track) ->
+                    track.copy(isLiked = false, isReposted = false)
+                },
+            )
+        }
+        PlaybackCommandBridge.notifyLikedState(false)
+    }
+
+    private suspend fun loadFavorites(owner: String?, epoch: Long) {
+        if (owner == null || epoch != accountEpoch) return
+        favoritesMutex.withLock {
+            val saved = try {
+                favorites?.read(owner).orEmpty()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (epoch == accountEpoch) {
+                    _uiState.update { it.copy(snackbarMessage = "Не удалось открыть избранное на устройстве") }
+                }
+                return
+            }
+            if (epoch != accountEpoch) return
+            favoritesOwner = owner
+            if (saved.isEmpty()) return
+            _uiState.update { state ->
+                val tracks = state.tracksById.toMutableMap()
+                for (track in saved) {
+                    tracks[track.id] = (tracks[track.id] ?: track).copy(isLiked = true)
+                }
+                state.copy(tracksById = tracks, localLikeIds = saved.mapTo(linkedSetOf()) { it.id })
+            }
+            _uiState.value.currentTrack?.let { PlaybackCommandBridge.notifyLikedState(it.isLiked) }
+        }
+    }
+
+    /** Catalog, playlists and search may contain older copies of the same track. */
+    private fun SoundWaveUiState.mergeTracks(incoming: Iterable<Track>): Map<String, Track> {
+        val merged = tracksById.toMutableMap()
+        for (track in incoming) {
+            val old = merged[track.id]
+            val decision = likeEdits[track.id]
+            merged[track.id] = if (old == null) track else track.copy(
+                isLiked = decision ?: (old.isLiked || track.isLiked),
+                likesCount = if (decision != null) old.likesCount else track.likesCount,
+                localPath = old.localPath ?: track.localPath,
+                isReposted = repostEdits[track.id] ?: (old.isReposted || track.isReposted),
+                commentsCount = maxOf(old.commentsCount, track.commentsCount),
+            )
+        }
+        return merged
     }
 
     override fun onCleared() {
         PlaybackCommandBridge.onNext = null
         PlaybackCommandBridge.onPrevious = null
         PlaybackCommandBridge.onToggleLike = null
+        catalogJob?.cancel()
+        downloadsJob?.cancel()
+        playlistPlaybackJob?.cancel()
         playbackJob?.cancel()
         prefetchJob?.cancel()
         radioJob?.cancel()
@@ -451,23 +627,27 @@ class SoundWaveViewModel(
     }
 
     private fun hydrateThenRefreshCatalog() {
-        viewModelScope.launch {
+        catalogJob = viewModelScope.launch {
             val cached = runCatching { repository.getCachedHome() }.getOrNull()
+            currentCoroutineContext().ensureActive()
             if (cached != null) {
                 val (cachedTracks, cachedHome) = cached
-                applyCatalogSnapshot(cachedTracks, cachedHome, fromCache = true)
+                applyCatalogSnapshot(cachedTracks, cachedHome)
             }
             refreshCatalogInternal(force = false, showRefreshing = false)
         }
     }
 
     fun refreshCatalog(force: Boolean = true) {
-        viewModelScope.launch {
+        catalogJob?.cancel()
+        accountSectionsJob?.cancel()
+        catalogJob = viewModelScope.launch {
             refreshCatalogInternal(force = force, showRefreshing = force)
         }
     }
 
     private suspend fun refreshCatalogInternal(force: Boolean, showRefreshing: Boolean) {
+        val epoch = accountEpoch
         if (force) repository.invalidateCache()
         _uiState.update { state ->
             state.copy(
@@ -476,8 +656,10 @@ class SoundWaveViewModel(
             )
         }
         val tracks = runCatching {
-            withContext(Dispatchers.IO) { repository.getAllTracks() }
+            withContext(ioDispatcher) { repository.getAllTracks() }
         }.getOrElse { error ->
+            if (error is CancellationException) throw error
+            if (epoch != accountEpoch) return
             android.util.Log.e("SoundWave", "catalog refresh failed", error)
             _uiState.update {
                 it.copy(
@@ -493,7 +675,7 @@ class SoundWaveViewModel(
             return
         }
         val home = runCatching {
-            withContext(Dispatchers.IO) { repository.getHomeFeed() }
+            withContext(ioDispatcher) { repository.getHomeFeed() }
         }.getOrElse {
             HomeFeedData(
                 quickPickTrackIds = tracks.take(8).map { track -> track.id },
@@ -501,7 +683,9 @@ class SoundWaveViewModel(
                 trendingTrackIds = tracks.map { track -> track.id },
             )
         }
-        applyCatalogSnapshot(tracks, home, fromCache = false)
+        currentCoroutineContext().ensureActive()
+        if (epoch != accountEpoch) return
+        applyCatalogSnapshot(tracks, home)
         android.util.Log.i("SoundWave", "catalog loaded: tracks=${tracks.size}")
         loadComments(_uiState.value.currentTrackId)
         scheduleAccountSections()
@@ -515,25 +699,25 @@ class SoundWaveViewModel(
     private fun applyCatalogSnapshot(
         tracks: List<Track>,
         home: HomeFeedData,
-        fromCache: Boolean,
     ) {
         _uiState.update { state ->
             val mergedTracks = mergeWithDownloads(tracks, state.downloads)
-            val currentId = state.currentTrackId
-                ?.takeIf { mergedTracks.containsKey(it) }
-                ?: home.quickPickTrackIds.firstOrNull { mergedTracks.containsKey(it) }
+            val allTracks = state.mergeTracks(mergedTracks.values)
+            // A refresh may not include a search result or the currently playing playlist.
+            val currentId = state.currentTrackId?.takeIf { it in allTracks }
+                ?: home.quickPickTrackIds.firstOrNull { it in allTracks }
                 ?: tracks.firstOrNull()?.id
-            val nextQueue = if (state.queueTrackIds.isNotEmpty() && state.isPlaying) {
+            val nextQueue = if (queueEdited) {
                 state.queueTrackIds
             } else {
-                home.trendingTrackIds.filter { mergedTracks.containsKey(it) && it != currentId }
+                home.trendingTrackIds.filter { it in allTracks && it != currentId }.distinct()
             }
             state.copy(
-                tracksById = state.tracksById + mergedTracks,
+                tracksById = allTracks,
                 homeFeed = home,
                 currentTrackId = currentId,
                 queueTrackIds = nextQueue,
-                isLoading = if (fromCache) false else false,
+                isLoading = false,
                 isRefreshing = false,
             )
         }
@@ -564,78 +748,81 @@ class SoundWaveViewModel(
     }
 
     private suspend fun loadAccountSections() = coroutineScope {
-        val feedDef = async(Dispatchers.IO) { runCatching { repository.getFollowingFeed() }.getOrDefault(emptyList()) }
-        val playlistsDef = async(Dispatchers.IO) { runCatching { repository.getPlaylists() }.getOrDefault(emptyList()) }
-        val artistsDef = async(Dispatchers.IO) { runCatching { repository.getArtists() }.getOrDefault(emptyList()) }
-        val genresDef = async(Dispatchers.IO) { runCatching { repository.getGenreTiles() }.getOrDefault(emptyList()) }
+        val epoch = accountEpoch
+        val feedDef = async(ioDispatcher) { runCatching { repository.getFollowingFeed() }.getOrDefault(emptyList()) }
+        val playlistsDef = async(ioDispatcher) { runCatching { repository.getPlaylists() }.getOrDefault(emptyList()) }
+        val artistsDef = async(ioDispatcher) { runCatching { repository.getArtists() }.getOrDefault(emptyList()) }
+        val genresDef = async(ioDispatcher) { runCatching { repository.getGenreTiles() }.getOrDefault(emptyList()) }
 
         val feed = feedDef.await()
         val playlists = playlistsDef.await()
         val artists = artistsDef.await()
         val genres = genresDef.await()
+        if (epoch != accountEpoch) return@coroutineScope
         android.util.Log.i(
             "SoundWave",
             "account sections: feed=${feed.size} playlists=${playlists.size} artists=${artists.size}",
         )
         _uiState.update { state ->
-            val playlistTracks = playlists.flatMap { it.tracks }.associateBy { it.id }
-            val feedTracks = feed.mapNotNull { it.track }.associateBy { it.id }
-            // Preserve localPath/liked state on existing tracks while adding newly discovered feed tracks.
-            val combined = LinkedHashMap<String, Track>(state.tracksById.size + feedTracks.size + playlistTracks.size)
-            combined.putAll(playlistTracks)
-            combined.putAll(feedTracks)
-            for ((id, existing) in state.tracksById) {
-                val fresh = combined[id]
-                combined[id] = if (fresh != null) {
-                    fresh.copy(
-                        isLiked = existing.isLiked || fresh.isLiked,
-                        isReposted = existing.isReposted || fresh.isReposted,
-                        localPath = existing.localPath ?: fresh.localPath,
-                    )
-                } else {
-                    existing
-                }
-            }
+            val playlistTracks = playlists.flatMap { it.tracks }
+            val feedTracks = feed.mapNotNull { it.track }
             state.copy(
-                tracksById = combined,
+                tracksById = state.mergeTracks(playlistTracks + feedTracks),
                 feedItems = feed,
-                playlists = playlists,
-                artists = artists,
+                playlists = playlists.distinctBy { it.id },
+                artists = artists.distinctBy { it.id }.map { artist ->
+                    followEdits[artist.id]?.let { artist.copy(isFollowing = it) } ?: artist
+                },
                 genres = genres,
             )
         }
     }
 
     fun login(token: String, refreshToken: String? = null) {
-        viewModelScope.launch {
-            runCatching { repository.login(token, refreshToken) }
+        sessionJob?.cancel()
+        sessionJob = viewModelScope.launch {
+            runCatching { checkNotNull(repository.login(token, refreshToken)) }
                 .onSuccess { name ->
+                    currentCoroutineContext().ensureActive()
+                    switchAccount()
                     val showGreeting = repository.consumeLoginGreeting()
                     _uiState.update {
                         it.copy(
-                            accountName = name ?: "SoundCloud",
+                            accountName = name,
                             snackbarMessage = if (showGreeting) {
-                                "Вы вошли как ${name ?: "SoundCloud"}"
+                                "Вы вошли как $name"
                             } else {
                                 null
                             },
                         )
                     }
+                    loadFavorites(repository.accountId, accountEpoch)
                     refreshCatalog(force = true)
                 }
                 .onFailure { error ->
-                    android.util.Log.e("SoundWave", "login failed", error)
+                    if (error is CancellationException) throw error
                     _uiState.update {
-                        it.copy(snackbarMessage = "Вход не удался: ${error.message ?: "токен отклонён"}")
+                        it.copy(snackbarMessage = "Не удалось войти в SoundCloud")
                     }
                 }
         }
     }
 
     fun loginOfficial(mobileToken: String) {
-        viewModelScope.launch {
-            WebMutationClient.acceptOfficialSession(mobileToken, WebMutationClient.currentDataDomeCookie())
-            val name = runCatching { WebMutationClient.officialAccountName() }.getOrNull()
+        sessionJob?.cancel()
+        sessionJob = viewModelScope.launch {
+            try {
+                WebMutationClient.acceptOfficialSession(mobileToken, WebMutationClient.currentDataDomeCookie())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _uiState.update { it.copy(snackbarMessage = "Не удалось сохранить вход на устройстве") }
+                return@launch
+            }
+            switchAccount()
+            val user = runCatching { WebMutationClient.officialUserJson() }.getOrNull()
+            currentCoroutineContext().ensureActive()
+            val name = user?.optString("username")?.takeIf { it.isNotBlank() }
             if (BuildConfig.DEBUG) {
                 android.util.Log.i("SoundWave", "official login: hasName=${!name.isNullOrBlank()}")
             }
@@ -645,37 +832,27 @@ class SoundWaveViewModel(
                     snackbarMessage = name?.let { value -> "Вы вошли как $value" },
                 )
             }
+            loadFavorites(user?.profileId(), accountEpoch)
             refreshCatalog(force = true)
         }
     }
 
     fun logout() {
-        viewModelScope.launch {
-            WebMutationClient.clearMobileToken()
-            runCatching { repository.logout() }
+        sessionJob?.cancel()
+        sessionJob = viewModelScope.launch {
+            switchAccount()
+            val mobileCleared = appContext == null || runCatching { WebMutationClient.clearMobileToken() }.isSuccess
+            val sessionCleared = runCatching { repository.logout() }.isSuccess
+            currentCoroutineContext().ensureActive()
             persistHistory(emptyList())
             _uiState.update { state ->
-                val cleanedTracks = state.tracksById.mapValues { (_, t) ->
-                    t.copy(isLiked = false, isReposted = false)
-                }
                 state.copy(
-                    accountName = null,
-                    tracksById = cleanedTracks,
-                    feedItems = emptyList(),
-                    playlists = emptyList(),
-                    artists = emptyList(),
-                    selectedArtist = null,
-                    isOwnProfile = false,
-                    selectedPlaylistId = null,
                     historyTrackIds = emptyList(),
-                    remoteSearchTrackIds = emptyList(),
-                    remoteSearchArtists = emptyList(),
-                    remoteSearchPlaylists = emptyList(),
-                    searchCompletedQuery = null,
-                    snackbarMessage = "Вы вышли из аккаунта",
+                    snackbarMessage = if (mobileCleared && sessionCleared) "Вы вышли из аккаунта"
+                        else "Не удалось удалить сохранённую сессию. Повторите выход",
                 )
             }
-            PlaybackCommandBridge.notifyLikedState(false)
+            loadFavorites(GUEST, accountEpoch)
             refreshCatalog(force = true)
         }
     }
@@ -694,7 +871,7 @@ class SoundWaveViewModel(
                 )
             }
             try {
-                val path = withContext(Dispatchers.IO) { repository.downloadTrack(trackId) }
+                val path = withContext(ioDispatcher) { repository.downloadTrack(trackId) }
                 if (path.isNullOrBlank()) {
                     _uiState.update {
                         it.copy(snackbarMessage = "Скачать не удалось: пустой ответ")
@@ -723,12 +900,24 @@ class SoundWaveViewModel(
     }
 
     fun refreshDownloads() {
-        viewModelScope.launch {
-            val list = withContext(Dispatchers.IO) {
-                runCatching { repository.getDownloads() }.getOrDefault(emptyList())
+        downloadsJob?.cancel()
+        downloadsJob = viewModelScope.launch {
+            val list = try {
+                withContext(ioDispatcher) { repository.getDownloads() }.distinctBy { it.id }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _uiState.update { it.copy(snackbarMessage = "Не удалось прочитать список загрузок") }
+                return@launch
             }
             _uiState.update { state ->
                 val updatedMap = state.tracksById.toMutableMap()
+                val available = list.mapTo(hashSetOf()) { it.id }
+                for (removed in state.downloads) {
+                    if (removed.id !in available) {
+                        updatedMap[removed.id]?.let { updatedMap[removed.id] = it.copy(localPath = null) }
+                    }
+                }
                 for (dl in list) {
                     val existing = updatedMap[dl.id]
                     updatedMap[dl.id] = if (existing != null) {
@@ -755,7 +944,7 @@ class SoundWaveViewModel(
 
     fun deleteDownload(trackId: String) {
         viewModelScope.launch {
-            val ok = withContext(Dispatchers.IO) {
+            val ok = withContext(ioDispatcher) {
                 runCatching { repository.deleteDownload(trackId) }.getOrDefault(false)
             }
             if (ok) {
@@ -767,13 +956,16 @@ class SoundWaveViewModel(
                         snackbarMessage = "Скачанный трек удалён",
                     )
                 }
+                refreshDownloads()
+            } else {
+                _uiState.update { it.copy(snackbarMessage = "Не удалось удалить скачанный трек") }
             }
         }
     }
 
     fun exportDownloads() {
         viewModelScope.launch {
-            val count = withContext(Dispatchers.IO) {
+            val count = withContext(ioDispatcher) {
                 runCatching { repository.exportDownloads() }.getOrDefault(0)
             }
             val message = if (count > 0) {
@@ -788,12 +980,16 @@ class SoundWaveViewModel(
     fun createPlaylist(title: String) {
         val clean = title.trim()
         if (clean.isEmpty()) return
+        val epoch = accountEpoch
         viewModelScope.launch {
             val playlist = runCatching { repository.createPlaylist(clean) }.getOrNull()
+            if (epoch != accountEpoch) return@launch
             if (playlist != null) {
                 _uiState.update { state ->
                     state.copy(
-                        playlists = listOf(playlist) + state.playlists,
+                        playlists = listOf(playlist) + state.playlists.filterNot { it.id == playlist.id },
+                        activeTab = AppTab.LIBRARY,
+                        isLibrarySectionOpen = true,
                         librarySection = LibrarySection.PLAYLISTS,
                         snackbarMessage = "Плейлист «${playlist.title}» создан",
                     )
@@ -813,16 +1009,19 @@ class SoundWaveViewModel(
             _uiState.update { it.copy(snackbarMessage = "Очередь пуста") }
             return
         }
+        val epoch = accountEpoch
         viewModelScope.launch {
             val created = runCatching {
                 repository.createPlaylistWithTracks(clean, trackIds)
             }.getOrNull()
+            if (epoch != accountEpoch) return@launch
             if (created != null) {
                 val hydratedTracks = trackIds.mapNotNull { _uiState.value.tracksById[it] }
-                val uiPlaylist = if (created.tracks.isEmpty() && hydratedTracks.isNotEmpty()) {
+                val uiPlaylist = if ((created.tracks.isEmpty() || created.isPartial) && hydratedTracks.isNotEmpty()) {
                     created.copy(
                         trackIds = hydratedTracks.map { it.id },
                         tracks = hydratedTracks,
+                        isPartial = false,
                         subtitle = formatTrackCount(hydratedTracks.size),
                         artworkUrl = created.artworkUrl ?: hydratedTracks.firstOrNull()?.artworkUrl,
                     )
@@ -842,8 +1041,10 @@ class SoundWaveViewModel(
     }
 
     fun addTrackToPlaylist(playlistId: String, trackId: String) {
+        val epoch = accountEpoch
         viewModelScope.launch {
             val ok = runCatching { repository.addTrackToPlaylist(playlistId, trackId) }.getOrDefault(false)
+            if (epoch != accountEpoch) return@launch
             _uiState.update { state ->
                 val track = state.tracksById[trackId]
                 val updatedPlaylists = if (ok && track != null) {
@@ -872,8 +1073,10 @@ class SoundWaveViewModel(
     }
 
     fun removeTrackFromPlaylist(playlistId: String, trackId: String) {
+        val epoch = accountEpoch
         viewModelScope.launch {
             val ok = runCatching { repository.removeTrackFromPlaylist(playlistId, trackId) }.getOrDefault(false)
+            if (epoch != accountEpoch) return@launch
             _uiState.update { state ->
                 val updatedPlaylists = if (ok) {
                     state.playlists.map { pl ->
@@ -900,21 +1103,45 @@ class SoundWaveViewModel(
     }
 
     private fun loadComments(trackId: String?) {
-        if (trackId == null || _uiState.value.commentsByTrack.containsKey(trackId)) return
+        val state = _uiState.value
+        if (trackId == null || (trackId in state.commentsByTrack && trackId !in state.failedCommentLoads)) return
+        val epoch = accountEpoch
+        val key = epoch to trackId
+        if (!commentsLoading.add(key)) return
+        _uiState.update { it.copy(failedCommentLoads = it.failedCommentLoads - trackId) }
         viewModelScope.launch {
-            val comments = withContext(Dispatchers.IO) {
-                runCatching { repository.getCommentsForTrack(trackId) }.getOrDefault(emptyList())
-            }
-            _uiState.update { state ->
-                val track = state.tracksById[trackId]
-                state.copy(
-                    commentsByTrack = state.commentsByTrack + (trackId to comments),
-                    tracksById = if (track == null) state.tracksById else {
-                        state.tracksById + (trackId to track.copy(commentsCount = maxOf(track.commentsCount, comments.size)))
-                    },
-                )
+            try {
+                val comments = withContext(ioDispatcher) { repository.getCommentsForTrack(trackId) }
+                if (epoch != accountEpoch) return@launch
+                _uiState.update { state ->
+                    // Keep comments posted while the first page was in flight.
+                    val merged = (state.commentsByTrack[trackId].orEmpty() + comments).distinctBy { it.id }
+                    state.withComments(trackId, merged)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (epoch == accountEpoch) {
+                    _uiState.update { it.copy(failedCommentLoads = it.failedCommentLoads + trackId) }
+                }
+            } finally {
+                commentsLoading.remove(key)
             }
         }
+    }
+
+    private fun SoundWaveUiState.withComments(
+        trackId: String,
+        rows: List<TimedComment>,
+        delta: Int = 0,
+    ): SoundWaveUiState {
+        val track = tracksById[trackId] ?: return this
+        // The API returns a page of comments, while commentsCount covers the entire track.
+        val total = maxOf(rows.size, track.commentsCount + delta)
+        return copy(
+            commentsByTrack = commentsByTrack + (trackId to rows),
+            tracksById = tracksById + (trackId to track.copy(commentsCount = total)),
+        )
     }
 
     @OptIn(UnstableApi::class)
@@ -927,15 +1154,33 @@ class SoundWaveViewModel(
         AudioDspController.setReplayGainEnabled(enabled)
     }
 
-    private fun startPlayback(trackId: String, positionMs: Long = 0L) {
+    private fun cancelPendingPlayback() {
         playbackJob?.cancel()
+        playlistPlaybackJob?.cancel()
+        radioJob?.cancel()
+        waitingForRadio = false
+        prefetchJob?.cancel()
+    }
+
+    private fun resetPlayback() {
+        cancelPendingPlayback()
+        val wasPrepared = hasPreparedMedia
+        hasPreparedMedia = false
+        if (wasPrepared) player.stop()
+        _playbackPositionMs.value = 0L
+    }
+
+    private fun startPlayback(trackId: String, positionMs: Long = 0L) {
+        resetPlayback()
+        queueEdited = true
         _playbackPositionMs.value = positionMs
+        _uiState.update { it.copy(isPlaying = true, positionMs = positionMs) }
         _uiState.value.tracksById[trackId]?.let { PlaybackCommandBridge.notifyLikedState(it.isLiked) }
         loadComments(trackId)
 
         playbackJob = viewModelScope.launch {
             val localPath = _uiState.value.tracksById[trackId]?.localPath
-            val url = withContext(Dispatchers.IO) {
+            val url = withContext(ioDispatcher) {
                 val localFile = localPath?.let(::File)?.takeIf { it.isFile && it.length() > 0L }
                 if (localFile != null) {
                     runCatching { android.net.Uri.fromFile(localFile).toString() }
@@ -943,12 +1188,15 @@ class SoundWaveViewModel(
                 } else {
                     try {
                         repository.getStreamUrl(trackId)
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (error: Exception) {
-                        android.util.Log.e("SoundWave", "stream resolve failed for $trackId", error)
+                        android.util.Log.e("SoundWave", "stream resolve failed for $trackId")
                         null
                     }
                 }
             }
+            currentCoroutineContext().ensureActive()
             if (url.isNullOrBlank()) {
                 _uiState.update {
                     it.copy(isPlaying = false, snackbarMessage = "Поток недоступен для этого трека")
@@ -958,20 +1206,23 @@ class SoundWaveViewModel(
             val lab = _uiState.value.audioLab
             val track = _uiState.value.tracksById[trackId]
             player.setSpeed(lab.playbackSpeed, if (lab.pitchLock) 1f else lab.playbackSpeed)
-            crossfadeStartFromZero = positionMs == 0L
+            // The user can scrub while the stream URL is still being resolved.
+            val startPosition = _playbackPositionMs.value
+            crossfadeStartFromZero = startPosition == 0L
             val startVolume = if (lab.crossfadeSeconds > 0 && crossfadeStartFromZero) 0f else 1f
             setPlayerVolume(startVolume)
             applyDspEqualizer(lab.eqEnabled, lab.eqBandsDb)
             applyDspReplayGain(lab.replayGainEnabled)
+            hasPreparedMedia = true
             player.play(
                 url = url,
-                positionMs = positionMs,
+                positionMs = startPosition,
                 playWhenReady = true,
                 title = track?.title,
                 artist = track?.artist,
                 artworkUrl = track?.artworkUrl,
             )
-            hasPreparedMedia = true
+            if (!hasPreparedMedia) return@launch
             prefetchNextTrack()
             replenishAutoplayRadioIfLow(trackId)
         }
@@ -981,7 +1232,7 @@ class SoundWaveViewModel(
     private fun prefetchNextTrack() {
         val nextId = _uiState.value.queueTrackIds.firstOrNull() ?: return
         prefetchJob?.cancel()
-        prefetchJob = viewModelScope.launch(Dispatchers.IO) {
+        prefetchJob = viewModelScope.launch(ioDispatcher) {
             delay(1_200L)
             repository.prefetchStreamUrl(nextId)
         }
@@ -990,20 +1241,20 @@ class SoundWaveViewModel(
     /** When Autoplay Radio is enabled and the queue is nearly empty, fetch SoundCloud related tracks. */
     private fun replenishAutoplayRadioIfLow(seedTrackId: String) {
         val state = _uiState.value
-        if (!state.autoplayRadio || state.queueTrackIds.size >= 2) return
+        if (!state.autoplayRadio || state.repeatMode != RepeatMode.OFF || state.queueTrackIds.size >= 2) return
         radioJob?.cancel()
         radioJob = viewModelScope.launch {
-            val related = withContext(Dispatchers.IO) {
+            val related = withContext(ioDispatcher) {
                 runCatching { repository.getRelatedTracks(seedTrackId) }.getOrDefault(emptyList())
             }
             if (related.isEmpty()) return@launch
             _uiState.update { s ->
-                if (!s.autoplayRadio) return@update s
+                if (!s.autoplayRadio || s.repeatMode != RepeatMode.OFF || s.currentTrackId != seedTrackId) return@update s
                 val seen = (s.historyTrackIds + s.queueTrackIds + listOfNotNull(s.currentTrackId)).toHashSet()
                 val fresh = related.filter { it.id !in seen }
                 if (fresh.isEmpty()) return@update s
                 s.copy(
-                    tracksById = s.tracksById + fresh.associateBy { it.id },
+                    tracksById = s.mergeTracks(fresh),
                     queueTrackIds = (s.queueTrackIds + fresh.map { it.id }).distinct(),
                 )
             }
@@ -1035,7 +1286,9 @@ class SoundWaveViewModel(
     }
 
     fun selectTab(tab: AppTab) {
-        _uiState.update { it.copy(activeTab = tab, selectedPlaylistId = null) }
+        _uiState.update {
+            it.copy(activeTab = tab, selectedPlaylistId = null, isLibrarySectionOpen = false)
+        }
     }
 
     /** Opens a full-screen artist profile and loads their public catalog. */
@@ -1058,8 +1311,10 @@ class SoundWaveViewModel(
     }
 
     fun openMyProfile() {
+        val epoch = accountEpoch
         viewModelScope.launch {
             val artist = runCatching { repository.getCurrentArtist() }.getOrNull() ?: return@launch
+            if (epoch != accountEpoch) return@launch
             _uiState.update { state ->
                 state.copy(artists = (state.artists + artist).distinctBy { it.id })
             }
@@ -1082,13 +1337,13 @@ class SoundWaveViewModel(
         }
         artistLoadJob = viewModelScope.launch {
             val (profile, tracks, playlists) = coroutineScope {
-                val profileDef = async(Dispatchers.IO) {
+                val profileDef = async(ioDispatcher) {
                     runCatching { repository.getArtistProfile(artistId) }.getOrNull()
                 }
-                val tracksDef = async(Dispatchers.IO) {
+                val tracksDef = async(ioDispatcher) {
                     runCatching { repository.getArtistTracks(artistId) }.getOrDefault(emptyList())
                 }
-                val playlistsDef = async(Dispatchers.IO) {
+                val playlistsDef = async(ioDispatcher) {
                     runCatching { repository.getArtistPlaylists(artistId) }.getOrDefault(emptyList())
                 }
                 Triple(profileDef.await(), tracksDef.await(), playlistsDef.await())
@@ -1106,7 +1361,7 @@ class SoundWaveViewModel(
                     artistTracks = tracks,
                     artistPlaylists = playlists,
                     isArtistLoading = false,
-                    tracksById = state.tracksById + tracks.associateBy { it.id },
+                    tracksById = state.mergeTracks(tracks),
                 )
             }
         }
@@ -1127,42 +1382,36 @@ class SoundWaveViewModel(
 
     fun toggleFollowArtist() {
         val artist = _uiState.value.selectedArtist ?: return
+        val epoch = accountEpoch
+        val key = epoch to artist.id
+        if (!pendingFollows.add(key)) return
         val target = !artist.isFollowing
-        _uiState.update { state ->
-            state.copy(
-                selectedArtist = artist.copy(isFollowing = target),
-                artists = state.artists.map { if (it.id == artist.id) it.copy(isFollowing = target) else it },
-            )
-        }
         viewModelScope.launch {
-            runCatching { repository.setFollowing(artist.id, target) }
-                .onSuccess {
-                    _uiState.update { state ->
-                        state.copy(
-                            snackbarMessage = if (target) {
-                                "Вы подписались на ${artist.name}"
-                            } else {
-                                "Вы отписались от ${artist.name}"
-                            },
-                        )
-                    }
+            try {
+                val confirmed = runCatching { repository.setFollowing(artist.id, target) }.getOrNull()
+                if (epoch != accountEpoch) return@launch
+                val following = confirmed ?: artist.isFollowing
+                followEdits[artist.id] = following
+                _uiState.update { state ->
+                    fun update(item: ArtistSummary) =
+                        if (item.id == artist.id) item.copy(isFollowing = following) else item
+                    val artists = if (state.artists.none { it.id == artist.id } && following) {
+                        state.artists + artist.copy(isFollowing = true)
+                    } else state.artists.map(::update)
+                    state.copy(
+                        selectedArtist = state.selectedArtist?.let(::update),
+                        artists = artists,
+                        remoteSearchArtists = state.remoteSearchArtists.map(::update),
+                        snackbarMessage = when {
+                            confirmed != target -> "Подписка не сохранилась"
+                            following -> "Вы подписались на ${artist.name}"
+                            else -> "Вы отписались от ${artist.name}"
+                        },
+                    )
                 }
-                .onFailure { error ->
-                    android.util.Log.e("SoundWave", "follow failed", error)
-                    _uiState.update { state ->
-                        state.copy(
-                            selectedArtist = if (state.selectedArtist?.id == artist.id) {
-                                state.selectedArtist.copy(isFollowing = !target)
-                            } else {
-                                state.selectedArtist
-                            },
-                            artists = state.artists.map {
-                                if (it.id == artist.id) it.copy(isFollowing = !target) else it
-                            },
-                            snackbarMessage = "Подписка не сохранилась",
-                        )
-                    }
-                }
+            } finally {
+                pendingFollows.remove(key)
+            }
         }
     }
 
@@ -1176,7 +1425,7 @@ class SoundWaveViewModel(
             val newQueue = if (queue != null) {
                 val idx = queue.indexOf(trackId)
                 val sliced = if (idx >= 0) queue.drop(idx + 1) else queue
-                sliced.filterNot { it == trackId }.distinct()
+                sliced.filter { it != trackId && it in state.tracksById }.distinct()
             } else {
                 state.queueTrackIds.filterNot { it == trackId }
             }
@@ -1194,34 +1443,33 @@ class SoundWaveViewModel(
 
     fun playPlaylist(playlistId: String) {
         val state = _uiState.value
-        val playlist = state.playlists.firstOrNull { it.id == playlistId }
-            ?: state.artistPlaylists.firstOrNull { it.id == playlistId }
-            ?: state.remoteSearchPlaylists.firstOrNull { it.id == playlistId }
-            ?: return
-        if (playlist.tracks.isNotEmpty()) {
+        val playlist = state.findPlaylist(playlistId) ?: return
+        if (!playlist.isPartial && playlist.tracks.isNotEmpty()) {
             _uiState.update { s ->
-                s.copy(tracksById = s.tracksById + playlist.tracks.associateBy { it.id })
+                s.copy(tracksById = s.mergeTracks(playlist.tracks))
             }
-            val ids = playlist.tracks.map { it.id }
+            val ids = playlist.tracks.map { it.id }.distinct()
             playTrack(ids.first(), ids.drop(1))
             _uiState.update { it.copy(snackbarMessage = "Воспроизведение: ${playlist.title}") }
             return
         }
         val knownIds = playlist.trackIds.filter { state.tracksById.containsKey(it) }
-        if (knownIds.isNotEmpty()) {
+        if (!playlist.isPartial && knownIds.isNotEmpty() && knownIds.size == playlist.trackIds.size) {
             playTrack(knownIds.first(), knownIds.drop(1))
             _uiState.update { it.copy(snackbarMessage = "Воспроизведение: ${playlist.title}") }
             return
         }
-        // Playlist arrived without inlined tracks (e.g. from search); hydrate first.
-        viewModelScope.launch {
+        // Only the most recent playback request may take over the player.
+        playlistPlaybackJob?.cancel()
+        playlistPlaybackJob = viewModelScope.launch {
             val full = runCatching { repository.getPlaylist(playlistId) }.getOrNull()
+            currentCoroutineContext().ensureActive()
             if (full == null || full.tracks.isEmpty()) {
                 _uiState.update { it.copy(snackbarMessage = "В плейлисте нет доступных треков") }
                 return@launch
             }
             _uiState.update { s -> s.replacePlaylistInPlace(playlistId, full) }
-            val ids = full.tracks.map { it.id }
+            val ids = full.tracks.map { it.id }.distinct()
             playTrack(ids.first(), ids.drop(1))
             _uiState.update { it.copy(snackbarMessage = "Воспроизведение: ${full.title}") }
         }
@@ -1229,16 +1477,13 @@ class SoundWaveViewModel(
 
     fun openPlaylist(playlistId: String) {
         val state = _uiState.value
-        val playlist = state.playlists.firstOrNull { it.id == playlistId }
-            ?: state.artistPlaylists.firstOrNull { it.id == playlistId }
-            ?: state.remoteSearchPlaylists.firstOrNull { it.id == playlistId }
-            ?: return
+        val playlist = state.findPlaylist(playlistId) ?: return
         playlistLoadJob?.cancel()
-        val needsHydration = playlist.tracks.isEmpty()
+        val needsHydration = playlist.isPartial || playlist.tracks.isEmpty()
         _uiState.update { s ->
             s.copy(
                 tracksById = if (playlist.tracks.isNotEmpty()) {
-                    s.tracksById + playlist.tracks.associateBy { it.id }
+                    s.mergeTracks(playlist.tracks)
                 } else {
                     s.tracksById
                 },
@@ -1262,10 +1507,11 @@ class SoundWaveViewModel(
     }
 
     private fun SoundWaveUiState.replacePlaylistInPlace(playlistId: String, full: Playlist): SoundWaveUiState = copy(
-        tracksById = tracksById + full.tracks.associateBy { it.id },
+        tracksById = mergeTracks(full.tracks),
         playlists = playlists.map { if (it.id == playlistId) full else it },
         artistPlaylists = artistPlaylists.map { if (it.id == playlistId) full else it },
         remoteSearchPlaylists = remoteSearchPlaylists.map { if (it.id == playlistId) full else it },
+        homeFeed = homeFeed.copy(stations = homeFeed.stations.map { if (it.id == playlistId) full else it }),
     )
 
     fun closePlaylist() {
@@ -1277,7 +1523,7 @@ class SoundWaveViewModel(
         val state = _uiState.value
         if (state.isPlaying) {
             // Cancel any in-flight stream resolution so playback cannot start after Pause.
-            playbackJob?.cancel()
+            cancelPendingPlayback()
             player.pause()
             _uiState.update { it.copy(isPlaying = false, positionMs = _playbackPositionMs.value) }
         } else {
@@ -1285,15 +1531,15 @@ class SoundWaveViewModel(
             if (!hasPreparedMedia) {
                 startPlayback(currentId, _playbackPositionMs.value)
             } else {
+                _uiState.update { it.copy(isPlaying = true) }
                 player.resume()
             }
-            _uiState.update { it.copy(isPlaying = true) }
         }
     }
 
     fun seekTo(positionMs: Long) {
         val max = _uiState.value.currentTrack?.durationMs ?: return
-        val clamped = positionMs.coerceIn(0L, max)
+        val clamped = positionMs.coerceIn(0L, max.coerceAtLeast(0L))
         crossfadeStartFromZero = false
         _playbackPositionMs.value = clamped
         if (hasPreparedMedia) {
@@ -1308,13 +1554,21 @@ class SoundWaveViewModel(
     }
 
     fun skipNext() {
+        queueEdited = true
+        resetPlayback()
         var nextId: String? = null
         var needRelatedRadioSeed: String? = null
         var updatedHistory: List<String>? = null
         _uiState.update { state ->
-            if (state.queueTrackIds.isEmpty() && state.autoplayRadio && state.currentTrackId != null) {
-                needRelatedRadioSeed = state.currentTrackId
-                return@update state
+            if (state.queueTrackIds.isEmpty() && state.currentTrackId != null) {
+                if (state.repeatMode == RepeatMode.ALL) {
+                    nextId = state.currentTrackId
+                    return@update state.copy(isPlaying = true, positionMs = 0L)
+                }
+                if (state.autoplayRadio) {
+                    needRelatedRadioSeed = state.currentTrackId
+                    return@update state.copy(isPlaying = true, positionMs = 0L)
+                }
             }
             val next = advanceToNextTrack(state)
             nextId = next.currentTrackId.takeIf { next.isPlaying }
@@ -1329,19 +1583,25 @@ class SoundWaveViewModel(
         if (seed != null) {
             // Queue is empty with Autoplay Radio enabled: fetch real related tracks first,
             // falling back to local catalog tracks if offline or empty.
-            radioJob?.cancel()
+            waitingForRadio = true
             radioJob = viewModelScope.launch {
-                val related = withContext(Dispatchers.IO) {
+                val related = withContext(ioDispatcher) {
                     runCatching { repository.getRelatedTracks(seed) }.getOrDefault(emptyList())
                 }
+                currentCoroutineContext().ensureActive()
+                waitingForRadio = false
                 val currentState = _uiState.value
+                if (currentState.queueTrackIds.isNotEmpty()) {
+                    skipNext()
+                    return@launch
+                }
                 val recent = currentState.historyTrackIds.toHashSet()
                 val picked = related.filter { it.id != seed && it.id !in recent }
                     .ifEmpty { related.filter { it.id != seed } }
                 val first = picked.firstOrNull()
                 if (first != null) {
                     _uiState.update { s ->
-                        s.copy(tracksById = s.tracksById + picked.associateBy { it.id })
+                        s.copy(tracksById = s.mergeTracks(picked))
                     }
                     playTrack(first.id, picked.drop(1).map { it.id })
                 } else {
@@ -1361,6 +1621,8 @@ class SoundWaveViewModel(
     }
 
     fun skipPrevious() {
+        cancelRadio()
+        playlistPlaybackJob?.cancel()
         val state = _uiState.value
         if (_playbackPositionMs.value > 4_000L) {
             _playbackPositionMs.value = 0L
@@ -1414,20 +1676,6 @@ class SoundWaveViewModel(
             )
         }
 
-        if (state.autoplayRadio) {
-            val recent = state.historyTrackIds.toHashSet()
-            val candidate = state.tracksById.keys.firstOrNull { it != state.currentTrackId && it !in recent }
-                ?: state.tracksById.keys.firstOrNull { it != state.currentTrackId }
-            if (candidate != null) {
-                val newHistory = (listOf(candidate) + state.historyTrackIds.filterNot { it == candidate }).take(30)
-                return state.copy(
-                    currentTrackId = candidate,
-                    historyTrackIds = newHistory,
-                    positionMs = 0L,
-                    isPlaying = true,
-                )
-            }
-        }
         return state.copy(isPlaying = false, positionMs = 0L)
     }
 
@@ -1449,67 +1697,137 @@ class SoundWaveViewModel(
     }
 
     fun toggleLike(trackId: String) {
-        val original = _uiState.value.tracksById[trackId] ?: return
-        val nextLiked = !original.isLiked
-        val delta = if (nextLiked) 1L else -1L
+        val state = _uiState.value
+        val track = state.tracksById[trackId] ?: return
+        val epoch = accountEpoch
+        val owner = favoritesOwner
+        if (owner == null) {
+            _uiState.update { it.copy(snackbarMessage = "Избранное пока недоступно") }
+            return
+        }
+        val key = epoch to trackId
+        if (!pendingLikes.add(key)) return
+        viewModelScope.launch {
+            try {
+                if (trackId in state.localLikeIds) {
+                    saveLocalFavorite(owner, epoch, track, add = false, reason = null)
+                    return@launch
+                }
+                val desired = !track.isLiked
+                val failure = if (owner == GUEST) {
+                    "Нет входа в аккаунт"
+                } else {
+                    try {
+                        if (repository.setLiked(trackId, desired) == desired) null else "SoundCloud отклонил изменение"
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: SoundCloudStatusException) {
+                        when {
+                            e.captcha -> "SoundCloud требует CAPTCHA (403)"
+                            e.status == 401 -> "Нужен вход в SoundCloud (401)"
+                            else -> "SoundCloud отказал (${e.status})"
+                        }
+                    } catch (_: IOException) {
+                        "Нет связи с SoundCloud"
+                    } catch (_: Exception) {
+                        "SoundCloud не подтвердил изменение"
+                    }
+                }
+                if (epoch != accountEpoch) return@launch
+                when {
+                    failure == null -> updateFavorite(trackId, desired, local = false, changeCount = true)
+                    desired -> saveLocalFavorite(owner, epoch, track, add = true, reason = failure)
+                    else -> likeNotice(track, "$failure. Лайк не снят")
+                }
+            } finally {
+                pendingLikes.remove(key)
+            }
+        }
+    }
+
+    private fun likeNotice(track: Track, message: String) {
+        val url = track.permalinkUrl?.takeIf { it.startsWith("https://soundcloud.com/") }
+        _uiState.update { it.copy(snackbarMessage = message, likeNotice = message to url) }
+    }
+
+    private suspend fun saveLocalFavorite(
+        owner: String,
+        epoch: Long,
+        track: Track,
+        add: Boolean,
+        reason: String?,
+    ) = favoritesMutex.withLock {
+        if (epoch != accountEpoch) return@withLock
+        val state = _uiState.value
+        val ids = if (add) setOf(track.id) + state.localLikeIds else state.localLikeIds - track.id
+        val saved = ids.mapNotNull { state.tracksById[it] }
+        try {
+            checkNotNull(favorites).write(owner, saved)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            if (epoch == accountEpoch) {
+                val message = if (add) "$reason. Не удалось сохранить на устройстве" else "Не удалось удалить с устройства"
+                likeNotice(track, message)
+            }
+            return@withLock
+        }
+        if (epoch != accountEpoch) return@withLock
+        updateFavorite(track.id, liked = add, local = add, changeCount = false)
+        if (add) {
+            likeNotice(track, "$reason. Только на устройстве")
+        } else {
+            _uiState.update { it.copy(snackbarMessage = "Удалено из избранного на устройстве", likeNotice = null) }
+        }
+    }
+
+    private fun updateFavorite(trackId: String, liked: Boolean, local: Boolean, changeCount: Boolean) {
+        likeEdits[trackId] = liked
+        val delta = if (!changeCount) 0L else if (liked) 1L else -1L
         _uiState.update { state ->
             val current = state.tracksById[trackId] ?: return@update state
             state.copy(
                 tracksById = state.tracksById + (trackId to current.copy(
-                    isLiked = nextLiked,
+                    isLiked = liked,
                     likesCount = (current.likesCount + delta).coerceAtLeast(0L),
                 )),
+                localLikeIds = if (local) setOf(trackId) + state.localLikeIds else state.localLikeIds - trackId,
             )
         }
-        if (_uiState.value.currentTrackId == trackId) {
-            PlaybackCommandBridge.notifyLikedState(nextLiked)
-        }
-        viewModelScope.launch {
-            runCatching { repository.setLiked(trackId, nextLiked) }
-                .onFailure {
-                    android.util.Log.e("SoundWave", "like failed: $trackId -> $nextLiked", it)
-                    _uiState.update { state ->
-                        val current = state.tracksById[trackId] ?: return@update state
-                        state.copy(
-                            tracksById = state.tracksById + (trackId to current.copy(
-                                isLiked = !nextLiked,
-                                likesCount = (current.likesCount - delta).coerceAtLeast(0L),
-                            )),
-                            snackbarMessage = "Лайк не сохранился",
-                        )
-                    }
-                    if (_uiState.value.currentTrackId == trackId) {
-                        PlaybackCommandBridge.notifyLikedState(!nextLiked)
-                    }
-                }
-        }
+        if (_uiState.value.currentTrackId == trackId) PlaybackCommandBridge.notifyLikedState(liked)
     }
 
     fun toggleRepost(trackId: String) {
         val original = _uiState.value.tracksById[trackId] ?: return
-        val nextRepost = !original.isReposted
-        _uiState.update { state ->
-            val current = state.tracksById[trackId] ?: return@update state
-            state.copy(
-                tracksById = state.tracksById + (trackId to current.copy(isReposted = nextRepost)),
-                snackbarMessage = if (nextRepost) "Репост добавлен в твой профиль" else "Репост убран",
-            )
-        }
+        val epoch = accountEpoch
+        val key = epoch to trackId
+        if (!pendingReposts.add(key)) return
+        val target = !original.isReposted
         viewModelScope.launch {
-            runCatching { repository.setReposted(trackId, nextRepost) }
-                .onFailure {
-                    _uiState.update { state ->
-                        val current = state.tracksById[trackId] ?: return@update state
-                        state.copy(
-                            tracksById = state.tracksById + (trackId to current.copy(isReposted = !nextRepost)),
-                            snackbarMessage = "Репост не сохранился",
-                        )
-                    }
+            try {
+                val confirmed = runCatching { repository.setReposted(trackId, target) }.getOrNull()
+                if (epoch != accountEpoch) return@launch
+                val reposted = confirmed ?: original.isReposted
+                repostEdits[trackId] = reposted
+                _uiState.update { state ->
+                    val current = state.tracksById[trackId] ?: return@update state
+                    state.copy(
+                        tracksById = state.tracksById + (trackId to current.copy(isReposted = reposted)),
+                        snackbarMessage = when {
+                            confirmed != target -> "Репост не сохранился"
+                            reposted -> "Репост добавлен в твой профиль"
+                            else -> "Репост убран"
+                        },
+                    )
                 }
+            } finally {
+                pendingReposts.remove(key)
+            }
         }
     }
 
     fun addToQueueNext(trackId: String) {
+        queueEdited = true
         _uiState.update { state ->
             val track = state.tracksById[trackId] ?: return@update state
             val cleaned = state.queueTrackIds.filterNot { it == trackId }
@@ -1522,6 +1840,7 @@ class SoundWaveViewModel(
     }
 
     fun moveQueueItem(index: Int, delta: Int) {
+        queueEdited = true
         _uiState.update { state ->
             val target = index + delta
             if (index !in state.queueTrackIds.indices || target !in state.queueTrackIds.indices) {
@@ -1535,6 +1854,7 @@ class SoundWaveViewModel(
     }
 
     fun removeFromQueue(index: Int) {
+        queueEdited = true
         _uiState.update { state ->
             if (index !in state.queueTrackIds.indices) return@update state
             val mutable = state.queueTrackIds.toMutableList()
@@ -1544,10 +1864,22 @@ class SoundWaveViewModel(
     }
 
     fun clearQueue() {
+        queueEdited = true
+        cancelRadio()
+        prefetchJob?.cancel()
         _uiState.update { it.copy(queueTrackIds = emptyList(), snackbarMessage = "Очередь очищена") }
     }
 
+    private fun cancelRadio() {
+        radioJob?.cancel()
+        if (waitingForRadio) {
+            waitingForRadio = false
+            _uiState.update { it.copy(isPlaying = false) }
+        }
+    }
+
     fun toggleAutoplayRadio() {
+        if (_uiState.value.autoplayRadio) cancelRadio()
         _uiState.update { state ->
             state.copy(autoplayRadio = !state.autoplayRadio).also(::persistPlaybackPrefs)
         }
@@ -1614,29 +1946,16 @@ class SoundWaveViewModel(
             )
         }
         searchJob = viewModelScope.launch {
-            runCatching { withContext(Dispatchers.IO) { repository.search(clean) } }
+            runCatching { withContext(ioDispatcher) { repository.search(clean) } }
                 .onSuccess { results ->
                     _uiState.update { state ->
                         if (state.searchQuery.trim() != clean) return@update state
-                        val mergedTracks = LinkedHashMap(state.tracksById)
-                        for (track in results.tracks) {
-                            val existing = mergedTracks[track.id]
-                            mergedTracks[track.id] = if (existing != null) {
-                                track.copy(
-                                    isLiked = existing.isLiked || track.isLiked,
-                                    isReposted = existing.isReposted || track.isReposted,
-                                    localPath = existing.localPath ?: track.localPath,
-                                )
-                            } else {
-                                track
-                            }
-                        }
                         state.copy(
-                            tracksById = mergedTracks,
+                            tracksById = state.mergeTracks(results.tracks),
                             artists = (state.artists + results.artists).distinctBy { it.id },
-                            remoteSearchTrackIds = results.tracks.map { it.id },
-                            remoteSearchArtists = results.artists,
-                            remoteSearchPlaylists = results.playlists,
+                            remoteSearchTrackIds = results.tracks.map { it.id }.distinct(),
+                            remoteSearchArtists = results.artists.distinctBy { it.id },
+                            remoteSearchPlaylists = results.playlists.distinctBy { it.id },
                             isSearching = false,
                             searchCompletedQuery = clean,
                             searchError = null,
@@ -1673,7 +1992,11 @@ class SoundWaveViewModel(
     }
 
     fun setLibrarySection(section: LibrarySection) {
-        _uiState.update { it.copy(librarySection = section) }
+        _uiState.update { it.copy(librarySection = section, isLibrarySectionOpen = true) }
+    }
+
+    fun closeLibrarySection() {
+        _uiState.update { it.copy(isLibrarySectionOpen = false) }
     }
 
     fun setLibrarySort(sort: LibrarySort) {
@@ -1806,7 +2129,7 @@ class SoundWaveViewModel(
                     val remainingSec = ((deadline - SystemClock.elapsedRealtime() + 999L) / 1000L).toInt()
                     if (remainingSec <= 0) {
                         sleepTimerDeadlineMs = null
-                        playbackJob?.cancel()
+                        cancelPendingPlayback()
                         player.pause()
                         _uiState.update {
                             it.copy(
@@ -1838,7 +2161,8 @@ class SoundWaveViewModel(
         val trackId = current.currentTrackId ?: return
         if (!current.tracksById.containsKey(trackId)) return
         val timestamp = _playbackPositionMs.value
-        val tempId = "local_${System.currentTimeMillis()}"
+        val epoch = accountEpoch
+        val tempId = "local_${++commentSequence}"
         val optimistic = TimedComment(
             id = tempId,
             trackId = trackId,
@@ -1849,45 +2173,18 @@ class SoundWaveViewModel(
             avatarColor = Color(0xFFFF5500),
         )
         _uiState.update { state ->
-            val updatedList = (state.commentsByTrack[trackId].orEmpty() + optimistic)
-                .sortedBy { it.timestampMs }
-            val latestTrack = state.tracksById[trackId]
-            state.copy(
-                commentsByTrack = state.commentsByTrack + (trackId to updatedList),
-                tracksById = if (latestTrack != null) {
-                    state.tracksById + (trackId to latestTrack.copy(commentsCount = updatedList.size))
-                } else {
-                    state.tracksById
-                },
-            )
+            state.withComments(trackId, state.commentsByTrack[trackId].orEmpty() + optimistic, delta = 1)
         }
         viewModelScope.launch {
             val saved = runCatching { repository.postComment(trackId, clean, timestamp) }.getOrNull()
+            if (epoch != accountEpoch) return@launch
             _uiState.update { state ->
-                val existing = state.commentsByTrack[trackId].orEmpty()
-                val latestTrack = state.tracksById[trackId]
+                val rows = state.commentsByTrack[trackId].orEmpty().filterNot { it.id == tempId }
                 if (saved != null) {
-                    val updated = existing.map { if (it.id == tempId) saved else it }
-                        .sortedBy { it.timestampMs }
-                    state.copy(
-                        commentsByTrack = state.commentsByTrack + (trackId to updated),
-                        tracksById = if (latestTrack != null) {
-                            state.tracksById + (trackId to latestTrack.copy(commentsCount = updated.size))
-                        } else {
-                            state.tracksById
-                        },
-                    )
+                    state.withComments(trackId, (rows + saved).distinctBy { it.id })
                 } else {
-                    val updated = existing.filterNot { it.id == tempId }
-                    state.copy(
-                        commentsByTrack = state.commentsByTrack + (trackId to updated),
-                        tracksById = if (latestTrack != null) {
-                            state.tracksById + (trackId to latestTrack.copy(commentsCount = updated.size))
-                        } else {
-                            state.tracksById
-                        },
-                        snackbarMessage = "Комментарий не отправлен — нужен вход в аккаунт",
-                    )
+                    state.withComments(trackId, rows, delta = -1)
+                        .copy(snackbarMessage = "Не удалось отправить комментарий")
                 }
             }
         }
@@ -1903,7 +2200,8 @@ class SoundWaveViewModel(
                     .put("id", t.id)
                     .put("title", t.title)
                     .put("artist", t.artist)
-                    .put("duration_ms", t.durationMs),
+                    .put("duration_ms", t.durationMs)
+                    .put("device_only", t.id in state.localLikeIds),
             )
         }
         val playlistsJson = JSONArray()
@@ -1926,10 +2224,11 @@ class SoundWaveViewModel(
     }
 
     fun clearSnackbar() {
-        _uiState.update { it.copy(snackbarMessage = null) }
+        _uiState.update { it.copy(snackbarMessage = null, likeNotice = null) }
     }
 
     private companion object {
+        const val GUEST = "guest"
         const val UI_PREFS = "sc_ui_prefs"
         const val KEY_RECENT_SEARCHES = "recent_searches"
         const val KEY_HISTORY_IDS = "history_track_ids"

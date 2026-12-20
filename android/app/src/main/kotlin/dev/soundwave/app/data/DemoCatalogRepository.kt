@@ -426,12 +426,12 @@ class DemoCatalogRepository : CatalogRepository {
     )
 
     private val artists: List<ArtistSummary> = listOf(
-        ArtistSummary("a1", "KROWN", "@krown_audio", "148K подписчиков", true, Color(0xFFFF5500)),
-        ArtistSummary("a2", "SORA // 04", "@sora04", "62K подписчиков", true, Color(0xFF38BDF8)),
-        ArtistSummary("a3", "DUSK99", "@dusk99", "310K подписчиков", true, Color(0xFFF59E0B)),
-        ArtistSummary("a4", "mira.wav", "@mirawav", "29K подписчиков", false, Color(0xFFF43F5E)),
-        ArtistSummary("a5", "NORDIC TAPE", "@nordictape", "51K подписчиков", false, Color(0xFF34D399)),
-        ArtistSummary("a6", "Hertz & Vale", "@hertzvale", "94K подписчиков", true, Color(0xFF818CF8)),
+        ArtistSummary("a1", "KROWN", "@krown_audio", "148K", true, Color(0xFFFF5500)),
+        ArtistSummary("a2", "SORA // 04", "@sora04", "62K", true, Color(0xFF38BDF8)),
+        ArtistSummary("a3", "DUSK99", "@dusk99", "310K", true, Color(0xFFF59E0B)),
+        ArtistSummary("a4", "mira.wav", "@mirawav", "29K", false, Color(0xFFF43F5E)),
+        ArtistSummary("a5", "NORDIC TAPE", "@nordictape", "51K", false, Color(0xFF34D399)),
+        ArtistSummary("a6", "Hertz & Vale", "@hertzvale", "94K", true, Color(0xFF818CF8)),
     )
 
     private val genres: List<GenreTile> = listOf(

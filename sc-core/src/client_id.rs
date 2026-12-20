@@ -86,6 +86,13 @@ impl ClientIdSource {
         *self.cache.write().await = None;
     }
 
+    pub(crate) async fn invalidate_if_current(&self, rejected: &str) {
+        let mut cache = self.cache.write().await;
+        if cache.as_ref().is_some_and(|id| id.value == rejected) {
+            *cache = None;
+        }
+    }
+
     /// Pull every bundle of the first page that answers and scan for the id.
     pub async fn harvest(&self) -> Result<String> {
         let http = self.http.clone();

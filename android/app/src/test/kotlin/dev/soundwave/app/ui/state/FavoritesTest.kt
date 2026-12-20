@@ -1,0 +1,176 @@
+package dev.soundwave.app.ui.state
+
+import dev.soundwave.app.data.DemoCatalogRepository
+import dev.soundwave.app.data.DeviceFavorites
+import dev.soundwave.app.data.SoundCloudStatusException
+import dev.soundwave.app.domain.CatalogRepository
+import dev.soundwave.app.domain.LibrarySection
+import dev.soundwave.app.domain.Track
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.io.IOException
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class FavoritesTest {
+    private val dispatcher = UnconfinedTestDispatcher()
+    private val saved = mutableMapOf<String, List<Track>>()
+    private val store = object : DeviceFavorites {
+        override suspend fun read(owner: String) = saved[owner].orEmpty()
+        override suspend fun write(owner: String, tracks: List<Track>) {
+            saved[owner] = tracks
+        }
+    }
+
+    private class Catalog(
+        override var accountId: String? = "41",
+        private val demo: CatalogRepository = DemoCatalogRepository(),
+    ) : CatalogRepository by demo {
+        var offline = false
+        var calls = 0
+        var mutation: suspend (Boolean) -> Boolean = { it }
+        override suspend fun restoreSession(): String? {
+            if (offline) throw IOException()
+            return accountId?.let { "Одинаковое имя" }
+        }
+        override suspend fun logout() { accountId = null }
+        override suspend fun getAllTracks() = demo.getAllTracks().map {
+            it.copy(isLiked = it.id == "t1" && accountId != null, permalinkUrl = "https://soundcloud.com/test/${it.id}")
+        }
+        override suspend fun getDownloads() = listOf(getAllTracks().first { it.id == "t3" }.copy(localPath = "disk"))
+        override suspend fun setLiked(trackId: String, liked: Boolean): Boolean {
+            calls++
+            return mutation(liked)
+        }
+    }
+
+    @Before fun setup() = Dispatchers.setMain(dispatcher)
+    @After fun teardown() = Dispatchers.resetMain()
+
+    private suspend fun open(repo: Catalog): SoundWaveViewModel {
+        val vm = SoundWaveViewModel(repository = repo, favorites = store, ioDispatcher = dispatcher)
+        withTimeout(5_000) {
+            vm.uiState.first {
+                it.genres.isNotEmpty() && it.downloads.isNotEmpty() &&
+                    (repo.accountId == null || it.accountName != null) && !it.isRefreshing
+            }
+        }
+        return vm
+    }
+
+    @Test
+    fun deniedLikePersistsOnlyOnDeviceAndCanBeRemovedWithoutNetwork() = runBlocking {
+        val repo = Catalog().apply { mutation = { throw SoundCloudStatusException(403, captcha = true) } }
+        val vm = open(repo)
+        val count = vm.uiState.value.tracksById.getValue("t3").likesCount
+        vm.toggleLike("t3")
+        val failed = vm.uiState.value
+        assertTrue(failed.snackbarMessage.orEmpty().contains("CAPTCHA (403)"))
+        assertEquals("https://soundcloud.com/test/t3", failed.snackbarTrackUrl)
+        assertEquals(setOf("t3"), failed.localLikeIds)
+        assertEquals(count, failed.tracksById.getValue("t3").likesCount)
+        vm.clearSnackbar()
+        assertNull(vm.uiState.value.snackbarTrackUrl)
+
+        val reopened = open(repo)
+        reopened.setLibrarySection(LibrarySection.LIKED)
+        assertTrue(reopened.uiState.value.libraryTracks.any { it.id == "t3" })
+        assertEquals("disk", reopened.uiState.value.tracksById.getValue("t3").localPath)
+        reopened.toggleLike("t3")
+        assertFalse(reopened.uiState.value.tracksById.getValue("t3").isLiked)
+        assertTrue(saved.getValue("41").isEmpty())
+        assertEquals(1, repo.calls)
+    }
+
+    @Test
+    fun failedUnlikeKeepsConfirmedTrackAndCount() = runBlocking {
+        val vm = open(Catalog().apply { mutation = { throw IOException() } })
+        val before = vm.uiState.value.tracksById.getValue("t1")
+        vm.toggleLike("t1")
+        val after = vm.uiState.value
+        assertTrue(after.tracksById.getValue("t1").isLiked)
+        assertEquals(before.likesCount, after.tracksById.getValue("t1").likesCount)
+        assertTrue(after.localLikeIds.isEmpty())
+        assertTrue(after.snackbarMessage.orEmpty().contains("Лайк не снят"))
+        assertTrue(saved.isEmpty())
+    }
+
+    @Test
+    fun accountAndGuestFavoritesStaySeparate() = runBlocking {
+        val repo = Catalog().apply { mutation = { throw IOException() } }
+        val vm = open(repo)
+        vm.toggleLike("t3")
+        assertTrue(vm.uiState.value.snackbarMessage.orEmpty().contains("Нет связи"))
+        vm.logout()
+        assertTrue(vm.uiState.value.localLikeIds.isEmpty())
+        assertFalse(vm.uiState.value.tracksById.getValue("t3").isLiked)
+        vm.toggleLike("t6")
+        assertEquals(setOf("t6"), vm.uiState.value.localLikeIds)
+        assertEquals(1, repo.calls)
+        assertTrue(open(Catalog("42")).uiState.value.localLikeIds.isEmpty())
+        assertEquals(setOf("t3"), open(Catalog("41")).uiState.value.localLikeIds)
+        assertEquals(setOf("t6"), open(Catalog(null)).uiState.value.localLikeIds)
+    }
+
+    @Test
+    fun offlineProfileLookupUsesOnlyTheKnownOwner() = runBlocking {
+        val repo = Catalog().apply { mutation = { throw IOException() } }
+        open(repo).toggleLike("t3")
+        repo.offline = true
+        val restored = SoundWaveViewModel(repository = repo, favorites = store, ioDispatcher = dispatcher)
+        assertEquals(setOf("t3"), restored.uiState.value.localLikeIds)
+        assertTrue(restored.uiState.value.snackbarMessage.orEmpty().contains("Нет связи"))
+        assertEquals(1, repo.calls)
+        assertEquals("41", repo.accountId)
+    }
+
+    @Test
+    fun aLateFailureAfterLogoutCannotCreateAGuestFavorite() = runBlocking {
+        val response = CompletableDeferred<Boolean>()
+        val repo = Catalog().apply { mutation = { response.await() } }
+        val vm = open(repo)
+        vm.toggleLike("t3")
+        vm.logout()
+        response.completeExceptionally(IOException())
+        assertNull(vm.uiState.value.accountName)
+        assertTrue(vm.uiState.value.localLikeIds.isEmpty())
+        assertTrue(saved.isEmpty())
+        assertFalse(vm.uiState.value.tracksById.getValue("t3").isLiked)
+    }
+
+    @Test
+    fun successfulTapIsSentOnceAndSurvivesOlderCatalog() = runBlocking {
+        val response = CompletableDeferred<Boolean>()
+        val repo = Catalog().apply { mutation = { response.await() } }
+        val vm = open(repo)
+        val count = vm.uiState.value.tracksById.getValue("t3").likesCount
+        vm.toggleLike("t3")
+        vm.toggleLike("t3")
+        assertEquals(1, repo.calls)
+        response.complete(true)
+        vm.refreshCatalog()
+        val state = withTimeout(5_000) { vm.uiState.first { !it.isRefreshing } }
+        assertTrue(state.tracksById.getValue("t3").isLiked)
+        assertEquals(count + 1, state.tracksById.getValue("t3").likesCount)
+        assertEquals("disk", state.tracksById.getValue("t3").localPath)
+        assertTrue(state.localLikeIds.isEmpty())
+        assertTrue(saved.isEmpty())
+        repo.mutation = { it }
+        vm.toggleLike("t3")
+        assertFalse(vm.uiState.value.tracksById.getValue("t3").isLiked)
+        assertEquals(2, repo.calls)
+    }
+}

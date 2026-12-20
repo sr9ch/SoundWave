@@ -8,7 +8,8 @@ import androidx.compose.ui.graphics.Color
 
 private val SoundWaveDarkColorScheme = darkColorScheme(
     primary = AccentOrange,
-    onPrimary = Color.White,
+    inversePrimary = AccentOrangeBright,
+    onPrimary = BgCanvas,
     primaryContainer = AccentOrangeSoft,
     onPrimaryContainer = AccentOrangeBright,
     secondary = TextSecondary,

@@ -35,14 +35,13 @@ class ReplayGainProcessor : BaseAudioProcessor() {
         return inputAudioFormat
     }
 
-    override fun isActive(): Boolean = super.isActive()
-
     override fun queueInput(inputBuffer: java.nio.ByteBuffer) {
         val size = inputBuffer.remaining()
         if (size == 0) return
 
         val output = replaceOutputBuffer(size)
         if (!enabled) {
+            resetGain()
             output.put(inputBuffer)
             output.flip()
             return
@@ -100,7 +99,16 @@ class ReplayGainProcessor : BaseAudioProcessor() {
         return sign(x) * (KNEE_THRESHOLD + (1f - KNEE_THRESHOLD) * tanh(excess))
     }
 
+    // ExoPlayer can flush the processor without resetting/reconfiguring it
+    // when it seeks or switches between two streams with the same format.
+    override fun onFlush(streamMetadata: AudioProcessor.StreamMetadata) = resetGain()
+
     override fun onReset() {
+        resetGain()
+        scratchSamples = ShortArray(0)
+    }
+
+    private fun resetGain() {
         smoothedRms = 0.08f
         gain = 1f
     }

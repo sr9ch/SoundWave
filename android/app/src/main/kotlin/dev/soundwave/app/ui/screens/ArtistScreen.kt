@@ -2,38 +2,32 @@ package dev.soundwave.app.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.soundwave.app.domain.ArtistSummary
@@ -41,12 +35,10 @@ import dev.soundwave.app.domain.Playlist
 import dev.soundwave.app.domain.Track
 import dev.soundwave.app.domain.formatTrackCount
 import dev.soundwave.app.ui.components.AvatarImage
-import dev.soundwave.app.ui.components.PrimaryButton
-import dev.soundwave.app.ui.components.SecondaryButton
 import dev.soundwave.app.ui.components.TrackRow
 import dev.soundwave.app.ui.theme.AccentOrange
 import dev.soundwave.app.ui.theme.BgCanvas
-import dev.soundwave.app.ui.theme.TextMuted
+import dev.soundwave.app.ui.theme.SurfaceHigh
 import dev.soundwave.app.ui.theme.TextPrimary
 import dev.soundwave.app.ui.theme.TextSecondary
 
@@ -69,215 +61,201 @@ fun ArtistScreen(
     onOpenPlaylist: (String) -> Unit = {},
 ) {
     val trackIds = remember(tracks) { tracks.map { it.id } }
-    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val details = buildList {
+        if (artist.handle.isNotBlank()) add(artist.handle)
+        artist.city?.takeIf { it.isNotBlank() }?.let(::add)
+    }.joinToString(" · ")
+    val counts = buildList {
+        if (artist.followersLabel.isNotBlank()) add(formatFollowers(artist.followersLabel))
+        if (artist.trackCount > 0) add(formatTrackCount(artist.trackCount))
+    }.joinToString(" · ")
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(BgCanvas)
-            .drawWithCache {
-                val gradient = Brush.verticalGradient(
-                    colors = listOf(
-                        artist.accent.copy(alpha = 0.22f),
-                        BgCanvas,
-                        BgCanvas,
-                    ),
-                )
-                onDrawBehind { drawRect(brush = gradient) }
-            },
+    CollectionPage(
+        type = if (isOwnProfile) "Мой профиль" else "Артист",
+        name = artist.name,
+        onBack = onBack,
+        modifier = modifier,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding(),
-        ) {
-            Row(
+        item(key = "artist_hero", contentType = "hero") {
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .background(
+                        Brush.verticalGradient(
+                            0f to BgCanvas,
+                            0.3f to artist.accent.copy(alpha = 0.22f),
+                            0.8f to BgCanvas,
+                        ),
+                    )
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
             ) {
-                IconButton(onClick = onBack) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "Назад",
-                        tint = TextPrimary,
+                AvatarImage(
+                    name = artist.name,
+                    avatarUrl = artist.avatarUrl,
+                    accent = artist.accent,
+                    highRes = true,
+                    textStyle = MaterialTheme.typography.displaySmall,
+                    modifier = Modifier.size(100.dp),
+                )
+                Spacer(Modifier.height(14.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = artist.name,
+                        style = MaterialTheme.typography.headlineLarge,
+                        color = TextPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false).semantics { heading() },
+                    )
+                    if (artist.isVerified) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = "Проверенный артист",
+                            tint = AccentOrange,
+                            modifier = Modifier.padding(start = 6.dp).size(20.dp),
+                        )
+                    }
+                }
+                if (details.isNotBlank()) {
+                    Text(
+                        text = details,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextSecondary,
+                        modifier = Modifier.padding(top = 4.dp),
                     )
                 }
-                Text(
-                    text = if (isOwnProfile) "Мой профиль" else "Артист",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = TextSecondary,
+                if (counts.isNotBlank()) {
+                    Text(
+                        text = counts,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextSecondary,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+                if (!isOwnProfile || tracks.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            if (!isOwnProfile) {
+                                FollowButton(artist.isFollowing, onToggleFollow)
+                            }
+                        }
+                        if (tracks.isNotEmpty()) {
+                            CollectionPlayButton { onPlayTrack(trackIds.first(), trackIds) }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (isLoading) {
+            item { CollectionLoading() }
+        }
+
+        if (tracks.isNotEmpty()) {
+            item(key = "artist_tracks_hdr", contentType = "section_header") {
+                ArtistSectionHeader("Треки", tracks.size)
+            }
+            items(
+                items = tracks,
+                key = { "at_${it.id}" },
+                contentType = { "track_row" },
+            ) { track ->
+                TrackRow(
+                    track = track,
+                    isCurrentTrack = track.id == currentTrackId,
+                    isPlaying = isPlaying && track.id == currentTrackId,
+                    onClick = { onPlayTrack(track.id, trackIds) },
+                    onToggleLike = { onToggleLike(track.id) },
+                    onQueueNext = { onQueueNext(track.id) },
                 )
             }
+        }
 
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = navBottom + 24.dp),
-            ) {
-                item(key = "artist_hero", contentType = "hero") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        AvatarImage(
-                            name = artist.name,
-                            avatarUrl = artist.avatarUrl,
-                            accent = artist.accent,
-                            highRes = true,
-                            textStyle = MaterialTheme.typography.displaySmall,
-                            modifier = Modifier.size(116.dp),
-                        )
-                        Spacer(modifier = Modifier.height(16.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = artist.name,
-                                style = MaterialTheme.typography.headlineMedium,
-                                color = TextPrimary,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (artist.isVerified) {
-                                Icon(
-                                    imageVector = Icons.Rounded.CheckCircle,
-                                    contentDescription = "Проверенный артист",
-                                    tint = AccentOrange,
-                                    modifier = Modifier
-                                        .padding(start = 6.dp)
-                                        .size(20.dp),
-                                )
-                            }
-                        }
-                        Text(
-                            text = artist.handle,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = TextSecondary,
-                        )
-                        val meta = buildList {
-                            if (artist.followersLabel.isNotBlank()) add("${artist.followersLabel} подписчиков")
-                            if (artist.trackCount > 0) add(formatTrackCount(artist.trackCount))
-                            artist.city?.takeIf { it.isNotBlank() }?.let(::add)
-                        }.joinToString(" · ")
-                        if (meta.isNotEmpty()) {
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = meta,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextMuted,
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(16.dp))
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (tracks.isNotEmpty()) {
-                                PrimaryButton(
-                                    text = "Слушать",
-                                    icon = Icons.Rounded.PlayArrow,
-                                    onClick = {
-                                        trackIds.firstOrNull()?.let { onPlayTrack(it, trackIds.drop(1)) }
-                                    },
-                                )
-                            }
-                            if (!isOwnProfile) {
-                                if (artist.isFollowing) {
-                                    SecondaryButton(
-                                        text = "Вы подписаны",
-                                        onClick = onToggleFollow,
-                                    )
-                                } else if (tracks.isNotEmpty()) {
-                                    SecondaryButton(
-                                        text = "Подписаться",
-                                        onClick = onToggleFollow,
-                                    )
-                                } else {
-                                    PrimaryButton(
-                                        text = "Подписаться",
-                                        onClick = onToggleFollow,
-                                    )
-                                }
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(20.dp))
-                    }
-                }
+        if (playlists.isNotEmpty()) {
+            item(key = "artist_playlists_hdr", contentType = "section_header") {
+                ArtistSectionHeader("Плейлисты", playlists.size)
+            }
+            items(
+                items = playlists,
+                key = { "ap_${it.id}" },
+                contentType = { "playlist_row" },
+            ) { playlist ->
+                PlaylistRow(
+                    playlist = playlist,
+                    onClick = { onOpenPlaylist(playlist.id) },
+                    onPlayClick = { onPlayPlaylist(playlist.id) },
+                )
+            }
+        }
 
-                if (isLoading) {
-                    item(key = "artist_loading", contentType = "loading") {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(32.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            CircularProgressIndicator(color = AccentOrange)
-                        }
-                    }
-                }
-
-                if (tracks.isNotEmpty()) {
-                    item(key = "artist_tracks_hdr", contentType = "section_header") {
-                        ArtistSectionHeader("Треки (${tracks.size})")
-                    }
-                    items(
-                        items = tracks,
-                        key = { "at_${it.id}" },
-                        contentType = { "track_row" },
-                    ) { track ->
-                        TrackRow(
-                            track = track,
-                            isCurrentTrack = track.id == currentTrackId,
-                            isPlaying = isPlaying && track.id == currentTrackId,
-                            onClick = { onPlayTrack(track.id, trackIds) },
-                            onToggleLike = { onToggleLike(track.id) },
-                            onQueueNext = { onQueueNext(track.id) },
-                        )
-                    }
-                }
-
-                if (playlists.isNotEmpty()) {
-                    item(key = "artist_playlists_hdr", contentType = "section_header") {
-                        ArtistSectionHeader("Плейлисты (${playlists.size})")
-                    }
-                    items(
-                        items = playlists,
-                        key = { "ap_${it.id}" },
-                        contentType = { "playlist_row" },
-                    ) { playlist ->
-                        PlaylistRow(
-                            playlist = playlist,
-                            onClick = { onOpenPlaylist(playlist.id) },
-                            onPlayClick = { onPlayPlaylist(playlist.id) },
-                        )
-                    }
-                }
-
-                if (!isLoading && tracks.isEmpty() && playlists.isEmpty()) {
-                    item(key = "artist_empty", contentType = "empty") {
-                        Text(
-                            text = "У артиста пока нет доступных треков и плейлистов",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = TextMuted,
-                            modifier = Modifier.padding(20.dp),
-                        )
-                    }
-                }
+        if (!isLoading && tracks.isEmpty() && playlists.isEmpty()) {
+            item(key = "artist_empty", contentType = "empty") {
+                Text(
+                    text = "Здесь пока нет доступных треков и плейлистов",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextSecondary,
+                    modifier = Modifier.padding(16.dp),
+                )
             }
         }
     }
 }
 
+private fun formatFollowers(label: String): String {
+    val count = label.toIntOrNull()
+    val word = when {
+        count == null || count % 100 in 11..19 -> "подписчиков"
+        count % 10 == 1 -> "подписчик"
+        count % 10 in 2..4 -> "подписчика"
+        else -> "подписчиков"
+    }
+    return "$label $word"
+}
+
 @Composable
-private fun ArtistSectionHeader(title: String) {
-    Text(
-        text = title,
-        style = MaterialTheme.typography.titleMedium,
-        color = TextPrimary,
-        fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 8.dp),
-    )
+private fun FollowButton(following: Boolean, onClick: () -> Unit) {
+    Button(
+        onClick = onClick,
+        modifier = Modifier.heightIn(min = 48.dp),
+        shape = RoundedCornerShape(8.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (following) SurfaceHigh else TextPrimary,
+            contentColor = if (following) TextPrimary else BgCanvas,
+        ),
+    ) {
+        if (following) {
+            Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.size(6.dp))
+        }
+        Text(
+            text = if (following) "Вы подписаны" else "Подписаться",
+            style = MaterialTheme.typography.titleMedium,
+        )
+    }
+}
+
+@Composable
+private fun ArtistSectionHeader(title: String, count: Int) {
+    Row(
+        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.headlineMedium,
+            color = TextPrimary,
+            modifier = Modifier.semantics { heading() },
+        )
+        Text(
+            text = count.toString(),
+            style = MaterialTheme.typography.bodyLarge,
+            color = TextSecondary,
+        )
+    }
 }

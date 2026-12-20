@@ -5,6 +5,7 @@ use crate::models::{ChartPage, Comment, Page, Playlist, Track, User};
 use crate::session::Session;
 use crate::stream::{self, StreamInfo, StreamKind};
 use crate::USER_AGENT;
+use futures_util::stream::{self as fut_stream, StreamExt};
 use reqwest::{Method, StatusCode};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -12,7 +13,6 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-use futures_util::stream::{self as fut_stream, StreamExt};
 use tokio::sync::{Mutex, RwLock};
 use url::Url;
 
@@ -36,19 +36,68 @@ impl Resolved {
     }
 }
 
+#[derive(Default)]
+struct Account {
+    session: Option<Session>,
+    web_cookies: Option<String>,
+    // Login and logout change the generation. Token rotation keeps it.
+    generation: u64,
+}
+
+impl Account {
+    fn check(&self, generation: u64) -> Result<()> {
+        if self.generation == generation {
+            Ok(())
+        } else {
+            Err(ScError::Unauthorized)
+        }
+    }
+
+    fn replace(&mut self, generation: u64, session: Session) -> Result<()> {
+        self.check(generation)?;
+        self.generation = self.generation.wrapping_add(1);
+        self.session = Some(session);
+        Ok(())
+    }
+}
+
+// Editing requires the complete raw list of IDs, including unplayable tracks
+// and duplicate entries. The display model intentionally drops unavailable slots.
+fn playlist_ids(value: Value, expected_id: u64) -> Result<Vec<u64>> {
+    #[derive(serde::Deserialize)]
+    struct Entry {
+        id: u64,
+    }
+    #[derive(serde::Deserialize)]
+    struct List {
+        id: u64,
+        track_count: u64,
+        tracks: Vec<Entry>,
+    }
+    let list: List = serde_json::from_value(value)?;
+    if list.id != expected_id
+        || list.track_count != list.tracks.len() as u64
+        || list.tracks.iter().any(|entry| entry.id == 0)
+    {
+        return Err(ScError::Other(
+            "incomplete playlist, refusing to replace tracks".into(),
+        ));
+    }
+    Ok(list.tracks.into_iter().map(|t| t.id).collect())
+}
+
 /// Thin client over api-v2.
 ///
 /// Every request carries a harvested `client_id`; account requests also carry
-/// `Authorization: OAuth <token>`. A 401/403 drops the cached client_id and
+/// `Authorization: OAuth <token>`. A 401 drops the cached client_id and
 /// retries once with a freshly harvested one.
 pub struct SoundCloud {
     http: reqwest::Client,
     ids: Arc<ClientIdSource>,
-    session: RwLock<Option<Session>>,
+    account: RwLock<Account>,
     refresh_lock: Mutex<()>,
-    me_id: RwLock<Option<u64>>,
-    web_cookies: RwLock<Option<String>>,
-    base: String,
+    playlist_lock: Mutex<()>,
+    base: Url,
 }
 
 impl SoundCloud {
@@ -62,15 +111,19 @@ impl SoundCloud {
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(45))
             .build()?;
-        Ok(Self {
-            ids: Arc::new(ClientIdSource::new(http.clone())),
+        let ids = Arc::new(ClientIdSource::new(http.clone()));
+        Ok(Self::with_transport(http, ids, Url::parse(API_BASE)?))
+    }
+
+    fn with_transport(http: reqwest::Client, ids: Arc<ClientIdSource>, base: Url) -> Self {
+        Self {
+            ids,
             http,
-            session: RwLock::new(None),
+            account: RwLock::new(Account::default()),
             refresh_lock: Mutex::new(()),
-            me_id: RwLock::new(None),
-            web_cookies: RwLock::new(None),
-            base: API_BASE.to_string(),
-        })
+            playlist_lock: Mutex::new(()),
+            base,
+        }
     }
 
     pub fn http(&self) -> &reqwest::Client {
@@ -89,47 +142,69 @@ impl SoundCloud {
     /// Cookies captured from the WebView. Mutation endpoints sit behind
     /// DataDome, which accepts a browser cookie even when OAuth is present.
     pub async fn set_web_cookies(&self, cookies: Option<String>) {
-        *self.web_cookies.write().await = cookies.filter(|c| !c.trim().is_empty());
+        self.account.write().await.web_cookies = cookies.filter(|c| !c.trim().is_empty());
     }
 
     /// Verifies the token against api-auth before storing it. An expired
     /// access token with a refresh token is renewed first.
     pub async fn set_session(&self, mut session: Session) -> Result<()> {
+        let generation = self.account.read().await.generation;
         let client_id = self.ids.get().await?;
-        if session.is_expired() && session.refresh_token.is_some() {
-            let _ = session.refresh(&self.http, &client_id).await;
+        let refreshed = session.is_expired() && session.refresh_token.is_some();
+        if refreshed {
+            session.refresh(&self.http, &client_id).await?;
         }
-        if let Err(err) = session.verify(&self.http, &client_id).await {
-            if session.refresh_token.is_some() {
+        match session.verify(&self.http, &client_id).await {
+            Err(ScError::Unauthorized) if !refreshed && session.refresh_token.is_some() => {
                 session.refresh(&self.http, &client_id).await?;
                 session.verify(&self.http, &client_id).await?;
-            } else {
-                return Err(err);
             }
+            other => other?,
         }
-        *self.me_id.write().await = session.user_id;
-        *self.session.write().await = Some(session);
-        Ok(())
+        self.account.write().await.replace(generation, session)
+    }
+
+    /// Do not expose a partially logged-in account when fetching /me fails.
+    pub async fn set_session_and_me(&self, session: Session) -> Result<User> {
+        let (generation, cookies) = {
+            let account = self.account.read().await;
+            (account.generation, account.web_cookies.clone())
+        };
+        let candidate =
+            Self::with_transport(self.http.clone(), self.ids.clone(), self.base.clone());
+        candidate.set_web_cookies(cookies).await;
+        candidate.set_session(session).await?;
+        let me = candidate.me().await?;
+        let verified = candidate.session().await.ok_or(ScError::Unauthorized)?;
+        self.account.write().await.replace(generation, verified)?;
+        Ok(me)
     }
 
     pub async fn clear_session(&self) {
-        *self.session.write().await = None;
-        *self.me_id.write().await = None;
-        *self.web_cookies.write().await = None;
+        let mut account = self.account.write().await;
+        *account = Account {
+            generation: account.generation.wrapping_add(1),
+            ..Default::default()
+        };
     }
 
     pub async fn session(&self) -> Option<Session> {
-        self.session.read().await.clone()
+        self.account.read().await.session.clone()
     }
 
     // ---------------------------------------------------------------- transport
 
-    fn full_url(&self, path: &str) -> String {
-        if path.starts_with("http") {
-            path.to_string()
-        } else {
-            format!("{}{}", self.base, path)
+    fn full_url(&self, path: &str) -> Result<Url> {
+        // Pagination and transcoding URLs are supplied by the catalog. Only
+        // the API origin may receive this client's account headers.
+        let url = self.base.join(path)?;
+        if url.origin() != self.base.origin()
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return Err(ScError::Other("unexpected API origin".into()));
         }
+        Ok(url)
     }
 
     async fn call(
@@ -152,14 +227,16 @@ impl SoundCloud {
     ) -> Result<Option<Value>> {
         let mut attempt = 0u8;
         let mut refreshed = false;
+        let generation = self.account.read().await.generation;
+        let endpoint = self.full_url(path)?;
         loop {
             let client_id = self.ids.get().await?;
-            let mut url = Url::parse(&self.full_url(path))?;
+            let mut url = endpoint.clone();
             // Always replace any embedded client_id (e.g. from next_href or media
-            // URLs) so a 401/403 rotation actually uses the freshly harvested id.
+            // URLs) so a 401 rotation actually uses the freshly harvested id.
             let existing_pairs: Vec<(String, String)> = url
                 .query_pairs()
-                .filter(|(key, _)| key != "client_id")
+                .filter(|(key, _)| key != "client_id" && !extra.iter().any(|(name, _)| key == name))
                 .map(|(k, v)| (k.into_owned(), v.into_owned()))
                 .collect();
             {
@@ -174,22 +251,19 @@ impl SoundCloud {
                 }
             }
 
-            let auth = if include_auth {
-                self.session
-                    .read()
-                    .await
-                    .as_ref()
-                    .map(|s| s.access_token.clone())
-            } else {
-                None
-            };
-
             let mut req = self.http.request(method.clone(), url);
-            if let Some(ref token) = auth {
-                req = req.header(reqwest::header::AUTHORIZATION, format!("OAuth {token}"));
-            }
+            let mut auth = None;
             if include_auth {
-                if let Some(cookies) = self.web_cookies.read().await.as_ref() {
+                let account = self.account.read().await;
+                account.check(generation)?;
+                if let Some(session) = &account.session {
+                    req = req.header(
+                        reqwest::header::AUTHORIZATION,
+                        format!("OAuth {}", session.access_token),
+                    );
+                    auth = Some(session.access_token.clone());
+                }
+                if let Some(cookies) = &account.web_cookies {
                     req = req.header(reqwest::header::COOKIE, cookies);
                 }
             }
@@ -207,7 +281,10 @@ impl SoundCloud {
 
             let resp = req.send().await?;
             let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
+            let text = resp.text().await?;
+            if include_auth {
+                self.account.read().await.check(generation)?;
+            }
 
             if status.is_success() {
                 if text.trim().is_empty() {
@@ -226,21 +303,26 @@ impl SoundCloud {
             // A 401 may mean the access token expired. Coalesce concurrent
             // refreshes under `refresh_lock` so rotating refresh tokens are
             // never spent twice.
-            if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+            if status == StatusCode::UNAUTHORIZED {
                 if include_auth && !refreshed {
                     refreshed = true;
                     if let Some(used_token) = auth.as_deref() {
                         let _guard = self.refresh_lock.lock().await;
-                        let mut current = self.session.read().await.clone();
+                        let mut current = {
+                            let account = self.account.read().await;
+                            account.check(generation)?;
+                            account.session.clone()
+                        };
                         if let Some(session) = current.as_mut() {
                             if session.access_token != used_token {
                                 // Another task already rotated the token.
                                 continue;
                             }
-                            if session.refresh_token.is_some()
-                                && session.refresh(&self.http, &client_id).await.is_ok()
-                            {
-                                *self.session.write().await = current;
+                            if session.refresh_token.is_some() {
+                                session.refresh(&self.http, &client_id).await?;
+                                let mut account = self.account.write().await;
+                                account.check(generation)?;
+                                account.session = current;
                                 continue;
                             }
                         }
@@ -250,7 +332,7 @@ impl SoundCloud {
                 // A dead/rotated client_id looks exactly like this. Retry once.
                 if attempt == 0 {
                     attempt = 1;
-                    self.ids.invalidate().await;
+                    self.ids.invalidate_if_current(&client_id).await;
                     continue;
                 }
             }
@@ -269,13 +351,13 @@ impl SoundCloud {
     async fn get(&self, path: &str, extra: &[(&str, String)]) -> Result<Value> {
         self.call(Method::GET, path, extra, None)
             .await?
-            .ok_or_else(|| ScError::Other(format!("empty response for {path}")))
+            .ok_or_else(|| ScError::Other("empty API response".into()))
     }
 
     async fn get_public(&self, path: &str, extra: &[(&str, String)]) -> Result<Value> {
         self.call_inner(Method::GET, path, extra, None, false)
             .await?
-            .ok_or_else(|| ScError::Other(format!("empty response for {path}")))
+            .ok_or_else(|| ScError::Other("empty API response".into()))
     }
 
     async fn mutate(&self, method: Method, path: &str, body: Option<&Value>) -> Result<()> {
@@ -293,22 +375,41 @@ impl SoundCloud {
     // ------------------------------------------------------------------ objects
 
     pub async fn me(&self) -> Result<User> {
+        let generation = self.account.read().await.generation;
         let user: User = serde_json::from_value(self.get("/me", &[]).await?)?;
-        *self.me_id.write().await = Some(user.id);
+        let mut account = self.account.write().await;
+        account.check(generation)?;
+        if let Some(session) = account.session.as_mut() {
+            session.user_id = Some(user.id);
+        }
         Ok(user)
     }
 
     async fn current_user_id(&self) -> Result<u64> {
-        if let Some(id) = *self.me_id.read().await {
+        if let Some(id) = self
+            .account
+            .read()
+            .await
+            .session
+            .as_ref()
+            .and_then(|s| s.user_id)
+        {
             return Ok(id);
         }
         Ok(self.me().await?.id)
     }
 
     pub async fn track(&self, id: u64) -> Result<Track> {
-        Ok(serde_json::from_value(
-            self.get(&format!("/tracks/{id}"), &[]).await?,
-        )?)
+        self.track_with_secret(id, None).await
+    }
+
+    pub async fn track_with_secret(&self, id: u64, secret: Option<&str>) -> Result<Track> {
+        let value = self.media_info(&format!("/tracks/{id}"), secret).await?;
+        let mut track: Track = serde_json::from_value(value)?;
+        if let Some(secret) = secret {
+            track.secret_token = Some(secret.to_owned());
+        }
+        Ok(track)
     }
 
     pub async fn tracks(&self, ids: &[u64]) -> Result<Vec<Track>> {
@@ -353,11 +454,13 @@ impl SoundCloud {
         };
 
         if let Resolved::Track(track) = &mut resolved {
-            track.secret_token = secret_token.map(str::to_string);
+            if let Some(secret) = secret_token {
+                track.secret_token = Some(secret.to_owned());
+            }
             if track.transcodings().is_empty() {
-                let mut fresh = self.track(track.id).await?;
-                fresh.secret_token = track.secret_token.clone();
-                **track = fresh;
+                **track = self
+                    .track_with_secret(track.id, track.secret_token.as_deref())
+                    .await?;
             }
         }
 
@@ -372,7 +475,7 @@ impl SoundCloud {
     /// server did not inline. Fetch those in bounded concurrent batches and fill
     /// the slots, dropping stubs whose backing track is gone or private.
     async fn complete_playlist_tracks(&self, playlist: &mut Playlist) -> Result<()> {
-        let missing: Vec<u64> = playlist
+        let mut missing: Vec<u64> = playlist
             .tracks
             .iter()
             .filter(|track| track.title.is_empty())
@@ -381,6 +484,8 @@ impl SoundCloud {
         if missing.is_empty() {
             return Ok(());
         }
+        missing.sort_unstable();
+        missing.dedup();
 
         let chunks: Vec<Vec<u64>> = missing.chunks(50).map(|c| c.to_vec()).collect();
         let mut fetched: HashMap<u64, Track> = HashMap::with_capacity(missing.len());
@@ -396,8 +501,8 @@ impl SoundCloud {
 
         for slot in &mut playlist.tracks {
             if slot.title.is_empty() {
-                if let Some(full) = fetched.remove(&slot.id) {
-                    *slot = full;
+                if let Some(full) = fetched.get(&slot.id) {
+                    *slot = full.clone();
                 }
             }
         }
@@ -663,12 +768,8 @@ impl SoundCloud {
     }
 
     pub async fn repost(&self, track_id: u64) -> Result<()> {
-        self.mutate(
-            Method::PUT,
-            &format!("/me/track_reposts/{track_id}"),
-            None,
-        )
-        .await
+        self.mutate(Method::PUT, &format!("/me/track_reposts/{track_id}"), None)
+            .await
     }
 
     pub async fn unrepost(&self, track_id: u64) -> Result<()> {
@@ -692,34 +793,63 @@ impl SoundCloud {
     }
 
     /// Replaces the track list of an existing playlist. SoundCloud expects the full list.
-    pub async fn set_playlist_tracks(&self, playlist_id: u64, track_ids: &[u64]) -> Result<Playlist> {
-        let tracks: Vec<Value> = track_ids.iter().map(|id| serde_json::json!({ "id": id })).collect();
+    pub async fn set_playlist_tracks(
+        &self,
+        playlist_id: u64,
+        track_ids: &[u64],
+    ) -> Result<Playlist> {
+        let _guard = self.playlist_lock.lock().await;
+        self.replace_playlist_tracks(playlist_id, track_ids).await
+    }
+
+    async fn replace_playlist_tracks(
+        &self,
+        playlist_id: u64,
+        track_ids: &[u64],
+    ) -> Result<Playlist> {
+        let tracks: Vec<Value> = track_ids
+            .iter()
+            .map(|id| serde_json::json!({ "id": id }))
+            .collect();
         let body = serde_json::json!({ "playlist": { "tracks": tracks } });
         let value = self
-            .call(Method::PUT, &format!("/playlists/{playlist_id}"), &[], Some(&body))
+            .call(
+                Method::PUT,
+                &format!("/playlists/{playlist_id}"),
+                &[],
+                Some(&body),
+            )
             .await?
             .ok_or_else(|| ScError::Other("empty playlist response".into()))?;
         Ok(serde_json::from_value(value)?)
     }
 
     pub async fn add_track_to_playlist(&self, playlist_id: u64, track_id: u64) -> Result<Playlist> {
-        let playlist = self.playlist(playlist_id).await?;
-        let mut ids: Vec<u64> = playlist.tracks.iter().map(|t| t.id).collect();
-        if !ids.contains(&track_id) {
-            ids.push(track_id);
-        }
-        self.set_playlist_tracks(playlist_id, &ids).await
+        self.edit_playlist(playlist_id, track_id, true).await
     }
 
-    pub async fn remove_track_from_playlist(&self, playlist_id: u64, track_id: u64) -> Result<Playlist> {
-        let playlist = self.playlist(playlist_id).await?;
-        let ids: Vec<u64> = playlist
-            .tracks
-            .iter()
-            .map(|t| t.id)
-            .filter(|id| *id != track_id)
-            .collect();
-        self.set_playlist_tracks(playlist_id, &ids).await
+    pub async fn remove_track_from_playlist(
+        &self,
+        playlist_id: u64,
+        track_id: u64,
+    ) -> Result<Playlist> {
+        self.edit_playlist(playlist_id, track_id, false).await
+    }
+
+    async fn edit_playlist(&self, playlist_id: u64, track_id: u64, add: bool) -> Result<Playlist> {
+        let generation = self.account.read().await.generation;
+        let _guard = self.playlist_lock.lock().await;
+        let raw = self.get(&format!("/playlists/{playlist_id}"), &[]).await?;
+        let mut ids = playlist_ids(raw, playlist_id)?;
+        if add {
+            if !ids.contains(&track_id) {
+                ids.push(track_id);
+            }
+        } else {
+            ids.retain(|id| *id != track_id);
+        }
+        self.account.read().await.check(generation)?;
+        self.replace_playlist_tracks(playlist_id, &ids).await
     }
 
     // ------------------------------------------------------------------- stream
@@ -730,5 +860,82 @@ impl SoundCloud {
 
     pub async fn download_track(&self, track: &Track, dir: &Path) -> Result<PathBuf> {
         download::save_track(self, track, dir).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn edits_preserve_stub_ids_and_duplicates_and_require_a_complete_list() {
+        let value = json!({"id": 8, "track_count": 3, "tracks": [{"id": 2}, {"id": 3}, {"id": 2}]});
+        assert_eq!(playlist_ids(value, 8).unwrap(), [2, 3, 2]);
+        for value in [
+            json!({"id": 8, "track_count": 2, "tracks": [{"id": 1}]}),
+            json!({"id": 8, "tracks": [{"id": 1}]}),
+            json!({"id": 8, "track_count": 1, "tracks": [null]}),
+            json!({"id": 8}),
+            json!({"id": 9, "track_count": 0, "tracks": []}),
+        ] {
+            assert!(playlist_ids(value, 8).is_err());
+        }
+    }
+
+    #[test]
+    fn account_requests_are_confined_to_the_api_origin() {
+        let sc = SoundCloud::new().unwrap();
+        assert!(sc.full_url("/me").is_ok());
+        assert!(sc.full_url("https://api-v2.soundcloud.com/media/1").is_ok());
+        for path in [
+            "https://example.org/media",
+            "//example.org/next",
+            "http://api-v2.soundcloud.com/me",
+        ] {
+            assert!(sc.full_url(path).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn logout_invalidates_pending_updates_and_clears_cookies() {
+        let sc = SoundCloud::new().unwrap();
+        sc.account
+            .write()
+            .await
+            .replace(0, Session::new("one"))
+            .unwrap();
+        sc.set_web_cookies(Some("a=b".into())).await;
+        let generation = sc.account.read().await.generation;
+        sc.clear_session().await;
+        let mut account = sc.account.write().await;
+        assert!(account.replace(generation, Session::new("stale")).is_err());
+        assert!(account.web_cookies.is_none());
+        assert!(account.session.is_none());
+    }
+
+    #[tokio::test]
+    async fn saves_me_id_and_propagates_forbidden_without_retrying() {
+        let (http, base) = crate::test_http::serve(2, |request| {
+            if request.starts_with("GET /me?") {
+                return "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"id\":12}";
+            }
+            assert!(request.starts_with("PUT /users/12/track_likes/5?"));
+            "HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\nforbidden"
+        });
+        let sc =
+            SoundCloud::with_transport(http.clone(), Arc::new(ClientIdSource::new(http)), base);
+        sc.seed_client_id("test").await;
+        sc.account
+            .write()
+            .await
+            .replace(0, Session::new("test"))
+            .unwrap();
+        assert_eq!(sc.me().await.unwrap().id, 12);
+        assert_eq!(sc.session().await.unwrap().user_id, Some(12));
+        assert!(matches!(
+            sc.like(5).await,
+            Err(ScError::Api { status: 403, .. })
+        ));
     }
 }

@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -13,14 +14,20 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.VerticalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
@@ -30,21 +37,32 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.soundwave.app.domain.FeedFilter
 import dev.soundwave.app.domain.FeedItem
 import dev.soundwave.app.domain.Track
@@ -52,29 +70,35 @@ import dev.soundwave.app.domain.formatCompactCount
 import dev.soundwave.app.domain.formatDuration
 import dev.soundwave.app.ui.components.ArtworkTile
 import dev.soundwave.app.ui.components.AvatarImage
-import dev.soundwave.app.ui.components.CardShape
-import dev.soundwave.app.ui.components.ControlShape
-import dev.soundwave.app.ui.components.FilterPill
 import dev.soundwave.app.ui.components.MiniWaveformPreview
 import dev.soundwave.app.ui.components.PrimaryButton
-import dev.soundwave.app.ui.components.ScreenHeader
+import dev.soundwave.app.ui.components.SecondaryButton
 import dev.soundwave.app.ui.state.SoundWaveUiState
 import dev.soundwave.app.ui.theme.AccentOrange
 import dev.soundwave.app.ui.theme.BorderSubtle
-import dev.soundwave.app.ui.theme.SurfaceBase
-import dev.soundwave.app.ui.theme.SurfaceElevated
-import dev.soundwave.app.ui.theme.TabularTelemetryStyle
-import dev.soundwave.app.ui.theme.TextMuted
 import dev.soundwave.app.ui.theme.TextPrimary
 import dev.soundwave.app.ui.theme.TextSecondary
 
-private val FeedHeroScrim = Brush.verticalGradient(
-    colors = listOf(
-        Color.Black.copy(alpha = 0.20f),
-        Color.Black.copy(alpha = 0.45f),
-        Color.Black.copy(alpha = 0.86f),
-    ),
+private val FeedShape = RoundedCornerShape(16.dp)
+private val FeedScrim = Brush.verticalGradient(
+    0f to Color.Black.copy(alpha = 0.75f),
+    0.2f to Color.Transparent,
 )
+
+// Anchor contrast to the actual controls, even in landscape or with large fonts.
+private fun Modifier.feedControlsScrim() = drawWithCache {
+    val feather = 128.dp.toPx()
+    val brush = Brush.verticalGradient(
+        0f to Color.Transparent,
+        0.32f to Color.Black.copy(alpha = 0.62f),
+        1f to Color.Black.copy(alpha = 0.91f),
+        startY = -feather,
+        endY = size.height,
+    )
+    onDrawBehind {
+        drawRect(brush, topLeft = Offset(0f, -feather), size = Size(size.width, size.height + feather))
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -102,114 +126,33 @@ fun FeedScreen(
     PullToRefreshBox(
         isRefreshing = state.isRefreshing,
         onRefresh = onRefresh,
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier
+            .fillMaxSize()
+            .padding(contentPadding)
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        contentAlignment = Alignment.TopCenter,
     ) {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                top = contentPadding.calculateTopPadding() + 8.dp,
-                bottom = contentPadding.calculateBottomPadding() + 16.dp,
-            ),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+        BoxWithConstraints(
+            modifier = Modifier.widthIn(max = 590.dp).fillMaxSize(),
         ) {
-        item(key = "feed_header", contentType = "header") {
-            Column {
-                ScreenHeader(title = "Лента")
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    FeedFilter.entries.forEach { filter ->
-                        FilterPill(
-                            label = filter.label,
-                            selected = state.feedFilter == filter,
-                            onClick = { onSelectFilter(filter) },
-                        )
-                    }
-                }
-            }
-        }
-
-        if (items.isEmpty()) {
-            item(key = "feed_empty", contentType = "empty") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 48.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    if (state.accountName == null && state.feedItems.isEmpty()) {
-                        Text(
-                            text = "Лента подписок",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = TextPrimary,
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = "Войди в SoundCloud, чтобы видеть свежие релизы и репосты от любимых артистов.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = TextSecondary,
-                            textAlign = TextAlign.Center,
-                        )
-                        Spacer(modifier = Modifier.height(18.dp))
-                        PrimaryButton(
-                            text = "Войти в SoundCloud",
-                            onClick = onLoginClick,
-                        )
-                    } else {
-                        Text(
-                            text = "По этому фильтру пока пусто",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = TextPrimary,
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = if (state.feedFilter != FeedFilter.ALL) {
-                                "Попробуй переключить фильтр ленты."
-                            } else {
-                                "Подпишись на артистов, чтобы их свежие треки появлялись здесь."
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = TextSecondary,
-                            textAlign = TextAlign.Center,
-                        )
-                        if (state.feedFilter != FeedFilter.ALL) {
-                            Spacer(modifier = Modifier.height(14.dp))
-                            FilterPill(
-                                label = "Сбросить фильтр",
-                                selected = true,
-                                onClick = { onSelectFilter(FeedFilter.ALL) },
-                            )
-                        }
-                    }
-                }
-            }
-        } else {
-            items(
-                items = items,
-                key = { it.id },
-                contentType = { "feed_card" },
-            ) { feedItem ->
-                val track = state.tracksById[feedItem.trackId] ?: return@items
+            val minimumHeight = 414.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+            val card: @Composable (Int) -> Unit = { index ->
+                val item = items[index]
+                val track = state.tracksById.getValue(item.trackId)
                 val isCurrent = state.currentTrackId == track.id
-
                 FeedTrackCard(
-                    item = feedItem,
+                    item = item,
                     track = track,
                     isPlaying = isCurrent && state.isPlaying,
                     progressFractionProvider = {
                         if (isCurrent && track.durationMs > 0L) {
-                            (positionMsProvider().toFloat() / track.durationMs.toFloat()).coerceIn(0f, 1f)
+                            (positionMsProvider().toFloat() / track.durationMs).coerceIn(0f, 1f)
                         } else {
                             0f
                         }
                     },
                     onPlayToggle = {
-                        if (isCurrent) onTogglePlayPause()
-                        else onPlayTrack(track.id, queueIds)
+                        if (isCurrent) onTogglePlayPause() else onPlayTrack(track.id, queueIds.drop(index))
                     },
                     onToggleLike = { onToggleLike(track.id) },
                     onToggleRepost = { onToggleRepost(track.id) },
@@ -220,11 +163,121 @@ fun FeedScreen(
                             onOpenArtist(id, track.artist, track.artistHandle)
                         }
                     },
-                    modifier = Modifier.padding(horizontal = 16.dp),
+                    modifier = Modifier.fillMaxWidth().height(maxOf(maxHeight, minimumHeight)),
                 )
+            }
+
+            // Switching filters starts at the top. Liking a track keeps the current page.
+            key(state.feedFilter) {
+                when {
+                    items.isEmpty() -> EmptyFeed(state, onLoginClick, onSelectFilter)
+                    maxHeight >= minimumHeight -> VerticalPager(
+                        state = rememberPagerState { items.size },
+                        key = { items[it].id },
+                        pageSpacing = 8.dp,
+                        modifier = Modifier.fillMaxSize(),
+                    ) { index -> card(index) }
+                    // Landscape and enlarged type: allow every control to scroll into view.
+                    else -> LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        items(count = items.size, key = { items[it].id }) { index -> card(index) }
+                    }
+                }
+            }
+            FeedFilters(state.feedFilter, onSelectFilter)
+        }
+    }
+}
+
+@Composable
+private fun FeedFilters(selected: FeedFilter, onSelectFilter: (FeedFilter) -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(FeedShape)
+            .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.56f), Color.Transparent)))
+            .horizontalScroll(rememberScrollState())
+            .selectableGroup()
+            .padding(horizontal = 6.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        FeedFilter.entries.forEach { filter ->
+            val active = selected == filter
+            Box(
+                modifier = Modifier
+                    .widthIn(min = 48.dp)
+                    .heightIn(min = 52.dp)
+                    .selectable(
+                        selected = active,
+                        role = Role.Tab,
+                        onClick = { onSelectFilter(filter) },
+                    )
+                    .padding(horizontal = 9.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = filter.label,
+                    color = Color.White.copy(alpha = if (active) 1f else 0.8f),
+                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                )
+                if (active) {
+                    Spacer(
+                        Modifier.align(Alignment.BottomCenter)
+                            .width(20.dp).height(2.dp).background(Color.White, CircleShape),
+                    )
+                }
             }
         }
     }
+}
+
+@Composable
+private fun EmptyFeed(
+    state: SoundWaveUiState,
+    onLoginClick: () -> Unit,
+    onSelectFilter: (FeedFilter) -> Unit,
+) {
+    val showLogin = state.accountName == null && state.feedItems.isEmpty()
+    val filtered = state.feedFilter != FeedFilter.ALL
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(start = 16.dp, end = 16.dp, top = 72.dp, bottom = 32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        if (state.isLoading) {
+            CircularProgressIndicator(color = TextPrimary)
+            return@Column
+        }
+        Text(
+            text = if (showLogin || !filtered) "Лента подписок" else "По этому фильтру пока пусто",
+            style = MaterialTheme.typography.headlineMedium,
+            color = TextPrimary,
+            textAlign = TextAlign.Center,
+        )
+        Text(
+            text = when {
+                showLogin -> "Войди в SoundCloud, чтобы видеть новые треки и репосты любимых артистов."
+                filtered -> "Выбери другой фильтр, чтобы посмотреть остальные треки."
+                else -> "Подпишись на артистов, чтобы их свежие треки появлялись здесь."
+            },
+            modifier = Modifier.padding(top = 8.dp, bottom = 20.dp),
+            style = MaterialTheme.typography.bodyMedium,
+            color = TextSecondary,
+            textAlign = TextAlign.Center,
+        )
+        if (showLogin) {
+            PrimaryButton(text = "Войти в SoundCloud", onClick = onLoginClick)
+        } else if (filtered) {
+            SecondaryButton(text = "Сбросить фильтр", onClick = { onSelectFilter(FeedFilter.ALL) })
+        }
     }
 }
 
@@ -242,271 +295,219 @@ private fun FeedTrackCard(
     onArtistClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Column(
+    val playLabel = if (isPlaying) "Пауза" else "Играть"
+    Box(
         modifier = modifier
-            .fillMaxWidth()
-            .clip(CardShape)
-            .background(SurfaceBase)
-            .border(0.75.dp, BorderSubtle, CardShape)
-            .padding(14.dp),
+            .clip(FeedShape)
+            .border(1.dp, BorderSubtle, FeedShape),
     ) {
-        if (item.repostedBy != null) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                modifier = Modifier.padding(bottom = 6.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Repeat,
-                    contentDescription = null,
-                    tint = TextMuted,
-                    modifier = Modifier.size(14.dp),
-                )
-                Text(
-                    text = "${item.repostedBy} сделал репост · ${item.postedAgo}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextMuted,
-                )
-            }
-        }
-
-        // Artist row
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
-                .clickable(enabled = track.artistId != null, onClick = onArtistClick),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.weight(1f),
-            ) {
-                AvatarImage(
-                    name = track.artist,
-                    avatarUrl = track.artistAvatarUrl,
-                    accent = track.artworkPalette.secondary,
-                    modifier = Modifier.size(28.dp),
-                )
-                Text(
-                    text = track.artist,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                if (track.isVerifiedArtist) {
-                    Icon(
-                        imageVector = Icons.Rounded.CheckCircle,
-                        contentDescription = null,
-                        tint = AccentOrange,
-                        modifier = Modifier.size(14.dp),
-                    )
-                }
-            }
-            Text(
-                text = item.postedAgo,
-                style = MaterialTheme.typography.bodySmall,
-                color = TextMuted,
-            )
-        }
-
-        if (!item.caption.isNullOrBlank()) {
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = item.caption,
-                style = MaterialTheme.typography.bodyMedium,
-                color = TextSecondary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        // SoundCloud Hero Media Box with real artwork + inline Mini Waveform & Play Overlay
+        ArtworkTile(
+            palette = track.artworkPalette,
+            artworkUrl = track.artworkUrl,
+            highRes = true,
+            modifier = Modifier.fillMaxSize(),
+            cornerRadius = 0.dp,
+            showMonogram = false,
+        )
         Box(
             modifier = Modifier
+                .fillMaxSize()
+                .background(FeedScrim)
+                .clickable(onClickLabel = playLabel, onClick = onPlayToggle),
+        )
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .height(172.dp)
-                .clip(CardShape)
-                .clickable(onClick = onPlayToggle),
+                .feedControlsScrim()
+                .padding(start = 16.dp, end = 8.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            ArtworkTile(
-                palette = track.artworkPalette,
-                artworkUrl = track.artworkUrl,
-                highRes = false,
-                modifier = Modifier.fillMaxSize(),
-                cornerRadius = 12.dp,
-                showMonogram = false,
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(FeedHeroScrim),
-            )
-
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(10.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .background(Color(0xB80D0D0F), RoundedCornerShape(6.dp))
-                        .border(0.75.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(6.dp))
-                        .padding(horizontal = 7.dp, vertical = 3.dp),
-                ) {
-                    Text(
-                        text = track.audioFormat.shortBadge,
-                        style = TabularTelemetryStyle,
-                        color = TextSecondary,
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(6.dp))
-                        .padding(horizontal = 7.dp, vertical = 3.dp),
-                ) {
-                    Text(
-                        text = formatDuration(track.durationMs),
-                        style = TabularTelemetryStyle,
-                        color = Color.White,
-                    )
-                }
-            }
-
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .fillMaxWidth()
-                    .padding(12.dp),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(AccentOrange),
-                        contentAlignment = Alignment.Center,
-                    ) {
+            Column(modifier = Modifier.weight(1f)) {
+                if (!item.repostedBy.isNullOrBlank()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
-                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = if (isPlaying) "Пауза" else "Играть",
+                            imageVector = Icons.Rounded.Repeat,
+                            contentDescription = "Репост",
                             tint = Color.White,
-                            modifier = Modifier.size(22.dp),
+                            modifier = Modifier.size(16.dp),
                         )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = track.title,
-                            style = MaterialTheme.typography.titleMedium,
+                            text = item.repostedBy,
+                            modifier = Modifier.padding(start = 6.dp),
                             color = Color.White,
+                            style = MaterialTheme.typography.labelMedium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        val metaLine = remember(track.genre, track.playsCount) {
-                            buildString {
-                                if (track.genre.isNotBlank()) {
-                                    append("#${track.genre} · ")
-                                }
-                                append("▶ ${formatCompactCount(track.playsCount)}")
-                            }
-                        }
-                        Text(
-                            text = metaLine,
-                            style = TabularTelemetryStyle,
-                            color = Color.White.copy(alpha = 0.72f),
+                    }
+                    Spacer(Modifier.height(6.dp))
+                }
+                if (!item.caption.isNullOrBlank()) {
+                    Text(
+                        text = item.caption,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White.copy(alpha = 0.9f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                }
+                Text(
+                    text = track.title,
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = Color.White,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clickable(
+                            enabled = track.artistId != null,
+                            onClickLabel = "Открыть профиль",
+                            onClick = onArtistClick,
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    AvatarImage(
+                        name = track.artist,
+                        avatarUrl = track.artistAvatarUrl,
+                        accent = track.artworkPalette.secondary,
+                        modifier = Modifier.size(32.dp),
+                    )
+                    Text(
+                        text = track.artist,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (track.isVerifiedArtist) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = "Проверенный артист",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp),
                         )
                     }
                 }
-                Spacer(modifier = Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = "Прослушивания",
+                        tint = Color.White,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = buildList {
+                            add(formatCompactCount(track.playsCount))
+                            if (item.postedAgo.isNotBlank()) add(item.postedAgo)
+                            if (track.genre.isNotBlank()) add("#${track.genre}")
+                        }.joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.8f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 MiniWaveformPreview(
                     waveform = track.waveform,
                     progressFractionProvider = progressFractionProvider,
                     modifier = Modifier
+                        .padding(vertical = 8.dp)
                         .fillMaxWidth()
-                        .height(34.dp),
+                        .height(28.dp),
+                )
+                Text(
+                    text = "${formatDuration(track.durationMs)}  ·  ${track.audioFormat.shortBadge}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.White.copy(alpha = 0.8f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            FeedActionButton(
-                icon = if (track.isLiked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
-                label = formatCompactCount(track.likesCount),
-                active = track.isLiked,
-                onClick = onToggleLike,
-                modifier = Modifier.weight(1f),
-            )
-            FeedActionButton(
-                icon = Icons.Rounded.Repeat,
-                label = "Репост",
-                active = track.isReposted,
-                onClick = onToggleRepost,
-                modifier = Modifier.weight(1f),
-            )
-            FeedActionButton(
-                icon = Icons.Outlined.ChatBubbleOutline,
-                label = formatCompactCount(track.commentsCount.toLong()),
-                active = false,
-                onClick = onOpenComments,
-                modifier = Modifier.weight(1f),
-            )
-            FeedActionButton(
-                icon = Icons.AutoMirrored.Outlined.PlaylistAdd,
-                label = "Далее",
-                active = false,
-                onClick = onQueueNext,
-                modifier = Modifier.weight(1f),
-            )
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FeedAction(
+                    icon = if (track.isLiked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+                    label = formatCompactCount(track.likesCount),
+                    description = if (track.isLiked) "Убрать из понравившихся" else "Нравится",
+                    active = track.isLiked,
+                    onClick = onToggleLike,
+                )
+                FeedAction(
+                    icon = Icons.Outlined.ChatBubbleOutline,
+                    label = formatCompactCount(track.commentsCount.toLong()),
+                    description = "Комментарии",
+                    onClick = onOpenComments,
+                )
+                FeedAction(
+                    icon = Icons.Rounded.Repeat,
+                    label = "Репост",
+                    description = if (track.isReposted) "Отменить репост" else "Сделать репост",
+                    active = track.isReposted,
+                    onClick = onToggleRepost,
+                )
+                FeedAction(
+                    icon = Icons.AutoMirrored.Outlined.PlaylistAdd,
+                    label = "Далее",
+                    description = "Слушать следующим",
+                    onClick = onQueueNext,
+                )
+                IconButton(
+                    onClick = onPlayToggle,
+                    modifier = Modifier
+                        .padding(top = 8.dp)
+                        .size(48.dp)
+                        .border(3.dp, Color.White.copy(alpha = 0.3f), CircleShape),
+                ) {
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = playLabel,
+                        tint = Color.White,
+                        modifier = Modifier.size(30.dp),
+                    )
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun FeedActionButton(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+private fun FeedAction(
+    icon: ImageVector,
     label: String,
-    active: Boolean,
+    description: String,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier,
+    active: Boolean = false,
 ) {
-    val tint = if (active) AccentOrange else TextSecondary
-    Row(
-        modifier = modifier
-            .height(40.dp)
-            .clip(ControlShape)
-            .background(if (active) AccentOrange.copy(alpha = 0.14f) else SurfaceElevated.copy(alpha = 0.65f))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
+    Column(
+        modifier = Modifier
+            .width(64.dp)
+            .heightIn(min = 54.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(role = Role.Button, onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
     ) {
         Icon(
             imageVector = icon,
-            contentDescription = label,
-            tint = tint,
-            modifier = Modifier.size(16.dp),
+            contentDescription = description,
+            tint = if (active) AccentOrange else Color.White,
+            modifier = Modifier.size(25.dp),
         )
-        Spacer(modifier = Modifier.width(3.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,
-            color = tint,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 13.sp,
+            color = Color.White,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )

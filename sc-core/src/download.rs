@@ -5,10 +5,10 @@ use crate::models::Track;
 use crate::stream::{Protocol, StreamKind};
 use futures_util::StreamExt;
 use std::path::{Path, PathBuf};
+use tempfile::TempPath;
 use tokio::io::{AsyncWriteExt, BufWriter};
 
-/// Max UTF-8 byte length of the combined `artist - title` stem so that
-/// `" (999).m4a.part"` never exceeds Linux/Android's 255-byte `NAME_MAX`.
+/// Leave space for a collision suffix and extension under the 255-byte NAME_MAX.
 const MAX_PART_BYTES: usize = 90;
 const MAX_STEM_BYTES: usize = 190;
 
@@ -23,41 +23,48 @@ pub async fn save_track(sc: &SoundCloud, track: &Track, dir: &Path) -> Result<Pa
     let ext = ext_for(&info.mime, info.protocol);
     let raw_stem = format!("{} - {}", sanitize(track.artist()), sanitize(&track.title));
     let stem = truncate_utf8_bytes(&raw_stem, MAX_STEM_BYTES);
-    let final_path = unique_path(dir, stem, ext).await;
-    let part_path = final_path.with_extension(format!("{ext}.part"));
+    // The guard removes partial files on errors and cancelled futures. Concurrent
+    // downloads with the same title must never share a staging file.
+    let mut part_path = staging_file(dir)?;
 
-    let download_result = match info.protocol {
+    let written = match info.protocol {
         Protocol::Progressive => fetch_to_file(sc.http(), &info.url, &part_path).await,
         Protocol::Hls => hls::download(sc.http(), &info.url, &part_path).await,
-    };
-
-    let written = match download_result {
-        Ok(bytes) if bytes > 0 => bytes,
-        Ok(_) => {
-            let _ = tokio::fs::remove_file(&part_path).await;
-            return Err(ScError::Other("download produced an empty file".into()));
-        }
-        Err(err) => {
-            let _ = tokio::fs::remove_file(&part_path).await;
-            return Err(err);
-        }
-    };
-
-    if let Err(err) = tokio::fs::rename(&part_path, &final_path).await {
-        let _ = tokio::fs::remove_file(&part_path).await;
-        return Err(err.into());
+    }?;
+    if written == 0 {
+        return Err(ScError::Other("download produced an empty file".into()));
     }
-    let _ = written;
 
     // A tag write must never destroy a good download. Fragmented MP4 from HLS
     // is left alone: its moov sits in the init segment, tag rewriters choke on it.
-    if info.protocol == Protocol::Progressive {
-        let tag_path = final_path.clone();
+    if cfg!(feature = "tagging")
+        && info.protocol == Protocol::Progressive
+        && matches!(ext, "mp3" | "m4a")
+    {
+        let source = part_path.to_path_buf();
         let tag_track = track.clone();
-        let _ = tokio::task::spawn_blocking(move || tag_file(&tag_path, &tag_track)).await;
+        if let Ok(Ok(tagged)) =
+            tokio::task::spawn_blocking(move || tagged_copy(&source, &tag_track, ext)).await
+        {
+            part_path = tagged;
+        }
     }
 
-    Ok(final_path)
+    persist_unique(part_path, dir, stem, ext)
+}
+
+fn staging_file(dir: &Path) -> Result<TempPath> {
+    Ok(tempfile::Builder::new()
+        .suffix(".part")
+        .tempfile_in(dir)?
+        .into_temp_path())
+}
+
+fn tagged_copy(source: &Path, track: &Track, ext: &str) -> Result<TempPath> {
+    let copy = staging_file(source.parent().unwrap_or_else(|| Path::new(".")))?;
+    std::fs::copy(source, &copy)?;
+    tag_file(&copy, track, ext)?;
+    Ok(copy)
 }
 
 fn ext_for(mime: &str, protocol: Protocol) -> &'static str {
@@ -87,8 +94,11 @@ pub fn sanitize(input: &str) -> String {
             cleaned.push(ch);
         }
     }
-    let trimmed = cleaned.trim().trim_matches('.').trim();
-    let mut out = truncate_utf8_bytes(trimmed, MAX_PART_BYTES).trim().to_string();
+    let trim_char = |c: char| c == '.' || c.is_whitespace();
+    let trimmed = cleaned.trim_matches(trim_char);
+    let mut out = truncate_utf8_bytes(trimmed, MAX_PART_BYTES)
+        .trim_end_matches(trim_char)
+        .to_string();
     if out.is_empty() {
         out.push_str("untitled");
     }
@@ -106,14 +116,50 @@ fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
     &s[..end]
 }
 
-async fn unique_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
-    let mut candidate = dir.join(format!("{stem}.{ext}"));
-    let mut n = 2;
-    while tokio::fs::try_exists(&candidate).await.unwrap_or(false) && n < 1000 {
-        candidate = dir.join(format!("{stem} ({n}).{ext}"));
-        n += 1;
+fn persist_unique(mut part: TempPath, dir: &Path, stem: &str, ext: &str) -> Result<PathBuf> {
+    use std::io::ErrorKind;
+    for n in 1..=999 {
+        let name = if n == 1 {
+            format!("{stem}.{ext}")
+        } else {
+            format!("{stem} ({n}).{ext}")
+        };
+        let candidate = dir.join(name);
+        match part.persist_noclobber(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(e) if e.error.kind() == ErrorKind::AlreadyExists => part = e.path,
+            Err(e)
+                if matches!(
+                    e.error.kind(),
+                    ErrorKind::PermissionDenied | ErrorKind::Unsupported | ErrorKind::InvalidInput
+                ) =>
+            {
+                part = e.path;
+                match publish_reserved(&part, &candidate) {
+                    Ok(()) => return Ok(candidate),
+                    Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
+                    Err(err) => return Err(err.into()),
+                }
+            }
+            Err(e) => return Err(e.error.into()),
+        }
     }
-    candidate
+    Err(ScError::Other("too many downloads with this name".into()))
+}
+
+// Emulated Android storage can disallow both no-replace renames and hard
+// links. Reserve the destination with exclusive create before ordinary rename.
+fn publish_reserved(part: &Path, target: &Path) -> std::io::Result<()> {
+    let reservation = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(target)?;
+    drop(reservation);
+    if let Err(error) = std::fs::rename(part, target) {
+        let _ = std::fs::remove_file(target);
+        return Err(error);
+    }
+    Ok(())
 }
 
 async fn fetch_to_file(http: &reqwest::Client, url: &str, path: &Path) -> Result<u64> {
@@ -134,14 +180,9 @@ async fn fetch_to_file(http: &reqwest::Client, url: &str, path: &Path) -> Result
 }
 
 #[cfg(feature = "tagging")]
-fn tag_file(path: &Path, track: &Track) -> Result<()> {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(str::to_ascii_lowercase);
-
-    match ext.as_deref() {
-        Some("mp3") => {
+fn tag_file(path: &Path, track: &Track, ext: &str) -> Result<()> {
+    match ext {
+        "mp3" => {
             use id3::TagLike;
             let mut tag = id3::Tag::new();
             tag.set_title(track.title.clone());
@@ -155,7 +196,7 @@ fn tag_file(path: &Path, track: &Track) -> Result<()> {
             tag.write_to_path(path, id3::Version::Id3v24)
                 .map_err(|err| ScError::Other(format!("id3 write: {err}")))?;
         }
-        Some("m4a") => {
+        "m4a" => {
             let mut tag = mp4ameta::Tag::read_from_path(path)
                 .map_err(|err| ScError::Other(format!("mp4 tag read: {err}")))?;
             tag.set_title(track.title.clone());
@@ -176,7 +217,7 @@ fn tag_file(path: &Path, track: &Track) -> Result<()> {
 }
 
 #[cfg(not(feature = "tagging"))]
-fn tag_file(_path: &Path, _track: &Track) -> Result<()> {
+fn tag_file(_path: &Path, _track: &Track, _ext: &str) -> Result<()> {
     Ok(())
 }
 
@@ -185,9 +226,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn publishes_without_overwriting_matching_downloads() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("Artist - Track.mp3");
+        std::fs::write(&first, "original").unwrap();
+        let part = staging_file(dir.path()).unwrap();
+        std::fs::write(&part, "new").unwrap();
+        let saved = persist_unique(part, dir.path(), "Artist - Track", "mp3").unwrap();
+        assert_eq!(saved, dir.path().join("Artist - Track (2).mp3"));
+        assert_eq!(std::fs::read_to_string(first).unwrap(), "original");
+        assert_eq!(std::fs::read_to_string(saved).unwrap(), "new");
+    }
+
+    #[test]
+    fn reserved_publish_handles_collisions_and_cleans_failed_reservations() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("track.mp3");
+        let part = staging_file(dir.path()).unwrap();
+        assert_eq!(part.extension().unwrap(), "part");
+        std::fs::write(&part, b"song").unwrap();
+        publish_reserved(&part, &target).unwrap();
+        assert_eq!(
+            publish_reserved(&part, &target).unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), b"song");
+        let missing = dir.path().join("missing.mp3");
+        assert!(publish_reserved(&part, &missing).is_err());
+        assert!(!missing.exists());
+    }
+
+    #[test]
     fn sanitizes_path_parts() {
         assert_eq!(sanitize("AC/DC: Back?"), "AC_DC_ Back_");
         assert_eq!(sanitize("..."), "untitled");
+        assert_eq!(sanitize(". .. ."), "untitled");
         assert_eq!(sanitize("  "), "untitled");
     }
 

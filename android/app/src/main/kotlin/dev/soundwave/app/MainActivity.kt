@@ -28,6 +28,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        notificationPermissionRequested = savedInstanceState?.getBoolean(KEY_PERMISSION_REQUESTED) == true
 
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
@@ -41,7 +42,9 @@ class MainActivity : ComponentActivity() {
         // Keystore decryption, OkHttp, and CookieManager stay off the main thread.
         WebMutationClient.init(this)
 
-        if (intent?.getBooleanExtra(PlaybackCommandBridge.EXTRA_OPEN_NOW_PLAYING, false) == true) {
+        if (savedInstanceState == null &&
+            intent?.getBooleanExtra(PlaybackCommandBridge.EXTRA_OPEN_NOW_PLAYING, false) == true
+        ) {
             openNowPlayingSignal.intValue++
         }
 
@@ -54,6 +57,11 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean(KEY_PERMISSION_REQUESTED, notificationPermissionRequested)
+        super.onSaveInstanceState(outState)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -73,5 +81,9 @@ class MainActivity : ComponentActivity() {
             notificationPermissionRequested = true
             requestNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+    }
+
+    private companion object {
+        const val KEY_PERMISSION_REQUESTED = "notificationPermissionRequested"
     }
 }

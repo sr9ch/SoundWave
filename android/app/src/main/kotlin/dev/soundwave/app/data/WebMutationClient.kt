@@ -8,7 +8,6 @@ import android.provider.Settings
 import android.util.Log
 import android.webkit.CookieManager
 import androidx.core.content.edit
-import co.datadome.sdk.DataDomeConfiguration
 import co.datadome.sdk.DataDomeInterceptor
 import co.datadome.sdk.DataDomeSDK
 import co.datadome.sdk.DataDomeSDKListener
@@ -27,7 +26,6 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.math.BigInteger
-import java.net.URL
 import java.security.MessageDigest
 import java.text.Normalizer
 import java.util.Locale
@@ -50,7 +48,6 @@ object WebMutationClient {
     private const val TAG = "SoundWave"
     private const val BASE = "https://api-mobile.soundcloud.com"
     private const val DATADOME_KEY = "7FC6D561817844F25B65CDD97F28A1"
-    private const val DATADOME_VERSION = "3.0.14"
     private const val HINT_PREFS = "sc_session_hint"
     private const val KEY_HAS_SESSION_HINT = "has_official_session"
 
@@ -63,7 +60,10 @@ object WebMutationClient {
     private const val APP_VERSION = "2026.12.02-tv-release"
     private const val APP_VERSION_CODE = "385007"
     private const val APP_ENVIRONMENT = "prod"
-    private const val ACCEPT = "application/json"
+    private const val ACCEPT = "application/json; charset=utf-8"
+    private const val APP_LOCALE = "en"
+    private const val ACCEPT_LANGUAGE = "en-US,en;q=0.9"
+    private const val REQUESTED_FEATURES = "system_playlist_in_library=true"
     private val USER_AGENT: String by lazy { buildUserAgent() }
 
     private fun buildUserAgent(): String {
@@ -112,6 +112,8 @@ object WebMutationClient {
     @Volatile private var officialToken: String? = null
     @Volatile private var officialDataDome: String? = null
     @Volatile private var cachedOfficialMeJson: String? = null
+    @Volatile var officialAccountId: Long? = null
+        private set
 
     fun http(): OkHttpClient? = client
 
@@ -162,8 +164,15 @@ object WebMutationClient {
         hydrateMutex.withLock {
             if (hydrated) return
             withContext(Dispatchers.IO) {
-                val loaded = runCatching { store()?.loadOfficial() }.getOrNull()
+                val storage = store() ?: return@withContext
+                val loaded = try {
+                    storage.loadOfficial()
+                } catch (_: Exception) {
+                    Log.w(TAG, "Encrypted session is currently unavailable")
+                    return@withContext
+                }
                 if (loaded != null && officialToken == null) {
+                    officialAccountId = loaded.userId
                     officialToken = loaded.token
                     if (officialDataDome == null) officialDataDome = loaded.datadome
                     setSessionHint(true)
@@ -185,56 +194,55 @@ object WebMutationClient {
         }
     }
 
-    suspend fun acceptOfficialSession(token: String, datadome: String?) {
-        officialToken = token
-        cachedOfficialMeJson = null
+    suspend fun acceptOfficialSession(token: String, datadome: String?) = hydrateMutex.withLock {
+        require(token.isNotBlank())
         val cleanCookie = datadome?.takeIf { it.isNotBlank() }?.removePrefix("datadome=")
-        if (cleanCookie != null) officialDataDome = cleanCookie
-        hydrated = true
-        setSessionHint(true)
         withContext(Dispatchers.IO) {
-            runCatching { store()?.saveOfficial(token, cleanCookie) }
-        }
-        if (BuildConfig.DEBUG) {
-            Log.i(TAG, "official session accepted: hasToken=true hasDatadome=${cleanCookie != null}")
+            checkNotNull(store()).saveOfficial(token, cleanCookie)
+            cachedOfficialMeJson = null
+            officialAccountId = null
+            officialDataDome = cleanCookie
+            officialToken = token
+            hydrated = true
+            setSessionHint(true)
         }
     }
 
-    suspend fun clearMobileToken() {
-        officialToken = null
-        officialDataDome = null
-        cachedOfficialMeJson = null
-        mobileToken = null
-        mobileTokenSource = null
-        setSessionHint(false)
+    suspend fun clearMobileToken() = hydrateMutex.withLock {
         withContext(Dispatchers.IO) {
-            runCatching { store()?.clearOfficial() }
+            officialToken = null
+            officialDataDome = null
+            officialAccountId = null
+            cachedOfficialMeJson = null
+            mobileToken = null
+            mobileTokenSource = null
+            hydrated = true
+            setSessionHint(false)
+            store()?.clearOfficial()
         }
     }
 
     suspend fun officialUserJson(): JSONObject? {
         hydrateSession()
-        if (!hasOfficialSession()) return null
-        cachedOfficialMeJson?.let { cached ->
-            runCatching {
-                val root = JSONObject(cached)
-                root.optJSONObject("user") ?: root
-            }.getOrNull()?.let { return it }
-        }
+        val owner = officialToken ?: return null
         return meMutex.withLock {
-            cachedOfficialMeJson?.let { cached ->
-                runCatching {
-                    val root = JSONObject(cached)
-                    root.optJSONObject("user") ?: root
-                }.getOrNull()?.let { return@withLock it }
-            }
+            if (owner != officialToken) return@withLock null
+            cachedOfficialMeJson?.let { return@withLock JSONObject(it) }
             val result = requestOfficial("GET", "/me", null)
             if (!result.ok) return@withLock null
-            cachedOfficialMeJson = result.body
-            runCatching {
-                val root = JSONObject(result.body)
-                root.optJSONObject("user") ?: root
-            }.getOrNull()
+            val root = runCatching { JSONObject(result.body) }.getOrNull() ?: return@withLock null
+            val user = root.optJSONObject("user") ?: root
+            val id = user.optLong("id").takeIf { it > 0L }
+                ?: user.optString("urn").substringAfterLast(':').toLongOrNull()?.takeIf { it > 0L }
+                ?: return@withLock null
+            // A profile request may finish after logout or a new pairing.
+            hydrateMutex.withLock publish@{
+                if (owner != officialToken) return@publish null
+                cachedOfficialMeJson = user.toString()
+                officialAccountId = id
+                withContext(Dispatchers.IO) { runCatching { store()?.saveOfficialUserId(id) } }
+                user
+            }
         }
     }
 
@@ -252,7 +260,8 @@ object WebMutationClient {
         hydrateSession()
         val token = officialToken ?: throw IllegalStateException("нет official token")
         val http = sharedHttpClient()
-        val base = if (path.startsWith("http")) path else "https://api-v2.soundcloud.com$path"
+        require(path.startsWith('/') && !path.startsWith("//"))
+        val base = "https://api-v2.soundcloud.com$path"
         val sep = if (base.contains('?')) '&' else '?'
         val url = if (base.contains("client_id=")) base else "$base${sep}client_id=$webClientId"
         val verb = method.uppercase(Locale.US)
@@ -287,7 +296,7 @@ object WebMutationClient {
     }
 
     /**
-     * The DataDome SDK is only needed for the legacy web-token path. Building it
+     * The SDK handles mobile API calls and the legacy web-token path. Building it
      * lazily off the main thread keeps cold launch fast.
      */
     private suspend fun dataDomeClient(): OkHttpClient = withContext(Dispatchers.IO) {
@@ -299,12 +308,9 @@ object WebMutationClient {
 
     private fun buildClient(context: Context): OkHttpClient {
         val app = context as android.app.Application
-        val sdk = DataDomeSDK.with(
-            app,
-            DATADOME_KEY,
-            DATADOME_VERSION,
-            DataDomeConfiguration(URL(BASE)),
-        )
+        // Official Android TV 2026.12.02 passes its app version (not the SDK
+        // version) as the third argument to DataDomeSDK.with.
+        val sdk = DataDomeSDK.with(app, DATADOME_KEY, APP_VERSION)
             .listener(object : DataDomeSDKListener() {
                 override fun onError(errno: Int, error: String?) {
                     if (BuildConfig.DEBUG) Log.e(TAG, "datadome error $errno: $error")
@@ -377,7 +383,8 @@ object WebMutationClient {
         clientId: String? = null,
     ): Result = withContext(Dispatchers.IO) {
         val http = sharedHttpClient()
-        val base = if (path.startsWith("http")) path else BASE + path
+        require(path.startsWith('/') && !path.startsWith("//"))
+        val base = BASE + path
         val url = clientId?.let {
             val sep = if (base.contains('?')) '&' else '?'
             "$base${sep}client_id=$it"
@@ -389,18 +396,16 @@ object WebMutationClient {
             } else {
                 null
             }
-        val cookie = officialDataDome
         val request = Request.Builder()
             .url(url)
             .header("Accept", ACCEPT)
+            .header("Accept-Language", ACCEPT_LANGUAGE)
             .header("User-Agent", USER_AGENT)
             .header("App-Version", APP_VERSION_CODE)
-            .header("App-Locale", "en")
+            .header("App-Locale", APP_LOCALE)
             .header("App-Environment", APP_ENVIRONMENT)
+            .header("App-Requested-Features", REQUESTED_FEATURES)
             .header("UDID", resolveUdid())
-            .apply {
-                if (!cookie.isNullOrBlank()) header("Cookie", "datadome=$cookie")
-            }
             .method(verb, payload)
             .build()
         http.newCall(request).execute().use { response ->
@@ -419,32 +424,36 @@ object WebMutationClient {
     ): Result = withContext(Dispatchers.IO) {
         hydrateSession()
         val token = officialToken ?: throw IllegalStateException("нет official token")
-        val http = sharedHttpClient()
-        val base = if (path.startsWith("http")) path else BASE + path
+        val verb = method.uppercase(Locale.US)
+        // DataDome protects official mobile API traffic. Use the SDK-enabled
+        // client for every official request (reads and writes), like the
+        // official app: it attaches its headers/cookie, shows the challenge
+        // when required, and retries after it is solved.
+        val http = dataDomeClient()
+        require(path.startsWith('/') && !path.startsWith("//"))
+        val base = BASE + path
         val sep = if (base.contains('?')) '&' else '?'
         val url = if (base.contains("client_id=")) base else "$base${sep}client_id=$CLIENT_ID"
-        val verb = method.uppercase(Locale.US)
         val payload = body?.toRequestBody(json)
             ?: if (verb == "POST" || verb == "PUT" || verb == "PATCH") ByteArray(0).toRequestBody(null) else null
-        val cookie = officialDataDome
         val request = Request.Builder()
             .url(url)
             .header("Authorization", "OAuth $token")
             .header("Accept", ACCEPT)
+            .header("Accept-Language", ACCEPT_LANGUAGE)
             .header("User-Agent", USER_AGENT)
             .header("App-Version", APP_VERSION_CODE)
-            .header("App-Locale", "en")
+            .header("App-Locale", APP_LOCALE)
             .header("App-Environment", APP_ENVIRONMENT)
+            .header("App-Requested-Features", REQUESTED_FEATURES)
             .header("UDID", resolveUdid())
-            .apply {
-                if (!cookie.isNullOrBlank()) header("Cookie", "datadome=$cookie")
-            }
             .method(verb, payload)
             .build()
         http.newCall(request).execute().use { response ->
             val text = response.body?.string().orEmpty()
             if (BuildConfig.DEBUG) {
-                Log.i(TAG, "official result: $verb ${path.substringBefore('?')} -> ${response.code}")
+                val challenge = response.header("X-DD-B") != null
+                Log.i(TAG, "official result: $verb ${path.substringBefore('?')} -> ${response.code}${if (challenge) " (background challenge)" else ""}")
             }
             Result(response.code, text)
         }
@@ -463,7 +472,8 @@ object WebMutationClient {
         val http = dataDomeClient()
         val apiToken = ensureMobileToken(token, refreshToken, http)
 
-        val base = if (path.startsWith("http")) path else BASE + path
+        require(path.startsWith('/') && !path.startsWith("//"))
+        val base = BASE + path
         val url = clientId?.let {
             val sep = if (base.contains('?')) '&' else '?'
             "$base${sep}client_id=$it"
@@ -481,10 +491,12 @@ object WebMutationClient {
             .url(url)
             .header("Authorization", "OAuth $apiToken")
             .header("Accept", ACCEPT)
+            .header("Accept-Language", ACCEPT_LANGUAGE)
             .header("User-Agent", USER_AGENT)
             .header("App-Version", APP_VERSION_CODE)
-            .header("App-Locale", "en")
+            .header("App-Locale", APP_LOCALE)
             .header("App-Environment", APP_ENVIRONMENT)
+            .header("App-Requested-Features", REQUESTED_FEATURES)
             .header("UDID", resolveUdid())
             .method(verb, payload)
             .build()
@@ -578,15 +590,8 @@ object WebMutationClient {
     private object SoundCloudCookieJar : CookieJar {
         override fun loadForRequest(url: HttpUrl): List<Cookie> {
             val manager = CookieManager.getInstance()
-            val merged = LinkedHashMap<String, Cookie>()
-            listOf("https://m.soundcloud.com/", "https://soundcloud.com/", url.toString())
-                .forEach { origin ->
-                    val raw = runCatching { manager.getCookie(origin) }.getOrNull() ?: return@forEach
-                    raw.split(';').forEach { part ->
-                        Cookie.parse(url, part.trim())?.let { merged[it.name] = it }
-                    }
-                }
-            return merged.values.toList()
+            val raw = runCatching { manager.getCookie(url.toString()) }.getOrNull() ?: return emptyList()
+            return raw.split(';').mapNotNull { Cookie.parse(url, it.trim()) }
         }
 
         override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {

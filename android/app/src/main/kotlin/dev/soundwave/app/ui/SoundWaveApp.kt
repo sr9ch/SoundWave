@@ -19,11 +19,19 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DynamicFeed
 import androidx.compose.material.icons.outlined.Home
@@ -35,9 +43,6 @@ import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
@@ -45,13 +50,20 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,13 +72,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import dev.soundwave.app.ui.theme.AccentOrangeBright
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import dev.soundwave.app.SoundWaveApplication
+import dev.soundwave.app.update.UpdateHost
+import dev.soundwave.app.update.UpdateViewModel
 import dev.soundwave.app.data.WebMutationClient
 import dev.soundwave.app.domain.AppTab
 import dev.soundwave.app.ui.components.MiniPlayerBar
+import dev.soundwave.app.ui.components.CreatePlaylistDialog
 import dev.soundwave.app.ui.screens.ArtistScreen
 import dev.soundwave.app.ui.screens.FeedScreen
 import dev.soundwave.app.ui.screens.HomeScreen
@@ -76,6 +95,7 @@ import dev.soundwave.app.ui.screens.SearchScreen
 import dev.soundwave.app.ui.sheets.AudioLabSheet
 import dev.soundwave.app.ui.sheets.CommentsSheet
 import dev.soundwave.app.ui.sheets.ExportBackupSheet
+import dev.soundwave.app.ui.sheets.LocalSheetSnackbarHost
 import dev.soundwave.app.ui.sheets.NowPlayingScreen
 import dev.soundwave.app.ui.sheets.PairingLoginScreen
 import dev.soundwave.app.ui.sheets.QueueSheet
@@ -83,12 +103,10 @@ import dev.soundwave.app.ui.sheets.TrackInfoSheet
 import dev.soundwave.app.ui.state.ActiveModalSheet
 import dev.soundwave.app.ui.state.SoundWaveUiState
 import dev.soundwave.app.ui.state.SoundWaveViewModel
-import dev.soundwave.app.ui.theme.AccentOrange
 import dev.soundwave.app.ui.theme.BgCanvas
 import dev.soundwave.app.ui.theme.BorderSubtle
 import dev.soundwave.app.ui.theme.MotionTokens
 import dev.soundwave.app.ui.theme.SoundWaveTheme
-import dev.soundwave.app.ui.theme.SurfaceBase
 import dev.soundwave.app.ui.theme.SurfaceElevated
 import dev.soundwave.app.ui.theme.TextMuted
 import dev.soundwave.app.ui.theme.TextPrimary
@@ -104,10 +122,19 @@ fun SoundWaveApp(
     openNowPlayingSignal: Int = 0,
     onPlaybackStarted: () -> Unit = {},
 ) {
-    val context = LocalContext.current.applicationContext
-    val viewModel: SoundWaveViewModel = viewModel(
-        factory = remember(context) { SoundWaveViewModel.Factory(context) },
+    val context = LocalContext.current
+    val application = context.applicationContext as SoundWaveApplication
+    val updates: UpdateViewModel = viewModel(
+        factory = remember(application) { UpdateViewModel.Factory(application) },
     )
+    val viewModel: SoundWaveViewModel = viewModel(
+        viewModelStoreOwner = application,
+        factory = remember(application) { SoundWaveViewModel.Factory(application) },
+    )
+    DisposableEffect(application, viewModel) {
+        application.attachClient()
+        onDispose { application.detachClient(viewModel) }
+    }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     // Collected as a State object (not delegated) so reading `.value` happens
     // strictly inside Draw/leaf scopes without recomposing the root app tree!
@@ -115,7 +142,7 @@ fun SoundWaveApp(
     val positionMsProvider = remember(positionMsState) { { positionMsState.value } }
 
     val snackbarHostState = remember { SnackbarHostState() }
-    var showLogin by remember {
+    var showLogin by rememberSaveable {
         val dismissedBefore = context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE)
             .getBoolean(KEY_LOGIN_DISMISSED, false)
         mutableStateOf(
@@ -136,10 +163,16 @@ fun SoundWaveApp(
         lastPlayingState.value = state.isPlaying
     }
 
-    LaunchedEffect(state.snackbarMessage) {
+    LaunchedEffect(state.snackbarMessage, state.snackbarTrackUrl) {
         val msg = state.snackbarMessage
         if (msg != null) {
-            snackbarHostState.showSnackbar(msg)
+            val url = state.snackbarTrackUrl
+            val result = snackbarHostState.showSnackbar(
+                message = msg,
+                actionLabel = if (url != null) "Открыть трек" else null,
+                duration = if (url == null) SnackbarDuration.Short else SnackbarDuration.Long,
+            )
+            if (url != null && result == SnackbarResult.ActionPerformed) context.openSoundCloudTrack(url)
             viewModel.clearSnackbar()
         }
     }
@@ -149,7 +182,9 @@ fun SoundWaveApp(
             state.activeSheet != ActiveModalSheet.NONE ||
             state.isNowPlayingOpen ||
             state.selectedArtist != null ||
-            state.selectedPlaylistId != null,
+            state.selectedPlaylistId != null ||
+            (state.activeTab == AppTab.LIBRARY && state.isLibrarySectionOpen) ||
+            (state.activeTab == AppTab.SEARCH && state.searchQuery.isNotEmpty()),
     ) {
         when {
             showLogin -> {
@@ -158,16 +193,19 @@ fun SoundWaveApp(
                 }
                 showLogin = false
             }
-            state.selectedArtist != null -> viewModel.closeArtist()
-            state.selectedPlaylistId != null -> viewModel.closePlaylist()
             state.activeSheet != ActiveModalSheet.NONE -> viewModel.dismissSheet()
+            state.selectedPlaylistId != null -> viewModel.closePlaylist()
+            state.selectedArtist != null -> viewModel.closeArtist()
             state.isNowPlayingOpen -> viewModel.closeNowPlaying()
+            state.activeTab == AppTab.LIBRARY -> viewModel.closeLibrarySection()
+            state.activeTab == AppTab.SEARCH -> viewModel.setSearchQuery("")
         }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
         SoundWaveContent(
             state = state,
+            modifier = if (showLogin) Modifier.clearAndSetSemantics { } else Modifier,
             positionMsProvider = positionMsProvider,
             snackbarHostState = snackbarHostState,
             onSelectTab = viewModel::selectTab,
@@ -193,6 +231,7 @@ fun SoundWaveApp(
             onRemoveRecentSearch = viewModel::removeRecentSearch,
             onSelectSearchTab = viewModel::setSearchTab,
             onSelectLibrarySection = viewModel::setLibrarySection,
+            onCloseLibrarySection = viewModel::closeLibrarySection,
             onSelectLibrarySort = viewModel::setLibrarySort,
             onOpenNowPlaying = viewModel::openNowPlaying,
             onCloseNowPlaying = viewModel::closeNowPlaying,
@@ -212,6 +251,7 @@ fun SoundWaveApp(
             onLoginClick = { showLogin = true },
             onLogout = viewModel::logout,
             onOpenProfile = viewModel::openMyProfile,
+            onCheckUpdates = updates::checkManually,
             onDownloadTrack = viewModel::downloadTrack,
             onDeleteDownload = viewModel::deleteDownload,
             onExportDownloads = viewModel::exportDownloads,
@@ -225,6 +265,8 @@ fun SoundWaveApp(
             onClosePlaylist = viewModel::closePlaylist,
         )
 
+        UpdateHost(updates, canShow = !showLogin && state.activeSheet == ActiveModalSheet.NONE)
+
         AnimatedVisibility(
             visible = showLogin,
             enter = slideInVertically(MotionTokens.drawerTween(MotionTokens.DURATION_PLAYER_ENTER_MS)) { it / 3 } +
@@ -234,8 +276,11 @@ fun SoundWaveApp(
         ) {
             PairingLoginScreen(
                 onMobileToken = { token ->
-                    viewModel.loginOfficial(token)
-                    showLogin = false
+                    // The exiting screen can finish polling after the user chose to skip.
+                    if (showLogin) {
+                        viewModel.loginOfficial(token)
+                        showLogin = false
+                    }
                 },
                 onClose = {
                     context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit {
@@ -251,6 +296,7 @@ fun SoundWaveApp(
 @Composable
 fun SoundWaveContent(
     state: SoundWaveUiState,
+    modifier: Modifier = Modifier,
     positionMsProvider: () -> Long = { state.positionMs },
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
     onSelectTab: (AppTab) -> Unit = {},
@@ -275,6 +321,7 @@ fun SoundWaveContent(
     onSubmitSearch: (String) -> Unit = {},
     onRemoveRecentSearch: (String) -> Unit = {},
     onSelectSearchTab: (dev.soundwave.app.domain.SearchTab) -> Unit = {},
+    onCloseLibrarySection: () -> Unit = {},
     onSelectLibrarySection: (dev.soundwave.app.domain.LibrarySection) -> Unit = {},
     onSelectLibrarySort: (dev.soundwave.app.domain.LibrarySort) -> Unit = {},
     onOpenNowPlaying: () -> Unit = {},
@@ -295,6 +342,7 @@ fun SoundWaveContent(
     onLoginClick: () -> Unit = {},
     onLogout: () -> Unit = {},
     onOpenProfile: () -> Unit = {},
+    onCheckUpdates: () -> Unit = {},
     onDownloadTrack: (String) -> Unit = {},
     onDeleteDownload: (String) -> Unit = {},
     onExportDownloads: () -> Unit = {},
@@ -308,13 +356,36 @@ fun SoundWaveContent(
     onClosePlaylist: () -> Unit = {},
 ) {
     BoxWithConstraints(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxSize()
-            .background(BgCanvas),
+            .background(BgCanvas)
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
     ) {
+        var creatingPlaylist by rememberSaveable { mutableStateOf(false) }
+        val onCreateClick: () -> Unit = {
+            if (state.accountName == null) onLoginClick() else creatingPlaylist = true
+        }
+        if (creatingPlaylist) {
+            CreatePlaylistDialog(
+                onDismiss = { creatingPlaylist = false },
+                onCreate = { title ->
+                    creatingPlaylist = false
+                    onCreatePlaylist(title)
+                },
+            )
+        }
         val isExpandedWidth = maxWidth >= 600.dp
         val isPlayerOverlayVisible = state.isNowPlayingOpen && state.currentTrack != null
-        val isDetailOverlayVisible = state.selectedArtist != null || state.selectedPlaylistId != null
+        val activePlaylist = state.selectedPlaylistId?.let(state::findPlaylist)
+        val isDetailOverlayVisible = state.selectedArtist != null || activePlaylist != null
+        // A refresh or a late search result can remove the open playlist.
+        if (state.selectedPlaylistId != null && activePlaylist == null) {
+            LaunchedEffect(state.selectedPlaylistId) { onClosePlaylist() }
+        }
+        val focusManager = LocalFocusManager.current
+        LaunchedEffect(isDetailOverlayVisible, isPlayerOverlayVisible) {
+            if (isDetailOverlayVisible || isPlayerOverlayVisible) focusManager.clearFocus()
+        }
         val backdropScaleState = animateFloatAsState(
             targetValue = if (isPlayerOverlayVisible) 0.94f else 1f,
             animationSpec = MotionTokens.drawerTween(MotionTokens.DURATION_PLAYER_ENTER_MS),
@@ -340,6 +411,7 @@ fun SoundWaveContent(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .then(if (isPlayerOverlayVisible || isDetailOverlayVisible) Modifier.clearAndSetSemantics { } else Modifier)
                 .graphicsLayer {
                     val s = backdropScaleState.value
                     scaleX = s
@@ -357,21 +429,23 @@ fun SoundWaveContent(
         if (isExpandedWidth) {
             Row(modifier = Modifier.fillMaxSize()) {
                 NavigationRail(
-                    containerColor = SurfaceBase,
+                    containerColor = BgCanvas,
                     contentColor = TextPrimary,
-                    modifier = Modifier.fillMaxHeight(),
+                    modifier = Modifier.fillMaxHeight().statusBarsPadding().navigationBarsPadding()
+                        .verticalScroll(rememberScrollState()),
                 ) {
                     AppTab.entries.forEach { tab ->
+                        if (tab == AppTab.SEARCH) CreateAction(onCreateClick)
                         val selected = state.activeTab == tab
                         NavigationRailItem(
                             selected = selected,
                             onClick = { onSelectTab(tab) },
-                            icon = { Icon(tabIcon(tab, selected), contentDescription = tab.label) },
+                            icon = { Icon(tabIcon(tab, selected), contentDescription = null) },
                             label = { Text(tab.label) },
                             colors = NavigationRailItemDefaults.colors(
-                                selectedIconColor = AccentOrange,
-                                selectedTextColor = AccentOrange,
-                                indicatorColor = AccentOrange.copy(alpha = 0.14f),
+                                selectedIconColor = TextPrimary,
+                                selectedTextColor = TextPrimary,
+                                indicatorColor = Color.Transparent,
                                 unselectedIconColor = TextMuted,
                                 unselectedTextColor = TextMuted,
                             ),
@@ -381,11 +455,6 @@ fun SoundWaveContent(
                 Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
                     Scaffold(
                         containerColor = BgCanvas,
-                        snackbarHost = {
-                            SnackbarHost(snackbarHostState) { data ->
-                                Snackbar(snackbarData = data, containerColor = SurfaceElevated, contentColor = TextPrimary)
-                            }
-                        },
                     ) { innerPadding ->
                         ActiveTabContent(
                             state = state,
@@ -404,7 +473,7 @@ fun SoundWaveContent(
                             onRefreshHome = onRefreshHome,
                             onSelectFeedFilter = onSelectFeedFilter,
                             onOpenCommentsForTrack = { trackId ->
-                                onPlayTrack(trackId, null)
+                                if (state.currentTrackId != trackId) onPlayTrack(trackId, null)
                                 onOpenSheet(ActiveModalSheet.COMMENTS)
                             },
                             onSearchQueryChange = onSearchQueryChange,
@@ -412,6 +481,9 @@ fun SoundWaveContent(
                             onRemoveRecentSearch = onRemoveRecentSearch,
                             onSelectSearchTab = onSelectSearchTab,
                             onSelectLibrarySection = onSelectLibrarySection,
+                            onCloseLibrarySection = onCloseLibrarySection,
+                            onSelectTab = onSelectTab,
+                            onOpenQueue = { onOpenSheet(ActiveModalSheet.QUEUE) },
                             onSelectLibrarySort = onSelectLibrarySort,
                             onSelectArtistFromLibrary = { id -> onOpenArtist(id, null, null) },
                             onOpenExportBackup = { onOpenSheet(ActiveModalSheet.EXPORT_BACKUP) },
@@ -420,6 +492,7 @@ fun SoundWaveContent(
                             onLoginClick = onLoginClick,
                             onLogout = onLogout,
                             onOpenProfile = onOpenProfile,
+                            onCheckUpdates = onCheckUpdates,
                             onOpenArtist = onOpenArtist,
                             onOpenPlaylist = onOpenPlaylist,
                         )
@@ -446,13 +519,8 @@ fun SoundWaveContent(
         } else {
             Scaffold(
                 containerColor = BgCanvas,
-                snackbarHost = {
-                    SnackbarHost(snackbarHostState) { data ->
-                        Snackbar(snackbarData = data, containerColor = SurfaceElevated, contentColor = TextPrimary)
-                    }
-                },
                 bottomBar = {
-                    Column(modifier = Modifier.background(SurfaceBase)) {
+                    Column(modifier = Modifier.background(BgCanvas)) {
                         AnimatedVisibility(
                             visible = state.currentTrack != null,
                             enter = slideInVertically(MotionTokens.easeOutTween(220)) { it / 2 } +
@@ -474,43 +542,7 @@ fun SoundWaveContent(
                             }
                         }
                         HorizontalDivider(color = BorderSubtle, thickness = 0.5.dp)
-                        NavigationBar(
-                            containerColor = SurfaceBase,
-                            contentColor = TextPrimary,
-                            tonalElevation = 0.dp,
-                        ) {
-                            AppTab.entries.forEach { tab ->
-                                val selected = state.activeTab == tab
-                                val iconScaleState = animateFloatAsState(
-                                    targetValue = if (selected) 1.14f else 1f,
-                                    animationSpec = MotionTokens.SpringBouncy,
-                                    label = "nav_icon_${tab.name}",
-                                )
-                                NavigationBarItem(
-                                    selected = selected,
-                                    onClick = { onSelectTab(tab) },
-                                    icon = {
-                                        Icon(
-                                            imageVector = tabIcon(tab, selected),
-                                            contentDescription = tab.label,
-                                            modifier = Modifier.graphicsLayer {
-                                                val s = iconScaleState.value
-                                                scaleX = s
-                                                scaleY = s
-                                            },
-                                        )
-                                    },
-                                    label = { Text(tab.label) },
-                                    colors = NavigationBarItemDefaults.colors(
-                                        selectedIconColor = AccentOrange,
-                                        selectedTextColor = AccentOrange,
-                                        indicatorColor = AccentOrange.copy(alpha = 0.14f),
-                                        unselectedIconColor = TextMuted,
-                                        unselectedTextColor = TextMuted,
-                                    ),
-                                )
-                            }
-                        }
+                        SoundWaveNavigation(state.activeTab, onSelectTab, onCreateClick)
                     }
                 },
             ) { innerPadding ->
@@ -528,7 +560,7 @@ fun SoundWaveContent(
                     onRefreshHome = onRefreshHome,
                     onSelectFeedFilter = onSelectFeedFilter,
                     onOpenCommentsForTrack = { trackId ->
-                        onPlayTrack(trackId, null)
+                        if (state.currentTrackId != trackId) onPlayTrack(trackId, null)
                         onOpenSheet(ActiveModalSheet.COMMENTS)
                     },
                     onSearchQueryChange = onSearchQueryChange,
@@ -536,6 +568,9 @@ fun SoundWaveContent(
                     onRemoveRecentSearch = onRemoveRecentSearch,
                     onSelectSearchTab = onSelectSearchTab,
                     onSelectLibrarySection = onSelectLibrarySection,
+                    onCloseLibrarySection = onCloseLibrarySection,
+                    onSelectTab = onSelectTab,
+                    onOpenQueue = { onOpenSheet(ActiveModalSheet.QUEUE) },
                     onSelectLibrarySort = onSelectLibrarySort,
                     onSelectArtistFromLibrary = { id -> onOpenArtist(id, null, null) },
                     onOpenExportBackup = { onOpenSheet(ActiveModalSheet.EXPORT_BACKUP) },
@@ -544,6 +579,7 @@ fun SoundWaveContent(
                     onLoginClick = onLoginClick,
                     onLogout = onLogout,
                     onOpenProfile = onOpenProfile,
+                    onCheckUpdates = onCheckUpdates,
                     onOpenArtist = onOpenArtist,
                     onOpenPlaylist = onOpenPlaylist,
                 )
@@ -554,6 +590,7 @@ fun SoundWaveContent(
         // Full-Screen Immersive Now Playing Overlay
         AnimatedVisibility(
             visible = isPlayerOverlayVisible,
+            modifier = if (isDetailOverlayVisible) Modifier.clearAndSetSemantics { } else Modifier,
             enter = slideInVertically(MotionTokens.drawerTween(MotionTokens.DURATION_PLAYER_ENTER_MS)) { it } +
                 fadeIn(MotionTokens.easeOutTween(160)),
             exit = slideOutVertically(MotionTokens.drawerTween(MotionTokens.DURATION_PLAYER_EXIT_MS)) { it } +
@@ -576,71 +613,88 @@ fun SoundWaveContent(
             )
         }
 
-        // Power-User Modal Sheets
-        when (state.activeSheet) {
-            ActiveModalSheet.AUDIO_LAB -> AudioLabSheet(
-                config = state.audioLab,
-                onDismiss = onDismissSheet,
-                onToggleEq = onToggleEq,
-                onSelectPreset = onSelectEqPreset,
-                onUpdateBand = onUpdateEqBand,
-                onUpdateSpeed = onUpdateSpeed,
-                onTogglePitchLock = onTogglePitchLock,
-                onToggleReplayGain = onToggleReplayGain,
-                onUpdateCrossfade = onUpdateCrossfade,
-                onSelectSleepTimer = onSelectSleepTimer,
-            )
+        val trackSheet = state.activeSheet == ActiveModalSheet.COMMENTS ||
+            state.activeSheet == ActiveModalSheet.TRACK_INFO
+        if (trackSheet && state.currentTrack == null) {
+            LaunchedEffect(state.activeSheet) { onDismissSheet() }
+        } else {
+            val sheetSnackbar: @Composable () -> Unit = { SoundWaveSnackbarHost(snackbarHostState) }
+            CompositionLocalProvider(LocalSheetSnackbarHost provides sheetSnackbar) {
+                when (state.activeSheet) {
+                    ActiveModalSheet.AUDIO_LAB -> AudioLabSheet(
+                        config = state.audioLab,
+                        onDismiss = onDismissSheet,
+                        onToggleEq = onToggleEq,
+                        onSelectPreset = onSelectEqPreset,
+                        onUpdateBand = onUpdateEqBand,
+                        onUpdateSpeed = onUpdateSpeed,
+                        onTogglePitchLock = onTogglePitchLock,
+                        onToggleReplayGain = onToggleReplayGain,
+                        onUpdateCrossfade = onUpdateCrossfade,
+                        onSelectSleepTimer = onSelectSleepTimer,
+                    )
 
-            ActiveModalSheet.QUEUE -> QueueSheet(
-                currentTrack = state.currentTrack,
-                queueTracks = state.queueTracks,
-                autoplayRadio = state.autoplayRadio,
-                onDismiss = onDismissSheet,
-                onPlayFromQueue = { id -> onPlayTrack(id, null) },
-                onMoveItem = onMoveQueueItem,
-                onRemoveItem = onRemoveQueueItem,
-                onClearQueue = onClearQueue,
-                onToggleAutoplay = onToggleAutoplay,
-                onSaveQueueAsPlaylist = onSaveQueueAsPlaylist,
-            )
+                    ActiveModalSheet.QUEUE -> QueueSheet(
+                        currentTrack = state.currentTrack,
+                        queueTracks = state.queueTracks,
+                        autoplayRadio = state.autoplayRadio,
+                        onDismiss = onDismissSheet,
+                        onPlayFromQueue = { id -> onPlayTrack(id, null) },
+                        onMoveItem = onMoveQueueItem,
+                        onRemoveItem = onRemoveQueueItem,
+                        onClearQueue = onClearQueue,
+                        onToggleAutoplay = onToggleAutoplay,
+                        onSaveQueueAsPlaylist = onSaveQueueAsPlaylist,
+                    )
 
-            ActiveModalSheet.COMMENTS -> CommentsSheet(
-                comments = state.currentComments,
-                positionMsProvider = positionMsProvider,
-                onDismiss = onDismissSheet,
-                onSeekToComment = onSeekMs,
-                onPostComment = onPostComment,
-            )
+                    ActiveModalSheet.COMMENTS -> key(state.currentTrackId) {
+                        CommentsSheet(
+                            comments = state.currentComments,
+                            total = state.currentTrack?.commentsCount ?: 0,
+                            loaded = state.currentTrackId in state.commentsByTrack,
+                            failed = state.currentTrackId in state.failedCommentLoads,
+                            onRetry = { onOpenSheet(ActiveModalSheet.COMMENTS) },
+                            durationMs = state.currentTrack?.durationMs ?: 0L,
+                            positionMsProvider = positionMsProvider,
+                            onDismiss = onDismissSheet,
+                            onSeekToComment = onSeekMs,
+                            onPostComment = onPostComment,
+                        )
+                    }
 
-            ActiveModalSheet.TRACK_INFO -> state.currentTrack?.let { track ->
-                TrackInfoSheet(
-                    track = track,
-                    isDownloading = track.id in state.downloadingTrackIds,
-                    onDismiss = onDismissSheet,
-                    onDownload = { onDownloadTrack(track.id) },
-                    onDeleteDownload = {
-                        onDeleteDownload(track.id)
-                        onDismissSheet()
-                    },
-                    playlists = state.playlists,
-                    onAddToPlaylist = { playlistId ->
-                        onAddTrackToPlaylist(playlistId, track.id)
-                        onDismissSheet()
-                    },
-                )
-            }
+                    ActiveModalSheet.TRACK_INFO -> state.currentTrack?.let { track ->
+                        key(track.id) {
+                            TrackInfoSheet(
+                                track = track,
+                                isDownloading = track.id in state.downloadingTrackIds,
+                                onDismiss = onDismissSheet,
+                                onDownload = { onDownloadTrack(track.id) },
+                                onDeleteDownload = {
+                                    onDeleteDownload(track.id)
+                                    onDismissSheet()
+                                },
+                                playlists = state.playlists,
+                                onAddToPlaylist = { playlistId ->
+                                    onAddTrackToPlaylist(playlistId, track.id)
+                                    onDismissSheet()
+                                },
+                            )
+                        }
+                    }
 
-            ActiveModalSheet.EXPORT_BACKUP -> {
-                val backupJson = remember(state.tracksById, state.playlists, state.downloads) {
-                    exportJsonProvider()
+                    ActiveModalSheet.EXPORT_BACKUP -> {
+                        val backupJson = remember(state.tracksById, state.localLikeIds, state.playlists, state.downloads) {
+                            exportJsonProvider()
+                        }
+                        ExportBackupSheet(
+                            jsonPreview = backupJson,
+                            onDismiss = onDismissSheet,
+                        )
+                    }
+
+                    ActiveModalSheet.NONE -> Unit
                 }
-                ExportBackupSheet(
-                    jsonPreview = backupJson,
-                    onDismiss = onDismissSheet,
-                )
             }
-
-            ActiveModalSheet.NONE -> Unit
         }
 
         // Keep last visible Artist / Playlist during exit animation using a non-snapshot holder
@@ -649,6 +703,7 @@ fun SoundWaveContent(
         if (state.selectedArtist != null) lastArtistHolder.value = state.selectedArtist
         AnimatedVisibility(
             visible = state.selectedArtist != null,
+            modifier = if (activePlaylist != null) Modifier.clearAndSetSemantics { } else Modifier,
             enter = slideInHorizontally(MotionTokens.drawerTween(MotionTokens.DURATION_OVERLAY_ENTER_MS)) { it } +
                 fadeIn(MotionTokens.easeOutTween(220)),
             exit = slideOutHorizontally(MotionTokens.drawerTween(MotionTokens.DURATION_OVERLAY_EXIT_MS)) { it } +
@@ -657,7 +712,7 @@ fun SoundWaveContent(
             lastArtistHolder.value?.let { artist ->
                 ArtistScreen(
                     artist = artist,
-                    tracks = state.artistTracks,
+                    tracks = state.artistTracks.map { state.tracksById[it.id] ?: it },
                     playlists = state.artistPlaylists,
                     isLoading = state.isArtistLoading,
                     currentTrackId = state.currentTrackId,
@@ -674,17 +729,6 @@ fun SoundWaveContent(
             }
         }
 
-        val activePlaylist = remember(
-            state.selectedPlaylistId,
-            state.playlists,
-            state.artistPlaylists,
-            state.remoteSearchPlaylists,
-        ) {
-            val id = state.selectedPlaylistId ?: return@remember null
-            state.playlists.firstOrNull { it.id == id }
-                ?: state.artistPlaylists.firstOrNull { it.id == id }
-                ?: state.remoteSearchPlaylists.firstOrNull { it.id == id }
-        }
         val lastPlaylistHolder = remember { LastValueHolder(activePlaylist) }
         if (activePlaylist != null) lastPlaylistHolder.value = activePlaylist
         AnimatedVisibility(
@@ -696,7 +740,7 @@ fun SoundWaveContent(
         ) {
             lastPlaylistHolder.value?.let { playlist ->
                 PlaylistScreen(
-                    playlist = playlist,
+                    playlist = playlist.copy(tracks = playlist.tracks.map { state.tracksById[it.id] ?: it }),
                     currentTrackId = state.currentTrackId,
                     isPlaying = state.isPlaying,
                     onBack = onClosePlaylist,
@@ -708,6 +752,37 @@ fun SoundWaveContent(
                 )
             }
         }
+        if (state.activeSheet == ActiveModalSheet.NONE) {
+            // Keep feedback above full-screen player and profile overlays, too.
+            val bottomGap = when {
+                isDetailOverlayVisible -> 12.dp
+                isPlayerOverlayVisible -> if (isExpandedWidth) 64.dp else 150.dp
+                isExpandedWidth -> if (state.currentTrack != null) 88.dp else 12.dp
+                state.currentTrack != null -> 116.dp
+                else -> 56.dp
+            }
+            SoundWaveSnackbarHost(
+                hostState = snackbarHostState,
+                modifier = if (state.activeTab == AppTab.FEED && !isPlayerOverlayVisible && !isDetailOverlayVisible) {
+                    // Leave the entire right-hand action column reachable while a message is shown.
+                    Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 60.dp, end = 60.dp)
+                } else {
+                    Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = bottomGap)
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SoundWaveSnackbarHost(hostState: SnackbarHostState, modifier: Modifier = Modifier) {
+    SnackbarHost(hostState = hostState, modifier = modifier) { data ->
+        Snackbar(
+            snackbarData = data,
+            containerColor = SurfaceElevated,
+            contentColor = TextPrimary,
+            actionColor = AccentOrangeBright,
+        )
     }
 }
 
@@ -723,6 +798,8 @@ private fun ActiveTabContent(
     onToggleRepost: (String) -> Unit,
     onQueueNext: (String) -> Unit,
     onOpenAudioLab: () -> Unit,
+    onOpenQueue: () -> Unit,
+    onSelectTab: (AppTab) -> Unit,
     onRefreshHome: () -> Unit,
     onSelectFeedFilter: (dev.soundwave.app.domain.FeedFilter) -> Unit,
     onOpenCommentsForTrack: (String) -> Unit,
@@ -730,6 +807,7 @@ private fun ActiveTabContent(
     onSubmitSearch: (String) -> Unit,
     onRemoveRecentSearch: (String) -> Unit,
     onSelectSearchTab: (dev.soundwave.app.domain.SearchTab) -> Unit,
+    onCloseLibrarySection: () -> Unit = {},
     onSelectLibrarySection: (dev.soundwave.app.domain.LibrarySection) -> Unit,
     onSelectLibrarySort: (dev.soundwave.app.domain.LibrarySort) -> Unit,
     onSelectArtistFromLibrary: (String) -> Unit,
@@ -739,9 +817,11 @@ private fun ActiveTabContent(
     onLoginClick: () -> Unit,
     onLogout: () -> Unit,
     onOpenProfile: () -> Unit,
+    onCheckUpdates: () -> Unit,
     onOpenArtist: (String, String?, String?) -> Unit,
     onOpenPlaylist: (String) -> Unit,
 ) {
+    val tabState = rememberSaveableStateHolder()
     AnimatedContent(
         targetState = state.activeTab,
         transitionSpec = {
@@ -754,72 +834,82 @@ private fun ActiveTabContent(
         },
         label = "tab_transition",
     ) { tab ->
-    when (tab) {
-        AppTab.HOME -> HomeScreen(
-            state = state,
-            contentPadding = contentPadding,
-            onPlayTrack = onPlayTrack,
-            onPlayPlaylist = onPlayPlaylist,
-            onToggleLike = onToggleLike,
-            onQueueNext = onQueueNext,
-            onOpenAudioLab = onOpenAudioLab,
-            onRefresh = onRefreshHome,
-        )
+        tabState.SaveableStateProvider(tab) {
+            when (tab) {
+                AppTab.HOME -> HomeScreen(
+                    state = state,
+                    contentPadding = contentPadding,
+                    onPlayTrack = onPlayTrack,
+                    onPlayPlaylist = onPlayPlaylist,
+                    onToggleLike = onToggleLike,
+                    onQueueNext = onQueueNext,
+                    onOpenAudioLab = onOpenAudioLab,
+                    onRefresh = onRefreshHome,
+                    onOpenProfile = if (state.accountName == null) onLoginClick else onOpenProfile,
+                    onOpenQueue = onOpenQueue,
+                    onOpenHistory = {
+                        onSelectTab(AppTab.LIBRARY)
+                        onSelectLibrarySection(dev.soundwave.app.domain.LibrarySection.HISTORY)
+                    },
+                )
 
-        AppTab.FEED -> FeedScreen(
-            state = state,
-            positionMsProvider = positionMsProvider,
-            contentPadding = contentPadding,
-            onSelectFilter = onSelectFeedFilter,
-            onPlayTrack = onPlayTrack,
-            onTogglePlayPause = onTogglePlayPause,
-            onToggleLike = onToggleLike,
-            onToggleRepost = onToggleRepost,
-            onQueueNext = onQueueNext,
-            onOpenCommentsForTrack = onOpenCommentsForTrack,
-            onOpenArtist = onOpenArtist,
-            onLoginClick = onLoginClick,
-            onRefresh = onRefreshHome,
-        )
+                AppTab.FEED -> FeedScreen(
+                    state = state,
+                    positionMsProvider = positionMsProvider,
+                    contentPadding = contentPadding,
+                    onSelectFilter = onSelectFeedFilter,
+                    onPlayTrack = onPlayTrack,
+                    onTogglePlayPause = onTogglePlayPause,
+                    onToggleLike = onToggleLike,
+                    onToggleRepost = onToggleRepost,
+                    onQueueNext = onQueueNext,
+                    onOpenCommentsForTrack = onOpenCommentsForTrack,
+                    onOpenArtist = onOpenArtist,
+                    onLoginClick = onLoginClick,
+                    onRefresh = onRefreshHome,
+                )
 
-        AppTab.SEARCH -> SearchScreen(
-            state = state,
-            contentPadding = contentPadding,
-            onQueryChange = onSearchQueryChange,
-            onSubmitSearch = onSubmitSearch,
-            onRemoveRecent = onRemoveRecentSearch,
-            onSelectSearchTab = onSelectSearchTab,
-            onPlayTrack = onPlayTrack,
-            onPlayPlaylist = onPlayPlaylist,
-            onToggleLike = onToggleLike,
-            onQueueNext = onQueueNext,
-            onOpenArtist = { id -> onOpenArtist(id, null, null) },
-            onOpenPlaylist = onOpenPlaylist,
-        )
+                AppTab.SEARCH -> SearchScreen(
+                    state = state,
+                    contentPadding = contentPadding,
+                    onQueryChange = onSearchQueryChange,
+                    onSubmitSearch = onSubmitSearch,
+                    onRemoveRecent = onRemoveRecentSearch,
+                    onSelectSearchTab = onSelectSearchTab,
+                    onPlayTrack = onPlayTrack,
+                    onPlayPlaylist = onPlayPlaylist,
+                    onToggleLike = onToggleLike,
+                    onQueueNext = onQueueNext,
+                    onOpenArtist = { id -> onOpenArtist(id, null, null) },
+                    onOpenPlaylist = onOpenPlaylist,
+                )
 
-        AppTab.LIBRARY -> LibraryScreen(
-            state = state,
-            contentPadding = contentPadding,
-            onSelectSection = onSelectLibrarySection,
-            onSelectSort = onSelectLibrarySort,
-            onPlayTrack = onPlayTrack,
-            onPlayPlaylist = onPlayPlaylist,
-            onOpenPlaylist = onOpenPlaylist,
-            onSelectArtist = onSelectArtistFromLibrary,
-            onToggleLike = onToggleLike,
-            onQueueNext = onQueueNext,
-            onOpenExportBackup = onOpenExportBackup,
-            onExportDownloads = onExportDownloads,
-            onCreatePlaylist = onCreatePlaylist,
-            onLoginClick = onLoginClick,
-            onLogout = onLogout,
-            onOpenProfile = onOpenProfile,
-        )
-    }
+                AppTab.LIBRARY -> LibraryScreen(
+                    state = state,
+                    contentPadding = contentPadding,
+                    onSelectSection = onSelectLibrarySection,
+                    onCloseSection = onCloseLibrarySection,
+                    onSelectSort = onSelectLibrarySort,
+                    onPlayTrack = onPlayTrack,
+                    onPlayPlaylist = onPlayPlaylist,
+                    onOpenPlaylist = onOpenPlaylist,
+                    onSelectArtist = onSelectArtistFromLibrary,
+                    onToggleLike = onToggleLike,
+                    onQueueNext = onQueueNext,
+                    onOpenExportBackup = onOpenExportBackup,
+                    onExportDownloads = onExportDownloads,
+                    onCreatePlaylist = onCreatePlaylist,
+                    onLoginClick = onLoginClick,
+                    onLogout = onLogout,
+                    onOpenProfile = onOpenProfile,
+                    onCheckUpdates = onCheckUpdates,
+                )
+            }
+        }
     }
 }
 
-private fun tabIcon(tab: AppTab, selected: Boolean): ImageVector = when (tab) {
+internal fun tabIcon(tab: AppTab, selected: Boolean): ImageVector = when (tab) {
     AppTab.HOME -> if (selected) Icons.Rounded.Home else Icons.Outlined.Home
     AppTab.FEED -> if (selected) Icons.Rounded.DynamicFeed else Icons.Outlined.DynamicFeed
     AppTab.SEARCH -> if (selected) Icons.Rounded.Search else Icons.Outlined.Search

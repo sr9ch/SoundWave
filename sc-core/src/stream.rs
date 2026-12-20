@@ -31,9 +31,15 @@ pub struct StreamInfo {
 /// best one that actually answers. DRM and 30s previews are separated from
 /// "not available".
 pub async fn resolve(sc: &SoundCloud, track: &Track, kind: StreamKind) -> Result<StreamInfo> {
-    let mut track = track.clone();
+    check_policy(track)?;
+    let fresh;
+    let mut track = track;
     if track.transcodings().is_empty() {
-        track = sc.track(track.id).await?;
+        fresh = sc
+            .track_with_secret(track.id, track.secret_token.as_deref())
+            .await?;
+        check_policy(&fresh)?;
+        track = &fresh;
     }
 
     let all = track.transcodings();
@@ -42,17 +48,13 @@ pub async fn resolve(sc: &SoundCloud, track: &Track, kind: StreamKind) -> Result
     }
 
     let has_drm = track.has_drm();
-    let mut usable: Vec<&Transcoding> = all
-        .iter()
-        .filter(|t| !t.url.is_empty() && !t.preset.starts_with("abr") && !t.is_drm())
-        .filter(|t| t.snipped != Some(true))
-        .collect();
+    let mut usable: Vec<&Transcoding> = all.iter().filter(|t| t.is_playable()).collect();
 
     if usable.is_empty() {
         if has_drm {
             return Err(ScError::Drm(track.id));
         }
-        if track.is_snippet() || all.iter().any(|t| t.snipped == Some(true)) {
+        if all.iter().any(|t| t.snipped == Some(true)) {
             return Err(ScError::Preview(track.id));
         }
         return Err(ScError::NoStream(track.id));
@@ -61,11 +63,9 @@ pub async fn resolve(sc: &SoundCloud, track: &Track, kind: StreamKind) -> Result
     // Best score first.
     usable.sort_by_key(|t| std::cmp::Reverse(score(t, kind)));
 
-    let mut attempted = 0u32;
     let mut last: Option<ScError> = None;
 
     for transcoding in usable {
-        attempted += 1;
         match sc
             .media_info(&transcoding.url, track.secret_token.as_deref())
             .await
@@ -85,14 +85,24 @@ pub async fn resolve(sc: &SoundCloud, track: &Track, kind: StreamKind) -> Result
                     mime: transcoding.mime().to_string(),
                 });
             }
+            Err(err @ (ScError::Api { status: 429, .. } | ScError::Unauthorized)) => {
+                return Err(err)
+            }
             Err(err) => last = Some(err),
         }
     }
 
-    if attempted == 0 {
+    Err(last.unwrap_or(ScError::NoStream(track.id)))
+}
+
+fn check_policy(track: &Track) -> Result<()> {
+    if track.is_snippet() {
+        return Err(ScError::Preview(track.id));
+    }
+    if track.policy.as_deref() == Some("BLOCK") || track.streamable == Some(false) {
         return Err(ScError::NoStream(track.id));
     }
-    Err(last.unwrap_or(ScError::NoStream(track.id)))
+    Ok(())
 }
 
 fn score(t: &Transcoding, kind: StreamKind) -> i32 {
@@ -137,5 +147,26 @@ fn protocol_of(t: &Transcoding, final_url: &str) -> Protocol {
         Protocol::Hls
     } else {
         Protocol::Progressive
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn explicit_preview_and_block_policies_override_transcoding_flags() {
+        let sc = SoundCloud::new().unwrap();
+        let mut track: Track = serde_json::from_str(r#"{"id": 8, "policy": "SNIP", "streamable": true, "media": {"transcodings": [{"url":"https://example.org/stream","snipped":false}]}}"#).unwrap();
+        assert!(!track.has_full_stream());
+        assert!(matches!(
+            resolve(&sc, &track, StreamKind::Download).await,
+            Err(ScError::Preview(8))
+        ));
+        track.policy = Some("BLOCK".into());
+        assert!(matches!(
+            resolve(&sc, &track, StreamKind::Playback).await,
+            Err(ScError::NoStream(8))
+        ));
     }
 }

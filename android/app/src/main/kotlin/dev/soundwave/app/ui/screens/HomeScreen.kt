@@ -1,63 +1,45 @@
 package dev.soundwave.app.ui.screens
 
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.QueueMusic
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
+import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import dev.soundwave.app.domain.Playlist
-import dev.soundwave.app.domain.Track
+import androidx.compose.ui.unit.sp
+import dev.soundwave.app.R
+import dev.soundwave.app.domain.*
 import dev.soundwave.app.ui.components.ArtworkTile
-import dev.soundwave.app.ui.components.CardShape
-import dev.soundwave.app.ui.components.HeaderActionButton
-import dev.soundwave.app.ui.components.ScreenHeader
-import dev.soundwave.app.ui.components.SectionHeader
 import dev.soundwave.app.ui.components.TrackRow
 import dev.soundwave.app.ui.state.SoundWaveUiState
-import dev.soundwave.app.ui.theme.AccentOrange
-import dev.soundwave.app.ui.theme.AccentOrangeSoft
-import dev.soundwave.app.ui.theme.BorderSubtle
-import dev.soundwave.app.ui.theme.SurfaceElevated
-import dev.soundwave.app.ui.theme.TextPrimary
-import dev.soundwave.app.ui.theme.TextSecondary
+import dev.soundwave.app.ui.theme.*
+import java.time.LocalDate
+import kotlin.random.Random
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -69,121 +51,135 @@ fun HomeScreen(
     onToggleLike: (String) -> Unit,
     onQueueNext: (String) -> Unit,
     onOpenAudioLab: () -> Unit,
+    onOpenProfile: () -> Unit,
+    onOpenQueue: () -> Unit,
+    onOpenHistory: () -> Unit,
     modifier: Modifier = Modifier,
     onRefresh: () -> Unit = {},
 ) {
-    val quickPicks = remember(state.homeFeed.quickPickTrackIds, state.tracksById) {
-        state.homeFeed.quickPickTrackIds.mapNotNull { state.tracksById[it] }
+    val home = state.homeFeed
+    val picks = remember(home.quickPickTrackIds, state.tracksById) {
+        home.quickPickTrackIds.distinct().mapNotNull(state.tracksById::get)
     }
-    val quickPickIds = remember(quickPicks) { quickPicks.map { it.id } }
-
-    val stations = state.homeFeed.stations
-
-    val trending = remember(state.homeFeed.trendingTrackIds, state.tracksById) {
-        state.homeFeed.trendingTrackIds.mapNotNull { state.tracksById[it] }
+    val pickIds = remember(picks) { picks.map(Track::id) }
+    val tracks = remember(home.trendingTrackIds, state.tracksById) {
+        home.trendingTrackIds.distinct().mapNotNull(state.tracksById::get)
     }
-    val trendingIds = remember(trending) { trending.map { it.id } }
-
+    val genres = remember(tracks) {
+        tracks.map { it.genre.trim() }.filter { it.isNotBlank() && it != "SoundCloud" }
+            .groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key }
+    }
+    var selectedGenre by rememberSaveable { mutableStateOf<String?>(null) }
+    val filter = selectedGenre?.takeIf { it in genres }
+    val filtered = remember(tracks, filter) { tracks.filter { filter == null || it.genre.trim() == filter } }
+    val ids = remember(filtered) { filtered.map(Track::id) }
+    val day = LocalDate.now().toEpochDay()
+    val mix = remember(picks, tracks, day) {
+        (picks + tracks).map(Track::id).distinct().shuffled(Random(day)).take(20)
+    }
     PullToRefreshBox(
         isRefreshing = state.isRefreshing,
         onRefresh = onRefresh,
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier.fillMaxSize().padding(contentPadding),
     ) {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                top = contentPadding.calculateTopPadding() + 8.dp,
-                bottom = contentPadding.calculateBottomPadding() + 16.dp,
-            ),
-        ) {
-            item(key = "home_header", contentType = "header") {
-                ScreenHeader(title = "Главная") {
-                    HeaderActionButton(
-                        label = "Audio Lab",
-                        onClick = onOpenAudioLab,
-                        icon = Icons.Outlined.Tune,
-                        active = state.audioLab.hasActiveModifiers,
-                    )
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+            item("toolbar") {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(60.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onOpenProfile) {
+                        Icon(Icons.Rounded.Person, if (state.accountName == null) "Войти" else "Мой профиль",
+                            Modifier.size(32.dp), tint = TextSecondary)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    IconButton(onOpenAudioLab) {
+                        Icon(Icons.Outlined.Tune, "Audio Lab",
+                            tint = if (state.audioLab.hasActiveModifiers) AccentOrange else TextSecondary)
+                    }
+                    IconButton(onOpenHistory) { Icon(Icons.Outlined.History, "История", tint = TextSecondary) }
+                    IconButton(onOpenQueue) { Icon(Icons.AutoMirrored.Outlined.QueueMusic, "Очередь", tint = TextSecondary) }
                 }
             }
-
-            if (state.isLoading && quickPicks.isEmpty() && trending.isEmpty()) {
-                item(key = "home_skeleton", contentType = "skeleton") { HomeLoadingSkeleton() }
-            } else {
-                if (quickPicks.isNotEmpty()) {
-                    item(key = "home_quick_picks", contentType = "quick_picks") {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            quickPicks.chunked(2).forEach { pair ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+            if (mix.isEmpty() && home.stations.isEmpty()) {
+                item("empty") {
+                    Column(Modifier.fillMaxWidth().padding(vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        if (state.isLoading || state.isRefreshing) {
+                            CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp)
+                        } else {
+                            Text("Не удалось загрузить музыку", style = MaterialTheme.typography.titleLarge)
+                            TextButton(onClick = onRefresh) { Text("Загрузить ещё раз") }
+                        }
+                    }
+                }
+            }
+            if (picks.isNotEmpty()) {
+                item("quick") {
+                    HomeTitle("Быстрый выбор")
+                    LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        items(picks, key = { it.id }) { track ->
+                            Cover(track.artworkPalette, track.artworkUrl, track.title, track.artist) {
+                                onPlayTrack(track.id, pickIds)
+                            }
+                        }
+                    }
+                }
+            }
+            if (mix.size > 1) {
+                item("mix") {
+                    DailyMix { onPlayTrack(mix.first(), mix) }
+                }
+            }
+            if (home.stations.isNotEmpty()) {
+                item("stations") {
+                    HomeTitle("Миксы и подборки")
+                    LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        items(home.stations, key = { it.id }) { p ->
+                            Cover(p.artworkPalette, p.artworkUrl, p.title, p.subtitle) { onPlayPlaylist(p.id) }
+                        }
+                    }
+                }
+            }
+            if (tracks.isNotEmpty()) {
+                item("trending") {
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 17.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            if (genres.isEmpty()) "В тренде" else "В тренде по жанрам",
+                            Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium,
+                        )
+                        IconButton({ ids.firstOrNull()?.let { onPlayTrack(it, ids) } }) {
+                            Icon(Icons.Rounded.PlayArrow, "Играть всё", Modifier.size(26.dp))
+                        }
+                    }
+                    if (genres.isNotEmpty()) {
+                        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(listOf<String?>(null) + genres) { genre ->
+                                val selected = filter == genre
+                                val tint = if (selected) AccentOrangeBright else TextSecondary
+                                Box(
+                                    Modifier.heightIn(min = 48.dp).selectable(selected) { selectedGenre = genre },
+                                    contentAlignment = Alignment.Center,
                                 ) {
-                                    pair.forEach { track ->
-                                        QuickPickTile(
-                                            track = track,
-                                            isActive = state.currentTrackId == track.id,
-                                            onClick = { onPlayTrack(track.id, quickPickIds) },
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                    }
-                                    if (pair.size == 1) {
-                                        Spacer(modifier = Modifier.weight(1f))
-                                    }
+                                    Text(
+                                        genre?.uppercase() ?: "ВСЕ ЖАНРЫ",
+                                        Modifier.border(1.dp, tint, CircleShape).padding(horizontal = 13.dp, vertical = 6.dp),
+                                        color = tint, style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
                             }
                         }
-                        Spacer(modifier = Modifier.height(16.dp))
                     }
                 }
-
-                if (stations.isNotEmpty()) {
-                    item(key = "home_stations", contentType = "stations") {
-                        SectionHeader(title = "Миксы и подборки")
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            items(
-                                items = stations,
-                                key = { it.id },
-                                contentType = { "station" },
-                            ) { playlist ->
-                                StationCard(
-                                    playlist = playlist,
-                                    onClick = { onPlayPlaylist(playlist.id) },
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(18.dp))
-                    }
-                }
-
-                item(key = "home_trending_header", contentType = "section_header") {
-                    SectionHeader(
-                        title = "В тренде и свежее",
-                        actionLabel = if (trending.isNotEmpty()) "Играть всё" else null,
-                        onActionClick = {
-                            trendingIds.firstOrNull()?.let { onPlayTrack(it, trendingIds.drop(1)) }
-                        },
-                    )
-                }
-
-                items(
-                    items = trending,
-                    key = { it.id },
-                    contentType = { "track_row" },
-                ) { track ->
+                items(filtered, key = { "trend-${it.id}" }, contentType = { "track" }) { track ->
                     TrackRow(
                         track = track,
                         isCurrentTrack = state.currentTrackId == track.id,
                         isPlaying = state.isPlaying && state.currentTrackId == track.id,
-                        onClick = { onPlayTrack(track.id, trendingIds) },
+                        onClick = { onPlayTrack(track.id, ids) },
                         onToggleLike = { onToggleLike(track.id) },
                         onQueueNext = { onQueueNext(track.id) },
                     )
@@ -194,184 +190,43 @@ fun HomeScreen(
 }
 
 @Composable
-private fun HomeLoadingSkeleton() {
-    val transition = rememberInfiniteTransition(label = "skeleton")
-    val pulseState = transition.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 0.92f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(850),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "skeleton_alpha",
+private fun HomeTitle(title: String) {
+    Text(
+        title, Modifier.padding(start = 16.dp, top = 18.dp, bottom = 13.dp),
+        style = MaterialTheme.typography.headlineMedium,
     )
+}
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-            .graphicsLayer { alpha = pulseState.value },
-    ) {
-        Text(
-            text = "Загружаем тренды…",
-            style = MaterialTheme.typography.bodySmall,
-            color = TextSecondary,
-        )
-        Spacer(modifier = Modifier.height(12.dp))
-        repeat(2) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                repeat(2) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(54.dp)
-                            .clip(CardShape)
-                            .background(SurfaceElevated),
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-        }
-        Spacer(modifier = Modifier.height(20.dp))
-        repeat(5) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(52.dp)
-                        .clip(CardShape)
-                        .background(SurfaceElevated),
-                )
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(0.72f)
-                            .height(12.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(SurfaceElevated),
-                    )
-                    Spacer(modifier = Modifier.height(7.dp))
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(0.4f)
-                            .height(10.dp)
-                            .clip(RoundedCornerShape(5.dp))
-                            .background(SurfaceElevated),
-                    )
-                }
-            }
-        }
+@Composable
+private fun Cover(palette: ArtworkPalette, url: String?, title: String, subtitle: String, onClick: () -> Unit) {
+    Column(Modifier.width(132.dp).clickable(onClick = onClick)) {
+        ArtworkTile(palette, Modifier.size(132.dp), artworkUrl = url, highRes = true, cornerRadius = 2.dp)
+        Spacer(Modifier.height(9.dp))
+        Text(title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(subtitle, style = MaterialTheme.typography.bodySmall, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
 @Composable
-private fun QuickPickTile(
-    track: Track,
-    isActive: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Row(
-        modifier = modifier
-            .height(54.dp)
-            .clip(CardShape)
-            .background(if (isActive) AccentOrangeSoft else SurfaceElevated)
-            .border(
-                0.75.dp,
-                if (isActive) AccentOrange.copy(alpha = 0.45f) else BorderSubtle,
-                CardShape,
-            )
-            .clickable(onClick = onClick),
-        verticalAlignment = Alignment.CenterVertically,
+private fun DailyMix(onPlay: () -> Unit) {
+    Box(
+        Modifier.padding(start = 16.dp, end = 16.dp, top = 29.dp)
+            .fillMaxWidth().heightIn(min = 148.dp)
+            .clip(RoundedCornerShape(8.dp)).clickable(onClickLabel = "Слушать микс дня", onClick = onPlay),
+        contentAlignment = Alignment.CenterStart,
     ) {
-        ArtworkTile(
-            palette = track.artworkPalette,
-            artworkUrl = track.artworkUrl,
-            modifier = Modifier.size(54.dp),
-            cornerRadius = 0.dp,
-            monogramSizeSp = 12f,
+        Image(
+            painterResource(R.drawable.daily_mix), null, Modifier.matchParentSize(),
+            contentScale = ContentScale.Crop,
         )
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(horizontal = 10.dp),
-        ) {
-            Text(
-                text = track.title,
-                style = MaterialTheme.typography.labelMedium,
-                color = if (isActive) AccentOrange else TextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = track.artist,
-                style = MaterialTheme.typography.bodySmall,
-                color = TextSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+        Box(Modifier.matchParentSize().background(Brush.horizontalGradient(listOf(Color.Black.copy(.53f), Color.Transparent))))
+        Column(Modifier.padding(20.dp)) {
+            Text("МИКС\nДНЯ", fontSize = 34.sp, lineHeight = 32.sp, fontWeight = FontWeight.Black, letterSpacing = (-1.5).sp)
+            Spacer(Modifier.height(12.dp))
+            Icon(
+                Icons.Rounded.PlayArrow, null,
+                Modifier.size(34.dp).background(Color.White, CircleShape).padding(5.dp), tint = BgCanvas,
             )
         }
-    }
-}
-
-@Composable
-private fun StationCard(
-    playlist: Playlist,
-    onClick: () -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .width(152.dp)
-            .clip(CardShape)
-            .clickable(onClick = onClick),
-    ) {
-        Box(modifier = Modifier.size(152.dp)) {
-            ArtworkTile(
-                palette = playlist.artworkPalette,
-                artworkUrl = playlist.artworkUrl,
-                modifier = Modifier.size(152.dp),
-                cornerRadius = 10.dp,
-                monogramSizeSp = 24f,
-            )
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(8.dp)
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(AccentOrange),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.PlayArrow,
-                    contentDescription = "Запустить ${playlist.title}",
-                    tint = Color.White,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-        }
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = playlist.title,
-            style = MaterialTheme.typography.titleMedium,
-            color = TextPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            text = playlist.subtitle,
-            style = MaterialTheme.typography.bodySmall,
-            color = TextSecondary,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }

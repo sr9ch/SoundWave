@@ -1,14 +1,19 @@
 package dev.soundwave.app.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Image
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.graphics.Brush
+import dev.soundwave.app.R
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,19 +21,23 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.History
@@ -39,18 +48,30 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.soundwave.app.domain.AppTab
 import dev.soundwave.app.domain.ArtistSummary
 import dev.soundwave.app.domain.GenreTile
 import dev.soundwave.app.domain.Playlist
@@ -58,22 +79,16 @@ import dev.soundwave.app.domain.SearchTab
 import dev.soundwave.app.domain.formatTrackCount
 import dev.soundwave.app.ui.components.ArtworkTile
 import dev.soundwave.app.ui.components.AvatarImage
-import dev.soundwave.app.ui.components.CardShape
 import dev.soundwave.app.ui.components.FilterPill
 import dev.soundwave.app.ui.components.IconActionButton
-import dev.soundwave.app.ui.components.ScreenHeader
 import dev.soundwave.app.ui.components.SectionHeader
 import dev.soundwave.app.ui.components.TrackRow
 import dev.soundwave.app.ui.state.SoundWaveUiState
 import dev.soundwave.app.ui.theme.AccentOrange
-import dev.soundwave.app.ui.theme.BorderSubtle
-import dev.soundwave.app.ui.theme.SurfaceBase
 import dev.soundwave.app.ui.theme.SurfaceElevated
-import dev.soundwave.app.ui.theme.TextMuted
 import dev.soundwave.app.ui.theme.TextPrimary
 import dev.soundwave.app.ui.theme.TextSecondary
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SearchScreen(
     state: SoundWaveUiState,
@@ -90,7 +105,21 @@ fun SearchScreen(
     onOpenArtist: (String) -> Unit = {},
     onOpenPlaylist: (String) -> Unit = {},
 ) {
-    val keyboard = LocalSoftwareKeyboardController.current
+    val focus = LocalFocusManager.current
+    var focused by remember { mutableStateOf(false) }
+    fun closeSearch() {
+        focus.clearFocus()
+        onQueryChange("")
+    }
+    // Closing the IME leaves the text field focused, even with an empty query.
+    BackHandler(enabled = focused && state.activeTab == AppTab.SEARCH && !state.isNowPlayingOpen &&
+        state.selectedArtist == null && state.selectedPlaylistId == null) {
+        closeSearch()
+    }
+    fun submit(term: String) {
+        focus.clearFocus()
+        onSubmitSearch(term)
+    }
     val results = remember(
         state.searchQuery,
         state.searchCompletedQuery,
@@ -106,119 +135,103 @@ fun SearchScreen(
     val resultTrackIds = remember(results.tracks) { results.tracks.map { it.id } }
     val hasQuery = state.searchQuery.isNotBlank()
 
-    LazyColumn(
+    val listState = key(state.searchQuery, state.searchTab) { rememberLazyListState() }
+
+    Column(
         modifier = modifier
             .fillMaxSize()
             .consumeWindowInsets(contentPadding)
-            .imePadding(),
-        contentPadding = PaddingValues(
-            top = contentPadding.calculateTopPadding() + 8.dp,
-            bottom = contentPadding.calculateBottomPadding() + 16.dp,
-        ),
+            .imePadding()
+            .padding(top = contentPadding.calculateTopPadding()),
     ) {
-        item(key = "search_header", contentType = "header") {
-            Column {
-                ScreenHeader(title = "Поиск")
-                SearchInputBar(
-                    query = state.searchQuery,
-                    onQueryChange = onQueryChange,
-                    onSubmit = {
-                        onSubmitSearch(state.searchQuery)
-                        keyboard?.hide()
-                    },
-                    onClear = { onQueryChange("") },
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                )
-            }
-        }
-
-        if (!hasQuery) {
-            if (state.recentSearches.isNotEmpty()) {
-                item(key = "search_recents", contentType = "recents") {
-                    SectionHeader(title = "Недавние запросы")
-                    FlowRow(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        state.recentSearches.forEach { term ->
-                            Row(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(SurfaceElevated)
-                                    .border(0.75.dp, BorderSubtle, CircleShape)
-                                    .clickable { onSubmitSearch(term) }
-                                    .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.History,
-                                    contentDescription = null,
-                                    tint = TextMuted,
-                                    modifier = Modifier.size(14.dp),
-                                )
-                                Text(
-                                    text = term,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = TextPrimary,
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .size(28.dp)
-                                        .clip(CircleShape)
-                                        .clickable { onRemoveRecent(term) },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Close,
-                                        contentDescription = "Удалить $term",
-                                        tint = TextMuted,
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(16.dp))
-                }
-            }
-
-            item(key = "search_genres", contentType = "genres") {
-                SectionHeader(title = "Жанры и настроение")
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    state.genres.chunked(2).forEach { rowGenres ->
+        SearchInputBar(
+            query = state.searchQuery,
+            focused = focused,
+            onFocusChange = { focused = it },
+            onQueryChange = onQueryChange,
+            onSubmit = { submit(state.searchQuery) },
+            onBack = ::closeSearch,
+        )
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                top = if (hasQuery) 4.dp else 12.dp,
+                bottom = contentPadding.calculateBottomPadding() + 16.dp,
+            ),
+        ) {
+            if (!hasQuery) {
+                if (focused && state.recentSearches.isNotEmpty()) {
+                    item(key = "search_recents") { SectionHeader(title = "Недавние запросы") }
+                    items(state.recentSearches, key = { "recent_$it" }) { term ->
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(role = Role.Button) { submit(term) }
+                                .heightIn(min = 48.dp)
+                                .padding(start = 16.dp, end = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
-                            rowGenres.forEach { genre ->
-                                GenreCard(
-                                    genre = genre,
-                                    onClick = { onSubmitSearch(genre.query) },
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                            if (rowGenres.size == 1) {
-                                Spacer(modifier = Modifier.weight(1f))
-                            }
+                            Icon(
+                                imageVector = Icons.Rounded.History,
+                                contentDescription = null,
+                                tint = TextSecondary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Text(
+                                text = term,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconActionButton(
+                                icon = Icons.Rounded.Close,
+                                contentDescription = "Удалить $term",
+                                onClick = { onRemoveRecent(term) },
+                                modifier = Modifier.size(48.dp),
+                                iconSize = 18.dp,
+                            )
                         }
                     }
                 }
+                if (state.genres.isNotEmpty()) {
+                    item(key = "search_genres", contentType = "genres") {
+                        Text(
+                            text = "Vibes",
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = TextPrimary,
+                            modifier = Modifier.padding(start = 16.dp, top = 4.dp, bottom = 14.dp),
+                        )
+                        GenreGrid(state.genres, onSearch = ::submit)
+                    }
+                } else if (state.isLoading) {
+                    item {
+                        Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = TextPrimary)
+                        }
+                    }
+                } else {
+                    item {
+                        Text(
+                            text = "Найди трек, артиста или плейлист по названию.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextSecondary,
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+                    }
+                }
+                return@LazyColumn
             }
-        } else {
+
             item(key = "search_tabs", contentType = "tabs") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
+                        .selectableGroup()
                         .padding(horizontal = 16.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -226,6 +239,7 @@ fun SearchScreen(
                         FilterPill(
                             label = tab.label,
                             selected = state.searchTab == tab,
+                            modifier = Modifier.semantics { selected = state.searchTab == tab },
                             onClick = { onSelectSearchTab(tab) },
                         )
                     }
@@ -292,7 +306,7 @@ fun SearchScreen(
                         FilterPill(
                             label = "Повторить",
                             selected = true,
-                            onClick = { onSubmitSearch(state.searchQuery) },
+                            onClick = { submit(state.searchQuery) },
                         )
                     }
                 }
@@ -383,7 +397,10 @@ fun SearchScreen(
                             track = track,
                             isCurrentTrack = state.currentTrackId == track.id,
                             isPlaying = state.isPlaying && state.currentTrackId == track.id,
-                            onClick = { onPlayTrack(track.id, resultTrackIds) },
+                            onClick = {
+                                focus.clearFocus()
+                                onPlayTrack(track.id, resultTrackIds)
+                            },
                             onToggleLike = { onToggleLike(track.id) },
                             onQueueNext = { onQueueNext(track.id) },
                         )
@@ -432,107 +449,151 @@ fun SearchScreen(
 @Composable
 private fun SearchInputBar(
     query: String,
+    focused: Boolean,
+    onFocusChange: (Boolean) -> Unit,
     onQueryChange: (String) -> Unit,
     onSubmit: () -> Unit,
-    onClear: () -> Unit,
-    modifier: Modifier = Modifier,
+    onBack: () -> Unit,
 ) {
     Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(48.dp)
-            .clip(CardShape)
-            .background(SurfaceElevated)
-            .border(0.75.dp, BorderSubtle, CardShape)
-            .padding(horizontal = 12.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            imageVector = Icons.Rounded.Search,
-            contentDescription = null,
-            tint = TextSecondary,
-            modifier = Modifier.size(20.dp),
-        )
-        Spacer(modifier = Modifier.width(10.dp))
-        Box(modifier = Modifier.weight(1f)) {
-            if (query.isEmpty()) {
-                Text(
-                    text = "Треки, артисты, теги, жанры...",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TextMuted,
-                )
-            }
-            BasicTextField(
-                value = query,
-                onValueChange = onQueryChange,
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodyLarge.copy(color = TextPrimary),
-                cursorBrush = SolidColor(AccentOrange),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
-                modifier = Modifier.fillMaxWidth(),
+        val editing = focused || query.isNotEmpty()
+        if (editing) {
+            IconActionButton(
+                icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = "Закрыть поиск",
+                onClick = onBack,
+                modifier = Modifier.size(48.dp),
+                iconSize = 24.dp,
+                tint = TextPrimary,
             )
         }
+        BasicTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            singleLine = true,
+            textStyle = MaterialTheme.typography.bodyLarge.copy(color = TextPrimary, fontSize = 16.sp),
+            cursorBrush = SolidColor(AccentOrange),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
+            modifier = Modifier
+                .weight(1f)
+                .onFocusChanged { onFocusChange(it.isFocused) }
+                .semantics { contentDescription = "Поиск треков, артистов и плейлистов" },
+            decorationBox = { input ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (!editing) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = null,
+                            tint = TextPrimary,
+                            modifier = Modifier.padding(start = 18.dp, end = 6.dp).size(24.dp),
+                        )
+                    }
+                    Box(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                        if (query.isEmpty()) {
+                            Text(
+                                text = "Поиск",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontSize = 16.sp,
+                                color = TextSecondary,
+                            )
+                        }
+                        input()
+                    }
+                }
+            },
+        )
         if (query.isNotEmpty()) {
             IconActionButton(
                 icon = Icons.Rounded.Close,
                 contentDescription = "Очистить поиск",
-                onClick = onClear,
-                iconSize = 18.dp,
+                onClick = { onQueryChange("") },
+                modifier = Modifier.size(48.dp),
             )
         }
     }
 }
 
 @Composable
-private fun GenreCard(
-    genre: GenreTile,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Box(
-        modifier = modifier
-            .height(78.dp)
-            .clip(CardShape)
-            .drawWithCache {
-                val gradient = Brush.linearGradient(
-                    colors = listOf(
-                        genre.tint.copy(alpha = 0.24f),
-                        SurfaceBase,
-                    ),
-                )
-                onDrawBehind { drawRect(brush = gradient) }
+private fun GenreGrid(genres: List<GenreTile>, onSearch: (String) -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        val columns = if (maxWidth >= 600.dp) 4 else 2
+        val gap = 8.dp
+        val columnWidth = (maxWidth - gap * (columns - 1)) / columns
+        val unit = ((columnWidth - gap) * 0.43f).coerceIn(72.dp, 100.dp)
+        Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+            repeat(columns) { column ->
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(gap),
+                ) {
+                    for (i in column until genres.size step columns) {
+                        val genre = genres[i]
+                        // Adjacent columns meet at the baseline after each set of three tiles.
+                        val row = i / columns
+                        val span = 1 + (row + 1 + column % 2) % 3
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = unit * span + gap * (span - 1))
+                                .clip(RoundedCornerShape(8.dp))
+                                .border(1.dp, genre.tint, RoundedCornerShape(8.dp))
+                                .clickable(role = Role.Button) { onSearch(genre.query) }
+                        ) {
+                            genreArt[genre.id]?.let { art ->
+                                val compact = span == 1
+                                Box(
+                                    Modifier.matchParentSize().padding(
+                                        start = if (compact) columnWidth * .58f else 0.dp,
+                                        top = if (compact) 0.dp else 52.dp,
+                                    ),
+                                ) {
+                                    Image(
+                                        painterResource(art), null, Modifier.fillMaxSize(),
+                                        contentScale = ContentScale.Crop,
+                                        alignment = Alignment.Center,
+                                    )
+                                    val fade = listOf(Color.Black, Color.Transparent)
+                                    val distance = with(LocalDensity.current) { 20.dp.toPx() }
+                                    val edge = if (compact) Brush.horizontalGradient(fade, endX = distance)
+                                        else Brush.verticalGradient(fade, endY = distance)
+                                    Box(Modifier.matchParentSize().background(edge))
+                                }
+                            }
+                            Text(
+                                text = genre.label,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = TextPrimary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 16.dp).semantics {
+                                    contentDescription = "${genre.label}, ${genre.subtitle}"
+                                },
+                            )
+                        }
+                    }
+                }
             }
-            .border(0.75.dp, genre.tint.copy(alpha = 0.28f), CardShape)
-            .clickable(onClick = onClick)
-            .padding(12.dp),
-    ) {
-        Column(modifier = Modifier.align(Alignment.BottomStart)) {
-            Text(
-                text = genre.label,
-                style = MaterialTheme.typography.titleMedium,
-                color = TextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = genre.subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = TextSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .size(8.dp)
-                .clip(CircleShape)
-                .background(genre.tint),
-        )
     }
 }
+
+private val genreArt = mapOf(
+    "g1" to R.drawable.genre_electronic,
+    "g2" to R.drawable.genre_phonk,
+    "g3" to R.drawable.genre_techno,
+    "g4" to R.drawable.genre_hiphop,
+    "g5" to R.drawable.genre_breakcore,
+    "g6" to R.drawable.genre_ambient,
+    "g7" to R.drawable.genre_drum_bass,
+    "g8" to R.drawable.genre_lofi,
+)
 
 @Composable
 fun ArtistRow(

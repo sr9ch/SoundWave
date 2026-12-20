@@ -80,6 +80,7 @@ data class Playlist(
     val artworkUrl: String? = null,
     val isStation: Boolean = false,
     val tracks: List<Track> = emptyList(),
+    val isPartial: Boolean = false,
 )
 
 data class FeedItem(
@@ -119,7 +120,7 @@ enum class AppTab(val label: String) {
     HOME("Главная"),
     FEED("Лента"),
     SEARCH("Поиск"),
-    LIBRARY("Медиатека"),
+    LIBRARY("Библиотека"),
 }
 
 enum class FeedFilter(val label: String) {

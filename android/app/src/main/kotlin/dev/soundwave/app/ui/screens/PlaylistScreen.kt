@@ -1,22 +1,25 @@
 package dev.soundwave.app.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -26,23 +29,24 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.soundwave.app.domain.Playlist
 import dev.soundwave.app.domain.formatDuration
 import dev.soundwave.app.domain.formatTrackCount
 import dev.soundwave.app.ui.components.ArtworkTile
-import dev.soundwave.app.ui.components.PrimaryButton
 import dev.soundwave.app.ui.components.TrackRow
-import dev.soundwave.app.ui.theme.AccentOrange
 import dev.soundwave.app.ui.theme.BgCanvas
-import dev.soundwave.app.ui.theme.TextMuted
 import dev.soundwave.app.ui.theme.TextPrimary
 import dev.soundwave.app.ui.theme.TextSecondary
 
@@ -63,150 +67,173 @@ fun PlaylistScreen(
     val trackIds = remember(tracks) { tracks.map { it.id } }
     val totalDurationMs = remember(tracks) { tracks.sumOf { it.durationMs } }
     val coverUrl = playlist.artworkUrl ?: tracks.firstOrNull { !it.artworkUrl.isNullOrBlank() }?.artworkUrl
-    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val count = maxOf(tracks.size, playlist.trackIds.size)
+    val metadata = buildList {
+        if (count > 0) add(formatTrackCount(count))
+        else if (playlist.subtitle.isNotBlank()) add(playlist.subtitle)
+        if (totalDurationMs > 0L && count == tracks.size) add(formatDuration(totalDurationMs))
+    }.joinToString(" · ")
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(BgCanvas)
-            .drawWithCache {
-                val gradient = Brush.verticalGradient(
-                    colors = listOf(
-                        playlist.artworkPalette.primary.copy(alpha = 0.30f),
-                        BgCanvas,
-                        BgCanvas,
-                    ),
-                )
-                onDrawBehind { drawRect(brush = gradient) }
-            },
+    CollectionPage(
+        type = if (playlist.isStation) "Станция" else "Плейлист",
+        name = playlist.title,
+        onBack = onBack,
+        modifier = modifier,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding(),
-        ) {
-            Row(
+        item(key = "pl_hero", contentType = "hero") {
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = onBack) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "Назад",
-                        tint = TextPrimary,
+                    .background(
+                        Brush.verticalGradient(
+                            0f to BgCanvas,
+                            0.3f to playlist.artworkPalette.primary.copy(alpha = 0.28f),
+                            1f to BgCanvas,
+                        ),
                     )
-                }
-                Text(
-                    text = "Плейлист",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = TextSecondary,
-                )
-            }
-
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = navBottom + 24.dp),
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                item(key = "pl_hero", contentType = "hero") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        ArtworkTile(
-                            palette = playlist.artworkPalette,
-                            artworkUrl = coverUrl,
-                            highRes = true,
-                            modifier = Modifier.size(112.dp),
-                            cornerRadius = 12.dp,
-                            monogramSizeSp = 28f,
+                ArtworkTile(
+                    palette = playlist.artworkPalette,
+                    artworkUrl = coverUrl,
+                    highRes = true,
+                    modifier = Modifier.widthIn(max = 340.dp).fillMaxWidth(0.65f).aspectRatio(1f),
+                    cornerRadius = 4.dp,
+                    monogramSizeSp = 44f,
+                )
+                Spacer(Modifier.height(20.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = playlist.title,
+                            style = MaterialTheme.typography.headlineLarge,
+                            color = TextPrimary,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.semantics { heading() },
                         )
-                        Spacer(modifier = Modifier.size(16.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = playlist.title,
-                                style = MaterialTheme.typography.titleLarge,
-                                color = TextPrimary,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
+                        if (playlist.curator.isNotBlank()) {
                             Text(
                                 text = playlist.curator,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = TextSecondary,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = TextPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 5.dp),
                             )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            val count = tracks.size.coerceAtLeast(playlist.trackIds.size)
-                            val countLabel = if (count > 0) formatTrackCount(count) else playlist.subtitle
-                            val meta = if (totalDurationMs > 0L) {
-                                "$countLabel · ${formatDuration(totalDurationMs)}"
-                            } else {
-                                countLabel
-                            }
+                        }
+                        if (metadata.isNotBlank()) {
                             Text(
-                                text = meta,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextMuted,
+                                text = metadata,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextSecondary,
+                                modifier = Modifier.padding(top = 4.dp),
                             )
                         }
                     }
-                }
-
-                if (isLoading && tracks.isEmpty()) {
-                    item(key = "pl_loading", contentType = "loading") {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(36.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            CircularProgressIndicator(color = AccentOrange)
-                        }
-                    }
-                } else if (tracks.isNotEmpty()) {
-                    item(key = "pl_play_all", contentType = "play_all") {
-                        PrimaryButton(
-                            text = "Слушать",
-                            onClick = onPlayAll,
-                            icon = Icons.Rounded.PlayArrow,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp, vertical = 6.dp),
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                    }
-                    items(
-                        items = tracks,
-                        key = { "plt_${it.id}" },
-                        contentType = { "track_row" },
-                    ) { track ->
-                        TrackRow(
-                            track = track,
-                            isCurrentTrack = track.id == currentTrackId,
-                            isPlaying = isPlaying && track.id == currentTrackId,
-                            onClick = { onPlayTrack(track.id, trackIds) },
-                            onToggleLike = { onToggleLike(track.id) },
-                            onQueueNext = { onQueueNext(track.id) },
-                        )
-                    }
-                } else {
-                    item(key = "pl_empty", contentType = "empty") {
-                        Text(
-                            text = "В этом плейлисте пока нет доступных треков",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = TextMuted,
-                            modifier = Modifier.padding(20.dp),
-                        )
+                    if (tracks.isNotEmpty()) {
+                        Spacer(Modifier.size(12.dp))
+                        CollectionPlayButton(onPlayAll)
                     }
                 }
             }
         }
+
+        if (isLoading && tracks.isEmpty()) {
+            item { CollectionLoading() }
+        } else if (tracks.isEmpty()) {
+            item {
+                Text(
+                    text = "В этом плейлисте пока нет доступных треков",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextSecondary,
+                    modifier = Modifier.padding(16.dp),
+                )
+            }
+        } else {
+            // A playlist can include the same track more than once.
+            itemsIndexed(
+                items = tracks,
+                key = { index, track -> "plt_${track.id}_$index" },
+                contentType = { _, _ -> "track_row" },
+            ) { index, track ->
+                TrackRow(
+                    track = track,
+                    isCurrentTrack = track.id == currentTrackId,
+                    isPlaying = isPlaying && track.id == currentTrackId,
+                    // Resolve repeated IDs from the tapped row.
+                    onClick = { onPlayTrack(track.id, trackIds.drop(index)) },
+                    onToggleLike = { onToggleLike(track.id) },
+                    onQueueNext = { onQueueNext(track.id) },
+                )
+            }
+        }
+    }
+}
+
+/** Shared full-screen navigation and scroll treatment for artists and playlists. */
+@Composable
+internal fun CollectionPage(
+    type: String,
+    name: String,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: LazyListScope.() -> Unit,
+) {
+    val listState = rememberLazyListState()
+    val showName by remember { derivedStateOf { listState.firstVisibleItemIndex > 0 } }
+
+    Column(
+        modifier = modifier.fillMaxSize().background(BgCanvas)
+            // Absorb taps in the empty toolbar and side margins above the player.
+            .pointerInput(Unit) { detectTapGestures(onTap = {}) }
+            .safeDrawingPadding(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 16.dp).height(56.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Назад", tint = TextPrimary)
+            }
+            Text(
+                text = if (showName) name else type,
+                style = MaterialTheme.typography.titleLarge,
+                color = TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 12.dp),
+            )
+        }
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.widthIn(max = 720.dp).fillMaxSize(),
+            contentPadding = PaddingValues(bottom = 24.dp),
+            content = content,
+        )
+    }
+}
+
+@Composable
+internal fun CollectionPlayButton(onClick: () -> Unit) {
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier.size(52.dp).background(TextPrimary, CircleShape),
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.PlayArrow,
+            contentDescription = "Слушать",
+            tint = Color.Black,
+            modifier = Modifier.size(32.dp),
+        )
+    }
+}
+
+@Composable
+internal fun CollectionLoading() {
+    Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+        CircularProgressIndicator(color = TextPrimary)
     }
 }

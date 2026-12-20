@@ -24,7 +24,6 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.OfflinePin
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -44,12 +43,10 @@ import dev.soundwave.app.domain.Track
 import dev.soundwave.app.domain.formatCompactCount
 import dev.soundwave.app.domain.formatDuration
 import dev.soundwave.app.ui.theme.AccentOrange
-import dev.soundwave.app.ui.theme.AccentOrangeSoft
 import dev.soundwave.app.ui.theme.BorderSubtle
 import dev.soundwave.app.ui.theme.MotionTokens
 import dev.soundwave.app.ui.theme.StatusOffline
 import dev.soundwave.app.ui.theme.SurfaceElevated
-import dev.soundwave.app.ui.theme.TabularTelemetryStyle
 import dev.soundwave.app.ui.theme.TextMuted
 import dev.soundwave.app.ui.theme.TextPrimary
 import dev.soundwave.app.ui.theme.TextSecondary
@@ -72,20 +69,19 @@ fun TrackRow(
         modifier = modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .background(if (isCurrentTrack) AccentOrangeSoft.copy(alpha = 0.08f) else Color.Transparent)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(start = 16.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // Artwork + active playing indicator
-        Box(modifier = Modifier.size(52.dp)) {
+        Box(modifier = Modifier.size(48.dp)) {
             ArtworkTile(
                 palette = track.artworkPalette,
                 artworkUrl = track.artworkUrl,
-                modifier = Modifier.size(52.dp),
+                modifier = Modifier.size(48.dp),
                 cornerRadius = 6.dp,
                 monogramSizeSp = 13f,
             )
-            if (isCurrentTrack) {
+            if (isCurrentTrack && isPlaying) {
                 Box(
                     modifier = Modifier
                         .matchParentSize()
@@ -94,8 +90,8 @@ fun TrackRow(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = if (isPlaying) Icons.Rounded.Equalizer else Icons.Rounded.PlayArrow,
-                        contentDescription = if (isPlaying) "Играет" else "На паузе",
+                        imageVector = Icons.Rounded.Equalizer,
+                        contentDescription = "Играет",
                         tint = AccentOrange,
                         modifier = Modifier.size(22.dp),
                     )
@@ -109,8 +105,8 @@ fun TrackRow(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = track.title,
-                style = MaterialTheme.typography.bodyLarge,
-                color = if (isCurrentTrack) AccentOrange else TextPrimary,
+                style = MaterialTheme.typography.titleMedium,
+                color = if (isCurrentTrack && isPlaying) AccentOrange else TextPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -136,7 +132,6 @@ fun TrackRow(
                     )
                 }
             }
-            Spacer(modifier = Modifier.height(3.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -154,17 +149,17 @@ fun TrackRow(
                 }
                 Text(
                     text = telemetryText,
-                    style = TabularTelemetryStyle,
+                    style = MaterialTheme.typography.bodySmall,
                     color = TextMuted,
                     maxLines = 1,
                 )
             }
         }
 
-        // Quick actions, same 44dp target on every row
+        // Quick actions, same 48dp target on every row
         IconButton(
             onClick = onQueueNext,
-            modifier = Modifier.size(44.dp),
+            modifier = Modifier.size(48.dp),
         ) {
             Icon(
                 imageVector = Icons.AutoMirrored.Outlined.PlaylistAdd,
@@ -177,7 +172,7 @@ fun TrackRow(
         IconButton(
             onClick = onToggleLike,
             modifier = Modifier
-                .size(44.dp)
+                .size(48.dp)
                 .semantics {
                     contentDescription = if (track.isLiked) "Убрать лайк" else "Лайкнуть трек"
                 },
@@ -212,12 +207,15 @@ fun SectionHeader(
             text = title,
             style = MaterialTheme.typography.titleLarge,
             color = TextPrimary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
         )
         if (actionLabel != null && onActionClick != null) {
             Text(
                 text = actionLabel,
                 style = MaterialTheme.typography.labelMedium,
-                color = AccentOrange,
+                color = TextPrimary,
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
                     .clickable(onClick = onActionClick)
@@ -241,7 +239,7 @@ fun FilterPill(
         label = "pill_bg",
     )
     val fg by animateColorAsState(
-        targetValue = if (selected) Color.White else TextSecondary,
+        targetValue = if (selected) Color.Black else TextSecondary,
         animationSpec = MotionTokens.easeOutTween(MotionTokens.DURATION_FAST_MS),
         label = "pill_fg",
     )

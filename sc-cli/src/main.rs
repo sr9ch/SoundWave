@@ -1,6 +1,6 @@
 use sc_core::download::sanitize;
 use sc_core::{Resolved, ScError, Session, SoundCloud, StreamKind, Track};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::PathBuf;
 
 #[tokio::main]
@@ -22,19 +22,54 @@ async fn run() -> sc_core::Result<()> {
     if let Ok(client_id) = std::env::var("SC_CLIENT_ID") {
         sc.seed_client_id(client_id).await;
     }
-    attach_session(&sc).await;
+    let stored = if matches!(command, "id" | "login") {
+        None
+    } else {
+        attach_session(&sc).await
+    };
+    let result = run_command(&sc, command, &args).await;
+    // A rotating refresh token has to survive the CLI process. Never persist
+    // an environment override or replace a login changed by another process.
+    if let Some((path, original)) = stored {
+        if let Some(current) = sc.session().await {
+            if current.access_token != original.access_token
+                || current.refresh_token != original.refresh_token
+            {
+                if let Some(on_disk) = Session::load(&path)? {
+                    if on_disk.access_token == original.access_token
+                        && on_disk.refresh_token == original.refresh_token
+                    {
+                        current.save(&path)?;
+                    }
+                }
+            }
+        }
+    }
+    result
+}
 
+async fn run_command(sc: &SoundCloud, command: &str, args: &[String]) -> sc_core::Result<()> {
     match command {
         "id" => {
             println!("{}", sc.client_id().await?);
         }
         "login" => {
-            let token = args
+            let token = match args
                 .get(1)
                 .cloned()
                 .or_else(|| std::env::var("SC_OAUTH_TOKEN").ok())
-                .unwrap_or_else(read_token_from_stdin);
+            {
+                Some(token) => token,
+                None => {
+                    let mut line = String::new();
+                    std::io::stdin().read_line(&mut line)?;
+                    line
+                }
+            };
             let session = Session::from_cookie(&token);
+            if session.access_token.is_empty() {
+                return Err(ScError::Unauthorized);
+            }
             sc.set_session(session).await?;
             let persisted = sc.session().await.ok_or(ScError::Unauthorized)?;
             if let Some(path) = session_path() {
@@ -185,7 +220,7 @@ async fn run() -> sc_core::Result<()> {
             let target = args
                 .get(1)
                 .ok_or_else(|| ScError::Other("usage: sc related <url|id>".into()))?;
-            let track = resolve_track(&sc, target).await?;
+            let track = resolve_track(sc, target).await?;
             let page = sc.related_tracks(track.id, 20).await?;
             for (index, related) in page.collection.iter().enumerate() {
                 println!(
@@ -203,7 +238,7 @@ async fn run() -> sc_core::Result<()> {
                 .get(1)
                 .ok_or_else(|| ScError::Other("usage: sc resolve <url> [secret_token]".into()))?;
             let secret = args.get(2).map(String::as_str);
-            let resolved = resolve_any(&sc, target, secret).await?;
+            let resolved = resolve_any(sc, target, secret).await?;
             let value = match resolved {
                 Resolved::Track(track) => serde_json::to_value(track)?,
                 Resolved::Playlist(playlist) => serde_json::to_value(playlist)?,
@@ -216,7 +251,7 @@ async fn run() -> sc_core::Result<()> {
             let target = args
                 .get(1)
                 .ok_or_else(|| ScError::Other("usage: sc stream <url|id>".into()))?;
-            let track = resolve_track(&sc, target).await?;
+            let track = resolve_track(sc, target).await?;
             let info = sc.stream_info(&track, StreamKind::Playback).await?;
             println!(
                 "{:?} | preset={} quality={} mime={}",
@@ -232,7 +267,7 @@ async fn run() -> sc_core::Result<()> {
                 .get(2)
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from("downloads"));
-            match resolve_any(&sc, target, None).await? {
+            match resolve_any(sc, target, None).await? {
                 Resolved::Track(track) => {
                     let path = sc.download_track(&track, &dir).await?;
                     println!("{}", path.display());
@@ -270,6 +305,9 @@ async fn run() -> sc_core::Result<()> {
                         failed,
                         playlist_dir.display()
                     );
+                    if total == failed {
+                        return Err(ScError::Other("no playlist tracks downloaded".into()));
+                    }
                 }
                 Resolved::User(_) => {
                     return Err(ScError::Other(
@@ -294,17 +332,26 @@ async fn run() -> sc_core::Result<()> {
     Ok(())
 }
 
-async fn attach_session(sc: &SoundCloud) {
-    let from_env = std::env::var("SC_OAUTH_TOKEN").ok();
-    let session = match from_env {
-        Some(token) => Some(Session::from_cookie(&token)),
-        None => session_path().and_then(|path| Session::load(&path).ok().flatten()),
-    };
-    if let Some(session) = session {
-        if let Err(err) = sc.set_session(session).await {
-            eprintln!("warning: session rejected ({err}), continuing anonymous");
+async fn attach_session(sc: &SoundCloud) -> Option<(PathBuf, Session)> {
+    let (path, session) = match std::env::var("SC_OAUTH_TOKEN") {
+        Ok(token) => (None, Session::from_cookie(&token)),
+        Err(_) => {
+            let path = session_path()?;
+            match Session::load(&path) {
+                Ok(Some(session)) => (Some(path), session),
+                Ok(None) => return None,
+                Err(err) => {
+                    eprintln!("warning: error reading session ({err}), continuing anonymous");
+                    return None;
+                }
+            }
         }
+    };
+    if let Err(err) = sc.set_session(session.clone()).await {
+        eprintln!("warning: session rejected ({err}), continuing anonymous");
+        return None;
     }
+    path.map(|path| (path, session))
 }
 
 async fn resolve_track(sc: &SoundCloud, target: &str) -> sc_core::Result<Track> {
@@ -320,15 +367,11 @@ async fn resolve_any(
     secret: Option<&str>,
 ) -> sc_core::Result<Resolved> {
     if let Ok(id) = target.parse::<u64>() {
-        return Ok(Resolved::Track(Box::new(sc.track(id).await?)));
+        return Ok(Resolved::Track(Box::new(
+            sc.track_with_secret(id, secret).await?,
+        )));
     }
     sc.resolve(target, secret).await
-}
-
-fn read_token_from_stdin() -> String {
-    let mut buffer = String::new();
-    let _ = std::io::stdin().read_to_string(&mut buffer);
-    buffer.trim().to_string()
 }
 
 fn session_path() -> Option<PathBuf> {
