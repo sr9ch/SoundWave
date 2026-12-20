@@ -7,7 +7,7 @@
 <p align="center">Независимый клиент SoundCloud для Android с открытым исходным кодом.</p>
 
 <p align="center">
-  <a href="https://github.com/sr9ch/SoundWave/releases/download/v1.1.1/SoundWave-v1.1.1.apk"><strong>Скачать APK 1.1.1</strong></a> ·
+  <a href="https://github.com/sr9ch/SoundWave/releases/download/v1.1.2/SoundWave-v1.1.2.apk"><strong>Скачать APK 1.1.2</strong></a> ·
   <a href="https://github.com/sr9ch/SoundWave/releases/latest">Последний релиз</a> ·
   <a href="CHANGELOG.md">Что нового</a> ·
   <a href="docs/CLI.md">CLI для Linux</a>
@@ -19,11 +19,11 @@
 
 Подойдёт устройство с Android 8.0 или новее и 64-разрядным процессором `arm64-v8a` или `x86_64`.
 
-1. На телефоне скачайте [SoundWave-v1.1.1.apk](https://github.com/sr9ch/SoundWave/releases/download/v1.1.1/SoundWave-v1.1.1.apk) из GitHub Releases. Для установки на телефон нужен файл с расширением `.apk`.
+1. На телефоне скачайте [SoundWave-v1.1.2.apk](https://github.com/sr9ch/SoundWave/releases/download/v1.1.2/SoundWave-v1.1.2.apk) из GitHub Releases. Для установки на телефон нужен файл с расширением `.apk`.
 2. Откройте скачанный файл. Если Android запросит разрешение на установку из браузера или файлового менеджера, проверьте источник файла и подтвердите установку.
 3. При первом запуске нажмите **Пропустить**, чтобы начать без входа. Для подключения аккаунта скопируйте код, выберите **Открыть страницу активации** и подтвердите вход на сайте SoundCloud.
 
-**Переход с 1.0.0.** Установите APK 1.1.1 поверх существующего приложения. Удалять прежнюю версию не нужно. Начиная с 1.1.0 следующие обновления можно получать прямо в SoundWave.
+**Переход с 1.0.0.** Установите APK 1.1.2 поверх существующего приложения. Удалять прежнюю версию не нужно. Начиная с 1.1.0 следующие обновления можно получать прямо в SoundWave.
 
 ## Обновления из GitHub
 
