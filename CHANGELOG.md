@@ -1,5 +1,15 @@
 # Изменения SoundWave
 
+## [1.1.1](https://github.com/sr9ch/SoundWave/releases/tag/v1.1.1) · 20 декабря 2026
+
+[Скачать APK](https://github.com/sr9ch/SoundWave/releases/download/v1.1.1/SoundWave-v1.1.1.apk) · [Инструкция для Android](docs/ANDROID.md) · [Все изменения с 1.1.0](https://github.com/sr9ch/SoundWave/compare/v1.1.0...v1.1.1)
+
+- После входа по коду SoundWave загружает личную библиотеку SoundCloud, включая приватные и сохранённые плейлисты, а не только публичные списки профиля.
+- В длинных плейлистах приложение дозагружает треки, сохраняя порядок и повторы. Пока загрузка идёт, список показывает полное число треков.
+- Загрузка плейлистов больше не зависит от главной страницы и ленты. При сбое ранее загруженные списки остаются на экране, а запрос можно повторить.
+
+В версии 1.1.0 откройте **Библиотека → Обновления** или установите APK поверх текущего приложения. Код сборки 6.
+
 ## [1.1.0](https://github.com/sr9ch/SoundWave/releases/tag/v1.1.0) · 20 декабря 2026
 
 [Скачать APK](https://github.com/sr9ch/SoundWave/releases/download/v1.1.0/SoundWave-v1.1.0.apk) · [Инструкция для Android](docs/ANDROID.md) · [Все изменения с 1.0.0](https://github.com/sr9ch/SoundWave/compare/v1.0.0...v1.1.0)
