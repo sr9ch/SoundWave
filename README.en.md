@@ -9,7 +9,7 @@
 <p align="center">An independent, open-source SoundCloud client for Android.</p>
 
 <p align="center">
-  <a href="https://github.com/sr9ch/SoundWave/releases/download/v1.1.2/SoundWave-v1.1.2.apk"><strong>Download APK 1.1.2</strong></a> ·
+  <a href="https://github.com/sr9ch/SoundWave/releases/download/v1.1.3/SoundWave-v1.1.3.apk"><strong>Download APK 1.1.3</strong></a> ·
   <a href="https://github.com/sr9ch/SoundWave/releases/latest">Latest release</a> ·
   <a href="CHANGELOG.md">Changelog</a> ·
   <a href="docs/CLI.md">Linux CLI</a>
@@ -21,11 +21,11 @@ Search for music by title, artist, or genre, listen to your feed, and build play
 
 SoundWave requires a 64-bit version of Android 8.0 or later (`arm64-v8a` or `x86_64`). The app interface is in Russian, so the instructions below include the labels you’ll see on your device.
 
-1. On your phone, download [SoundWave-v1.1.2.apk](https://github.com/sr9ch/SoundWave/releases/download/v1.1.2/SoundWave-v1.1.2.apk) from GitHub Releases. Choose the `.apk` file, not the `.aab` bundle.
+1. On your phone, download [SoundWave-v1.1.3.apk](https://github.com/sr9ch/SoundWave/releases/download/v1.1.3/SoundWave-v1.1.3.apk) from GitHub Releases. Choose the `.apk` file, not the `.aab` bundle.
 2. Open the downloaded file. If Android asks you to allow installs from your browser or file manager, verify the source before granting permission and confirming the installation.
 3. On first launch, tap **Пропустить** (Skip) to try the app without an account. To sign in, tap **Скопировать код** (Copy code), then **Открыть страницу активации** (Open activation page), and confirm on SoundCloud.
 
-**Upgrading from 1.0.0?** Install the 1.1.2 APK over your existing app. There’s no need to uninstall it first. Starting with 1.1.0, you can get updates directly in SoundWave.
+**Upgrading from 1.0.0?** Install the 1.1.3 APK over your existing app. There’s no need to uninstall it first. Starting with 1.1.0, you can get updates directly in SoundWave.
 
 ## Updates from GitHub
 

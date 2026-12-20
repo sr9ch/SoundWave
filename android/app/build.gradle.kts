@@ -38,8 +38,8 @@ android {
     minSdk = 26
     targetSdk = 36
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-    versionCode = providers.gradleProperty("versionCode").map { it.toInt() }.getOrElse(7)
-    versionName = providers.gradleProperty("versionName").getOrElse("1.1.2")
+    versionCode = providers.gradleProperty("versionCode").map { it.toInt() }.getOrElse(8)
+    versionName = providers.gradleProperty("versionName").getOrElse("1.1.3")
     ndk {
       abiFilters += listOf("arm64-v8a", "x86_64")
     }
