@@ -4,6 +4,9 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.soundwave.app.data.RustCatalogRepository
 import dev.soundwave.app.data.completePlaylistIds
+import dev.soundwave.app.data.encodeCachedTracks
+import dev.soundwave.app.data.parseCachedTracks
+import dev.soundwave.app.data.parseJsonPlaylist
 import dev.soundwave.app.data.parseJsonTrack
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -20,6 +23,28 @@ import java.nio.file.Files
 
 @RunWith(AndroidJUnit4::class)
 class CatalogStorageTest {
+    @Test fun artistAvatarSurvivesMobileTemplatesAndCache() {
+        val track = checkNotNull(parseJsonTrack(JSONObject("""{
+            "id":1,"title":"song","_embedded":{"user":{"id":7,"avatar_url":null,
+                "avatar_url_template":"https://i1.sndcdn.com/avatars-7-{size}.jpg"}}
+        }""")))
+        val avatar = "https://i1.sndcdn.com/avatars-7-large.jpg"
+        assertEquals(avatar, track.artistAvatarUrl)
+        assertEquals(avatar, track.artworkUrl)
+        assertEquals(avatar, parseCachedTracks(encodeCachedTracks(listOf(track))).single().artistAvatarUrl)
+    }
+
+    @Test fun albumCanUseArtworkFromAnUnplayableTrack() {
+        val album = JSONObject("""{"id":42,"artwork_url":null,"tracks":[
+            {"id":1,"title":"first","blocked":true,"artwork_url_template":"https://img.example/cover-{size}.jpg"},
+            {"id":2,"title":"second"}]}""")
+        val parsed = checkNotNull(parseJsonPlaylist(album))
+        assertEquals("https://img.example/cover-large.jpg", parsed.artworkUrl)
+        assertEquals(listOf("2"), parsed.trackIds)
+        album.put("artwork_url", "https://img.example/album.jpg")
+        assertEquals("https://img.example/album.jpg", parseJsonPlaylist(album)?.artworkUrl)
+    }
+
     @Test fun playlistEditsKeepStubsAndRejectMissingEntries() {
         val playlist = JSONObject("""{"id":42,"track_count":3,"tracks":[{"id":8},{"id":9,"policy":"BLOCK"},{"id":8}]}""")
         assertEquals(listOf(8uL, 9uL, 8uL), completePlaylistIds(playlist, 42uL))

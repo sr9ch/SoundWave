@@ -5,6 +5,7 @@ import dev.soundwave.app.domain.Playlist
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -13,6 +14,23 @@ import java.io.IOException
 
 private val regularUrn = Regex("soundcloud:playlists:[1-9][0-9]*")
 private val systemId = Regex("soundcloud:system-playlists:[A-Za-z0-9._:-]+")
+private val previewRoute = Regex("/media/[^/]+/[^/]+/preview/(progressive|hls)")
+
+/** Only explicit excerpts from the paired mobile API can enter the preview player. */
+internal fun JSONObject.previewPaths(): List<String> {
+    if (optBoolean("blocked") || optString("policy").equals("BLOCK", true)) return emptyList()
+    if (!optBoolean("snipped") && !optString("policy").equals("SNIP", true)) return emptyList()
+    val formats = optJSONObject("media")?.optJSONArray("transcodings") ?: return emptyList()
+    return (0 until formats.length()).mapNotNull { i ->
+        val item = formats.optJSONObject(i)?.takeIf { it.optBoolean("snipped") } ?: return@mapNotNull null
+        val url = item.optString("url").toHttpUrlOrNull() ?: return@mapNotNull null
+        if (!url.isHttps || url.host != "api-mobile.soundcloud.com" || url.port != 443 ||
+            !previewRoute.matches(url.encodedPath) ||
+            item.optJSONObject("format")?.optString("protocol") != url.pathSegments.last()
+        ) return@mapNotNull null
+        url.encodedPath + (url.encodedQuery?.let { "?$it" } ?: "")
+    }.distinct().sortedBy { it.substringBefore('?').endsWith("/hls") }
+}
 
 internal fun JSONObject.playlistId(): String? {
     val urn = optString("urn")
@@ -37,8 +55,7 @@ internal class PairedPlaylists(
         try {
             // Posts and likes contain references, not playlists. Resolve the owner's sets first:
             // a failure reading likes or a later batch must not discard the private playlists.
-            val own = postedUrns()
-            loadMetadata(own, library, owned = true)
+            val own = loadPostedPlaylists(library)
             loadMetadata(savedUrns() - own, library, owned = false)
             return library.values.toList()
         } catch (e: Exception) {
@@ -57,7 +74,7 @@ internal class PairedPlaylists(
     private fun Exception.isReadFailure() =
         this is SoundCloudStatusException || this is JSONException || this is IOException
 
-    private suspend fun postedUrns(): Set<String> {
+    private suspend fun loadPostedPlaylists(library: MutableMap<String, Playlist>): Set<String> {
         val urns = linkedSetOf<String>()
         val route = "/you/posts_and_reposts/playlists"
         var path = "$route?limit=50"
@@ -66,11 +83,15 @@ internal class PairedPlaylists(
             currentCoroutineContext().ensureActive()
             val page = mobile(path).jsonObject()
             val entries = page.getJSONArray("collection")
+            val newUrns = linkedSetOf<String>()
             for (i in 0 until entries.length()) {
                 // A repost is neither authored by this account nor necessarily saved.
                 val post = entries.optJSONObject(i)?.optJSONObject("playlist_post") ?: continue
-                post.playlistUrn()?.let(urns::add)
+                val urn = post.playlistUrn() ?: continue
+                if (urns.add(urn)) newUrns.add(urn)
             }
+            // Resolve this page before a later request can fail or be throttled.
+            loadMetadata(newUrns, library, owned = true)
             path = page.nextMobilePath(route) ?: break
         }
         return urns
@@ -117,10 +138,10 @@ internal class PairedPlaylists(
             currentCoroutineContext().ensureActive()
             val body = JSONObject().put("urns", JSONArray(batch)).toString()
             val entries = mobilePost("/playlists/fetch", body).jsonObject().getJSONArray("collection")
-            val byUrn = (0 until entries.length()).mapNotNull { entries.optJSONObject(it) }
-                .associateBy { it.optString("urn") }
+            val byId = (0 until entries.length()).mapNotNull { entries.optJSONObject(it) }
+                .associateBy { it.playlistId() }
             for (urn in batch) {
-                val obj = byUrn[urn] ?: continue
+                val obj = byId[urn.removePrefix("soundcloud:playlists:")] ?: continue
                 if (obj.optBoolean("is_album") || obj.isNull("title")) continue
                 val playlist = parseJsonPlaylist(obj) ?: continue
                 library.putIfAbsent(playlist.id, playlist.copy(canEdit = owned && playlist.canEdit))
@@ -142,19 +163,43 @@ internal class PairedPlaylists(
         if (obj.playlistId() != id) return null
         val tracks = JSONArray()
         val visited = mutableSetOf<String>()
-        var page = root.getJSONObject("tracks")
-        while (true) {
-            val entries = page.getJSONArray("collection")
-            for (i in 0 until entries.length()) tracks.put(entries.get(i))
-            val next = page.nextMobilePath("$path/tracks") ?: break
-            if (!visited.add(next)) break
-            currentCoroutineContext().ensureActive()
-            page = mobile(next).jsonObject()
-        }
         obj.put("tracks", tracks)
-        val playlist = parseJsonPlaylist(obj) ?: return null
-        // The player omits blocked and preview-only tracks. Count only slots actually received.
+        try {
+            var page = root.getJSONObject("tracks")
+            while (true) {
+                val entries = page.getJSONArray("collection")
+                for (i in 0 until entries.length()) tracks.put(entries.get(i))
+                val next = page.nextMobilePath("$path/tracks") ?: break
+                if (!visited.add(next)) break
+                currentCoroutineContext().ensureActive()
+                page = mobile(next).jsonObject()
+            }
+            completeTracks(tracks, ::fetchTracks)
+        } catch (e: Exception) {
+            if (!e.isReadFailure()) throw e
+            currentCoroutineContext().ensureActive()
+            // A partial playlist can be retried on the next open. An empty failure must
+            // still reach the UI as an error instead of looking like an empty playlist.
+            val partial = parseJsonPlaylist(obj, allowPreviews = true)?.takeIf { it.tracks.isNotEmpty() } ?: throw e
+            return partial.copy(isPartial = true)
+        }
+        val playlist = parseJsonPlaylist(obj, allowPreviews = true) ?: return null
         return playlist.copy(isPartial = false, unavailableTrackCount = tracks.length() - playlist.tracks.size)
+    }
+
+    private suspend fun fetchTracks(ids: List<Long>): Any {
+        val urns = ids.map { "soundcloud:tracks:$it" }
+        val body = JSONObject().put("urns", JSONArray(urns)).toString()
+        return mobilePost("/tracks/fetch", body).json()
+    }
+
+    suspend fun previewPaths(id: Long): List<String> {
+        val rows = fetchTracks(listOf(id)).collection()
+        for (i in 0 until rows.length()) {
+            val track = rows.optJSONObject(i) ?: continue
+            if (track.trackId() == id) return track.previewPaths()
+        }
+        return emptyList()
     }
 
     // Rebuild pagination on the original resource. Never forward a supplied URL, client ID,
@@ -256,21 +301,25 @@ internal class PairedPlaylists(
         val root = get(path) as? JSONObject ?: return null
         val obj = root.playlistObject()
         if (obj.playlistId() != id) return null
-        obj.optJSONArray("tracks")?.let { completeTracks(it) }
+        obj.optJSONArray("tracks")?.let { tracks ->
+            completeTracks(tracks) { ids -> get("/tracks?ids=${ids.joinToString(",")}") }
+        }
         return parseJsonPlaylist(obj)?.copy(isPartial = false)
     }
 
     // Long sets contain ID-only slots. Fill them in place, preserving order and duplicates.
-    private suspend fun completeTracks(tracks: JSONArray) {
+    private suspend fun completeTracks(tracks: JSONArray, fetch: suspend (List<Long>) -> Any) {
         val slots = mutableMapOf<Long, MutableList<Int>>()
         for (i in 0 until tracks.length()) {
             val track = tracks.optJSONObject(i) ?: continue
             if (!track.isNull("title") && track.optString("title").isNotBlank()) continue
+            if (track.isRestrictedTrack()) continue
             val id = track.trackId() ?: continue
             slots.getOrPut(id) { mutableListOf() }.add(i)
         }
         for (ids in slots.keys.chunked(50)) {
-            val batch = get("/tracks?ids=${ids.joinToString(",")}").collection()
+            currentCoroutineContext().ensureActive()
+            val batch = fetch(ids).collection()
             for (i in 0 until batch.length()) {
                 val track = batch.optJSONObject(i) ?: continue
                 slots[track.trackId()]?.forEach { index -> tracks.put(index, track) }

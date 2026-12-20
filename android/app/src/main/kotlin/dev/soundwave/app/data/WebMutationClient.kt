@@ -20,10 +20,12 @@ import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.FormBody
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONObject
 import java.math.BigInteger
 import java.security.MessageDigest
@@ -421,7 +423,34 @@ object WebMutationClient {
         method: String,
         path: String,
         body: String? = null,
-    ): Result = withContext(Dispatchers.IO) {
+    ): Result = withOfficialResponse(method, path, body) { response ->
+        val text = response.body?.string().orEmpty()
+        if (BuildConfig.DEBUG) {
+            val challenge = response.header("X-DD-B") != null
+            Log.i(TAG, "official result: $method ${path.substringBefore('?')} -> ${response.code}${if (challenge) " (background challenge)" else ""}")
+        }
+        Result(response.code, text)
+    }
+
+    // Let OkHttp follow the authorized preview redirect, then pass only the CDN URL to Media3.
+    // Never read a progressive audio response as text or pass account headers to the player.
+    internal suspend fun previewUrl(path: String): String? = withOfficialResponse("GET", path, null) { response ->
+        if (!response.isSuccessful) throw SoundCloudStatusException(response.code)
+        val body = response.body
+        val target = if (body?.contentType()?.subtype == "json") {
+            JSONObject(body.string()).optString("url").toHttpUrlOrNull()
+        } else {
+            response.request.url
+        }
+        target?.takeIf { it.isHttps && it.host.endsWith(".sndcdn.com") }?.toString()
+    }
+
+    private suspend fun <T> withOfficialResponse(
+        method: String,
+        path: String,
+        body: String?,
+        read: (Response) -> T,
+    ): T = withContext(Dispatchers.IO) {
         hydrateSession()
         val token = officialToken ?: throw IllegalStateException("нет official token")
         val verb = method.uppercase(Locale.US)
@@ -449,14 +478,7 @@ object WebMutationClient {
             .header("UDID", resolveUdid())
             .method(verb, payload)
             .build()
-        http.newCall(request).execute().use { response ->
-            val text = response.body?.string().orEmpty()
-            if (BuildConfig.DEBUG) {
-                val challenge = response.header("X-DD-B") != null
-                Log.i(TAG, "official result: $verb ${path.substringBefore('?')} -> ${response.code}${if (challenge) " (background challenge)" else ""}")
-            }
-            Result(response.code, text)
-        }
+        http.newCall(request).execute().use(read)
     }
 
     suspend fun request(

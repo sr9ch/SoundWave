@@ -178,7 +178,7 @@ fun MiniPlayerBar(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = displayTrack.artist,
+                            text = if (displayTrack.isPreview) "Фрагмент · ${displayTrack.artist}" else displayTrack.artist,
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary,
                             maxLines = 1,

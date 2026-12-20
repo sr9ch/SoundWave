@@ -56,6 +56,7 @@ data class Track(
     val tags: List<String> = emptyList(),
     val localPath: String? = null,
     val permalinkUrl: String? = null,
+    val isPreview: Boolean = false,
 )
 
 @Immutable

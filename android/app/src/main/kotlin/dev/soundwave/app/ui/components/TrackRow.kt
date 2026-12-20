@@ -136,7 +136,7 @@ fun TrackRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                if (track.localPath != null) {
+                if (!track.isPreview && track.localPath != null) {
                     Icon(
                         imageVector = Icons.Rounded.OfflinePin,
                         contentDescription = "Скачано",
@@ -144,29 +144,31 @@ fun TrackRow(
                         modifier = Modifier.size(12.dp),
                     )
                 }
-                val telemetryText = remember(track.playsCount, track.durationMs) {
-                    "▶ ${formatCompactCount(track.playsCount)} · ${formatDuration(track.durationMs)}"
+                val telemetryText = remember(track.isPreview, track.playsCount, track.durationMs) {
+                    val label = if (track.isPreview) "Фрагмент" else "▶ ${formatCompactCount(track.playsCount)}"
+                    "$label · ${formatDuration(track.durationMs)}"
                 }
                 Text(
                     text = telemetryText,
                     style = MaterialTheme.typography.bodySmall,
-                    color = TextMuted,
+                    color = if (track.isPreview) TextSecondary else TextMuted,
                     maxLines = 1,
                 )
             }
         }
 
-        // Quick actions, same 48dp target on every row
-        IconButton(
-            onClick = onQueueNext,
-            modifier = Modifier.size(48.dp),
-        ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Outlined.PlaylistAdd,
-                contentDescription = "Добавить следующим в очередь",
-                tint = TextSecondary,
-                modifier = Modifier.size(20.dp),
-            )
+        if (!track.isPreview) {
+            IconButton(
+                onClick = onQueueNext,
+                modifier = Modifier.size(48.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.PlaylistAdd,
+                    contentDescription = "Добавить следующим в очередь",
+                    tint = TextSecondary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
         }
 
         IconButton(

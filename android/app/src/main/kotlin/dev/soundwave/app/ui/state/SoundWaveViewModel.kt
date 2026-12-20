@@ -176,7 +176,10 @@ data class SoundWaveUiState(
             if (searchCompletedQuery != null && searchCompletedQuery.equals(trimmed, ignoreCase = true)) {
                 val remoteTracks = remoteSearchTrackIds.mapNotNull { tracksById[it] }
                 val playlistsById = playlists.associateBy { it.id }
-                val remotePl = remoteSearchPlaylists.map { playlistsById[it.id] ?: it }
+                val remotePl = remoteSearchPlaylists.map { result ->
+                    val local = playlistsById[result.id] ?: return@map result
+                    if (local.artworkUrl == null) local.copy(artworkUrl = result.artworkUrl) else local
+                }
                 return SearchResults(
                     tracks = remoteTracks,
                     artists = remoteSearchArtists,
@@ -592,6 +595,8 @@ class SoundWaveViewModel(
             val old = merged[track.id]
             val decision = likeEdits[track.id]
             merged[track.id] = if (old == null) track else track.copy(
+                artworkUrl = track.artworkUrl ?: old.artworkUrl,
+                artistAvatarUrl = track.artistAvatarUrl ?: old.artistAvatarUrl,
                 isLiked = decision ?: (old.isLiked || track.isLiked),
                 likesCount = if (decision != null) old.likesCount else track.likesCount,
                 localPath = old.localPath ?: track.localPath,
@@ -905,6 +910,10 @@ class SoundWaveViewModel(
     }
 
     fun downloadTrack(trackId: String) {
+        if (_uiState.value.tracksById[trackId]?.isPreview == true) {
+            _uiState.update { it.copy(snackbarMessage = "Для фрагмента скачивание недоступно") }
+            return
+        }
         if (trackId in _uiState.value.downloadingTrackIds) {
             _uiState.update { it.copy(snackbarMessage = "Трек уже скачивается…") }
             return
@@ -1226,7 +1235,8 @@ class SoundWaveViewModel(
         loadComments(trackId)
 
         playbackJob = viewModelScope.launch {
-            val localPath = _uiState.value.tracksById[trackId]?.localPath
+            val requested = _uiState.value.tracksById[trackId] ?: return@launch
+            val localPath = requested.localPath
             val url = withContext(ioDispatcher) {
                 val localFile = localPath?.let(::File)?.takeIf { it.isFile && it.length() > 0L }
                 if (localFile != null) {
@@ -1234,7 +1244,7 @@ class SoundWaveViewModel(
                         .getOrElse { localFile.toURI().toString() }
                 } else {
                     try {
-                        repository.getStreamUrl(trackId)
+                        if (requested.isPreview) repository.getPreviewUrl(trackId) else repository.getStreamUrl(trackId)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (error: Exception) {
@@ -1246,7 +1256,8 @@ class SoundWaveViewModel(
             currentCoroutineContext().ensureActive()
             if (url.isNullOrBlank()) {
                 _uiState.update {
-                    it.copy(isPlaying = false, snackbarMessage = "Поток недоступен для этого трека")
+                    val message = if (requested.isPreview) "Не удалось загрузить фрагмент" else "Поток недоступен для этого трека"
+                    it.copy(isPlaying = false, snackbarMessage = message)
                 }
                 return@launch
             }
@@ -1265,20 +1276,22 @@ class SoundWaveViewModel(
                 url = url,
                 positionMs = startPosition,
                 playWhenReady = true,
-                title = track?.title,
+                title = track?.let { if (it.isPreview) "Фрагмент · ${it.title}" else it.title },
                 artist = track?.artist,
                 artworkUrl = track?.artworkUrl,
             )
             if (!hasPreparedMedia) return@launch
             prefetchNextTrack()
-            replenishAutoplayRadioIfLow(trackId)
+            if (!requested.isPreview) replenishAutoplayRadioIfLow(trackId)
         }
     }
 
     /** Pre-resolves the next queued track's CDN stream URL so Skip Next is instant. */
     private fun prefetchNextTrack() {
-        val nextId = _uiState.value.queueTrackIds.firstOrNull() ?: return
         prefetchJob?.cancel()
+        val state = _uiState.value
+        val nextId = state.queueTrackIds.firstOrNull() ?: return
+        if (state.tracksById[nextId]?.isPreview == true) return
         prefetchJob = viewModelScope.launch(ioDispatcher) {
             delay(1_200L)
             repository.prefetchStreamUrl(nextId)
@@ -1344,8 +1357,9 @@ class SoundWaveViewModel(
         fallbackName: String? = null,
         fallbackHandle: String? = null,
     ) {
-        val existing = _uiState.value.artists.firstOrNull { it.id == artistId }
-            ?: _uiState.value.remoteSearchArtists.firstOrNull { it.id == artistId }
+        val state = _uiState.value
+        val remote = state.remoteSearchArtists.firstOrNull { it.id == artistId }
+        val existing = state.artists.firstOrNull { it.id == artistId } ?: remote
         val artist = existing ?: ArtistSummary(
             id = artistId,
             name = fallbackName ?: "Артист",
@@ -1354,7 +1368,9 @@ class SoundWaveViewModel(
             isVerified = false,
             accent = Color.hsv((((artistId.hashCode().toLong() * 53L) % 360L + 360L) % 360L).toFloat(), 0.62f, 0.90f),
         )
-        openArtistProfile(artist)
+        val avatar = artist.avatarUrl ?: remote?.avatarUrl
+            ?: state.tracksById.values.firstOrNull { it.artistId == artistId && it.artistAvatarUrl != null }?.artistAvatarUrl
+        openArtistProfile(artist.copy(avatarUrl = avatar))
     }
 
     fun openMyProfile() {
@@ -1397,11 +1413,11 @@ class SoundWaveViewModel(
             }
             _uiState.update { state ->
                 if (state.selectedArtist?.id != artistId) return@update state
-                val hydratedArtist = if (profile != null) {
-                    profile.copy(isFollowing = state.selectedArtist.isFollowing)
-                } else {
-                    state.selectedArtist
-                }
+                val hydratedArtist = (profile ?: state.selectedArtist).copy(
+                    isFollowing = state.selectedArtist.isFollowing,
+                    avatarUrl = profile?.avatarUrl ?: state.selectedArtist.avatarUrl
+                        ?: tracks.firstOrNull { it.artistId == artistId && it.artistAvatarUrl != null }?.artistAvatarUrl,
+                )
                 state.copy(
                     selectedArtist = hydratedArtist,
                     artists = state.artists.map { if (it.id == artistId) hydratedArtist else it },
@@ -1472,7 +1488,7 @@ class SoundWaveViewModel(
             val newQueue = if (queue != null) {
                 val idx = queue.indexOf(trackId)
                 val sliced = if (idx >= 0) queue.drop(idx + 1) else queue
-                sliced.filter { it != trackId && it in state.tracksById }.distinct()
+                sliced.filter { it != trackId && state.tracksById[it]?.isPreview == track.isPreview }.distinct()
             } else {
                 state.queueTrackIds.filterNot { it == trackId }
             }
@@ -1488,6 +1504,14 @@ class SoundWaveViewModel(
         startPlayback(trackId)
     }
 
+    private fun playLoadedPlaylist(playlist: Playlist) {
+        val full = playlist.tracks.filterNot { it.isPreview }
+        val ids = full.ifEmpty { playlist.tracks }.map { it.id }.distinct()
+        playTrack(ids.first(), ids.drop(1))
+        val label = if (full.isEmpty()) "Фрагменты" else "Воспроизведение"
+        _uiState.update { it.copy(snackbarMessage = "$label: ${playlist.title}") }
+    }
+
     fun playPlaylist(playlistId: String) {
         val state = _uiState.value
         val playlist = state.findPlaylist(playlistId) ?: return
@@ -1495,9 +1519,7 @@ class SoundWaveViewModel(
             _uiState.update { s ->
                 s.copy(tracksById = s.mergeTracks(playlist.tracks))
             }
-            val ids = playlist.tracks.map { it.id }.distinct()
-            playTrack(ids.first(), ids.drop(1))
-            _uiState.update { it.copy(snackbarMessage = "Воспроизведение: ${playlist.title}") }
+            playLoadedPlaylist(playlist)
             return
         }
         val knownIds = playlist.trackIds.filter { state.tracksById.containsKey(it) }
@@ -1517,9 +1539,7 @@ class SoundWaveViewModel(
                 return@launch
             }
             _uiState.update { s -> s.replacePlaylistInPlace(playlistId, full) }
-            val ids = full.tracks.map { it.id }.distinct()
-            playTrack(ids.first(), ids.drop(1))
-            _uiState.update { it.copy(snackbarMessage = "Воспроизведение: ${full.title}") }
+            playLoadedPlaylist(full)
         }
     }
 
@@ -1555,13 +1575,19 @@ class SoundWaveViewModel(
         }
     }
 
-    private fun SoundWaveUiState.replacePlaylistInPlace(playlistId: String, full: Playlist): SoundWaveUiState = copy(
-        tracksById = mergeTracks(full.tracks),
-        playlists = playlists.map { if (it.id == playlistId) full.copy(canEdit = it.canEdit) else it },
-        artistPlaylists = artistPlaylists.map { if (it.id == playlistId) full else it },
-        remoteSearchPlaylists = remoteSearchPlaylists.map { if (it.id == playlistId) full else it },
-        homeFeed = homeFeed.copy(stations = homeFeed.stations.map { if (it.id == playlistId) full else it }),
-    )
+    private fun SoundWaveUiState.replacePlaylistInPlace(playlistId: String, full: Playlist): SoundWaveUiState {
+        fun update(old: Playlist) = if (old.id != playlistId) old else full.copy(
+            canEdit = old.canEdit,
+            artworkUrl = full.artworkUrl ?: old.artworkUrl,
+        )
+        return copy(
+            tracksById = mergeTracks(full.tracks),
+            playlists = playlists.map(::update),
+            artistPlaylists = artistPlaylists.map(::update),
+            remoteSearchPlaylists = remoteSearchPlaylists.map(::update),
+            homeFeed = homeFeed.copy(stations = homeFeed.stations.map(::update)),
+        )
+    }
 
     fun closePlaylist() {
         playlistLoadJob?.cancel()
@@ -1614,7 +1640,7 @@ class SoundWaveViewModel(
                     nextId = state.currentTrackId
                     return@update state.copy(isPlaying = true, positionMs = 0L)
                 }
-                if (state.autoplayRadio) {
+                if (state.autoplayRadio && state.currentTrack?.isPreview != true) {
                     needRelatedRadioSeed = state.currentTrackId
                     return@update state.copy(isPlaying = true, positionMs = 0L)
                 }

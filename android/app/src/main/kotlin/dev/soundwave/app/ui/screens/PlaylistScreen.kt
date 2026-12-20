@@ -64,18 +64,31 @@ fun PlaylistScreen(
     isLoading: Boolean = false,
 ) {
     val tracks = playlist.tracks
-    val trackIds = remember(tracks) { tracks.map { it.id } }
+    val previewCount = remember(tracks) { tracks.count { it.isPreview } }
+    val fullCount = tracks.size - previewCount
     val totalDurationMs = remember(tracks) { tracks.sumOf { it.durationMs } }
     val coverUrl = playlist.artworkUrl ?: tracks.firstOrNull { !it.artworkUrl.isNullOrBlank() }?.artworkUrl
     val count = maxOf(tracks.size, playlist.trackIds.size)
     val metadata = buildList {
         when {
+            previewCount > 0 -> {
+                if (fullCount == 0) {
+                    add(formatTrackCount(previewCount))
+                    add(if (previewCount == 1) "Только фрагмент" else "Только фрагменты")
+                } else {
+                    add("${formatTrackCount(fullCount)} целиком")
+                    add(formatPreviewCount(previewCount))
+                }
+                if (playlist.unavailableTrackCount > 0) add("Недоступно ещё ${playlist.unavailableTrackCount}")
+            }
             !playlist.isPartial && playlist.unavailableTrackCount > 0 ->
                 add("Доступно: $count из ${count + playlist.unavailableTrackCount}")
             !playlist.isPartial && count > 0 -> add(formatTrackCount(count))
             playlist.subtitle.isNotBlank() -> add(playlist.subtitle)
         }
-        if (!playlist.isPartial && totalDurationMs > 0L && count == tracks.size) add(formatDuration(totalDurationMs))
+        if (previewCount == 0 && !playlist.isPartial && totalDurationMs > 0L && count == tracks.size) {
+            add(formatDuration(totalDurationMs))
+        }
     }.joinToString(" · ")
 
     CollectionPage(
@@ -138,7 +151,15 @@ fun PlaylistScreen(
                     }
                     if (tracks.isNotEmpty()) {
                         Spacer(Modifier.size(12.dp))
-                        CollectionPlayButton(onPlayAll)
+                        CollectionPlayButton(
+                            contentDescription = when {
+                                previewCount == 0 -> "Слушать"
+                                fullCount > 0 -> "Слушать только полные треки"
+                                previewCount == 1 -> "Слушать фрагмент"
+                                else -> "Слушать фрагменты"
+                            },
+                            onClick = onPlayAll,
+                        )
                     }
                 }
             }
@@ -166,14 +187,29 @@ fun PlaylistScreen(
                     track = track,
                     isCurrentTrack = track.id == currentTrackId,
                     isPlaying = isPlaying && track.id == currentTrackId,
-                    // Resolve repeated IDs from the tapped row.
-                    onClick = { onPlayTrack(track.id, trackIds.drop(index)) },
+                    onClick = {
+                        // Start at the tapped occurrence, even if an earlier row has the same ID.
+                        val queue = if (track.isPreview) emptyList() else {
+                            tracks.asSequence().drop(index).filterNot { it.isPreview }.map { it.id }.toList()
+                        }
+                        onPlayTrack(track.id, queue)
+                    },
                     onToggleLike = { onToggleLike(track.id) },
                     onQueueNext = { onQueueNext(track.id) },
                 )
             }
         }
     }
+}
+
+private fun formatPreviewCount(count: Int): String {
+    val word = when {
+        count % 100 in 11..14 -> "фрагментов"
+        count % 10 == 1 -> "фрагмент"
+        count % 10 in 2..4 -> "фрагмента"
+        else -> "фрагментов"
+    }
+    return "$count $word"
 }
 
 /** Shared full-screen navigation and scroll treatment for artists and playlists. */
@@ -221,14 +257,14 @@ internal fun CollectionPage(
 }
 
 @Composable
-internal fun CollectionPlayButton(onClick: () -> Unit) {
+internal fun CollectionPlayButton(contentDescription: String = "Слушать", onClick: () -> Unit) {
     IconButton(
         onClick = onClick,
         modifier = Modifier.size(52.dp).background(TextPrimary, CircleShape),
     ) {
         Icon(
             imageVector = Icons.Rounded.PlayArrow,
-            contentDescription = "Слушать",
+            contentDescription = contentDescription,
             tint = Color.Black,
             modifier = Modifier.size(32.dp),
         )

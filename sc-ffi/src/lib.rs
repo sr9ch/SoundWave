@@ -952,12 +952,26 @@ impl ScClient {
     }
 
     fn map_playlist(&self, playlist: &Playlist) -> FfiPlaylist {
+        // A preview-only track can still supply the album cover.
+        let artwork_url = playlist
+            .artwork_url
+            .iter()
+            .chain(
+                playlist
+                    .tracks
+                    .iter()
+                    .filter_map(|t| t.artwork_url.as_ref()),
+            )
+            .chain(playlist.user.as_ref().and_then(|u| u.avatar_url.as_ref()))
+            .map(|url| url.trim())
+            .find(|url| !url.is_empty() && !url.eq_ignore_ascii_case("null"))
+            .map(str::to_owned);
         FfiPlaylist {
             id: playlist.id,
             title: playlist.title.clone(),
             description: playlist.description.clone(),
             permalink_url: playlist.permalink_url.clone(),
-            artwork_url: playlist.artwork_url.clone(),
+            artwork_url,
             duration_ms: playlist.duration.unwrap_or(0),
             track_count: playlist.track_count.unwrap_or(playlist.tracks.len() as u64),
             likes_count: playlist.likes_count.unwrap_or(0),
@@ -976,6 +990,51 @@ impl ScClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn album_cover_precedes_track_art_and_survives_playability_filtering() {
+        let client = ScClient::new().unwrap();
+        let mut album: Playlist = serde_json::from_str(
+            r#"{
+                "id":1, "is_album":true, "artwork_url":"https://img.example/album.jpg",
+                "user":{"id":2,"avatar_url":"https://img.example/avatar.jpg"},
+                "tracks":[
+                    {"id":3,"artwork_url":" "},
+                    {"id":4,"title":"Preview","policy":"SNIP","artwork_url":"https://img.example/first.jpg"},
+                    {"id":5,"title":"Full","artwork_url":"https://img.example/second.jpg"}
+                ]
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            client.map_playlist(&album).artwork_url.as_deref(),
+            Some("https://img.example/album.jpg")
+        );
+        album.artwork_url = Some("  ".into());
+        let mapped = client.map_playlist(&album);
+        assert_eq!(
+            mapped.artwork_url.as_deref(),
+            Some("https://img.example/first.jpg")
+        );
+        assert_eq!(mapped.tracks.len(), 1);
+        assert_eq!(mapped.tracks[0].id, 5);
+    }
+
+    #[test]
+    fn playlist_without_cover_or_track_art_uses_curator_avatar_if_present() {
+        let client = ScClient::new().unwrap();
+        let mut playlist: Playlist = serde_json::from_str(
+            r#"{"id":1,"user":{"id":2,"avatar_url":"https://img.example/avatar.jpg"},
+                "tracks":[{"id":3},{"id":4,"artwork_url":"null"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            client.map_playlist(&playlist).artwork_url.as_deref(),
+            Some("https://img.example/avatar.jpg")
+        );
+        playlist.user = None;
+        assert_eq!(client.map_playlist(&playlist).artwork_url, None);
+    }
 
     #[test]
     fn preserves_quoted_multiword_tags() {

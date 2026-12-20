@@ -2,6 +2,7 @@ package dev.soundwave.app.ui.state
 
 import dev.soundwave.app.data.DemoCatalogRepository
 import dev.soundwave.app.data.SoundCloudStatusException
+import dev.soundwave.app.data.resolvePreviewUrl
 import dev.soundwave.app.data.playback.AudioPlayer
 import dev.soundwave.app.data.playback.NoopAudioPlayer
 import dev.soundwave.app.domain.CatalogRepository
@@ -11,6 +12,7 @@ import dev.soundwave.app.domain.Track
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -99,14 +101,96 @@ class PlaybackAndCatalogTest {
     @Test fun savedPlaylistRemainsReadOnlyAfterLoadingTracks() {
         val vm = model(object : CatalogRepository by demo {
             override suspend fun getPlaylists() = listOf(
-                demo.getPlaylists().first().copy(canEdit = false, isPartial = true),
+                demo.getPlaylists().first().copy(canEdit = false, isPartial = true, artworkUrl = "cover"),
             )
-            override suspend fun getPlaylist(playlistId: String) = demo.getPlaylists().first().copy(isPartial = false)
+            override suspend fun getPlaylist(playlistId: String) =
+                demo.getPlaylists().first().copy(isPartial = false, artworkUrl = null)
         })
         vm.openPlaylist(vm.uiState.value.playlists.single().id)
         val loaded = vm.uiState.value.playlists.single()
         assertFalse(loaded.isPartial)
         assertFalse(loaded.canEdit)
+        assertEquals("cover", loaded.artworkUrl)
+    }
+
+    @Test fun profileWithoutAnAvatarKeepsTheTrackArtistPhoto() {
+        val vm = model(object : CatalogRepository by demo {
+            override suspend fun getAllTracks() = listOf(
+                demo.getAllTracks().first().copy(artistId = "artist", artistAvatarUrl = "photo"),
+            )
+            override suspend fun getArtistProfile(artistId: String) =
+                demo.getArtists().first().copy(id = artistId, avatarUrl = null)
+        })
+        vm.openArtist("artist")
+        assertEquals("photo", vm.uiState.value.selectedArtist?.avatarUrl)
+    }
+
+    @Test fun explicitExcerptsUseSeparatePlaybackAndNeverDownloadAsFullTracks() {
+        var downloads = 0
+        val vm = model(object : CatalogRepository by demo {
+            override suspend fun getPlaylists() = listOf(
+                demo.getPlaylists().first().copy(
+                    id = "preview-album",
+                    tracks = demo.getAllTracks().take(2).map { it.copy(isPreview = true, durationMs = 30_000L) },
+                    isPartial = false,
+                ),
+            )
+            override suspend fun getPreviewUrl(trackId: String) = "clip-$trackId"
+            override suspend fun getStreamUrl(trackId: String) = "full-$trackId"
+            override suspend fun downloadTrack(trackId: String): String? { downloads++; return null }
+        })
+        vm.playPlaylist("preview-album")
+        val rows = vm.uiState.value.playlists.single().tracks
+        assertEquals("clip-${rows.first().id}", player.media)
+        assertEquals(listOf(rows.last().id), vm.uiState.value.queueTrackIds)
+        vm.downloadTrack(rows.first().id)
+        assertEquals(0, downloads)
+        vm.skipNext()
+        assertEquals("clip-${rows.last().id}", player.media)
+    }
+
+    @Test fun mixedPlaylistSkipsExcerptsForPlayAll() {
+        val vm = model(object : CatalogRepository by demo {
+            override suspend fun getPlaylists() = listOf(
+                demo.getPlaylists().first().copy(
+                    id = "mixed",
+                    tracks = demo.getAllTracks().take(3).mapIndexed { i, t -> t.copy(isPreview = i != 1) },
+                    isPartial = false,
+                ),
+            )
+            override suspend fun getStreamUrl(trackId: String) = "full-$trackId"
+        })
+        if (vm.uiState.value.autoplayRadio) vm.toggleAutoplayRadio()
+        vm.playPlaylist("mixed")
+        val full = vm.uiState.value.playlists.single().tracks[1]
+        assertEquals("full-${full.id}", player.media)
+        assertTrue(vm.uiState.value.queueTrackIds.isEmpty())
+    }
+
+    @Test fun historyKeepsFullTrackQueuesSeparateFromPreviews() {
+        val vm = model(object : CatalogRepository by demo {
+            override suspend fun getAllTracks() = demo.getAllTracks().map { it.copy(isPreview = it.id == "t2") }
+            override suspend fun getRelatedTracks(trackId: String) = emptyList<Track>()
+            override suspend fun getStreamUrl(trackId: String) = "full-$trackId"
+        })
+        vm.playTrack("t1", listOf("t1", "t2", "t3"))
+        assertEquals(listOf("t3"), vm.uiState.value.queueTrackIds)
+    }
+
+    @Test fun previewRetriesMissingFormatsButStopsOnDeniedAccessOrRateLimit() = runBlocking {
+        val paths = listOf("progressive", "hls")
+        for (error in listOf(SoundCloudStatusException(404), SoundCloudStatusException(410), java.io.IOException())) {
+            val result = resolvePreviewUrl(paths) { if (it == "progressive") throw error else "clip" }
+            assertEquals("clip", result)
+        }
+        for (status in listOf(401, 403, 429)) {
+            val attempts = mutableListOf<String>()
+            val failure = runCatching {
+                resolvePreviewUrl(paths) { attempts.add(it); throw SoundCloudStatusException(status) }
+            }.exceptionOrNull()
+            assertEquals(status, (failure as SoundCloudStatusException).status)
+            assertEquals(listOf("progressive"), attempts)
+        }
     }
 
     @Test fun changingTracksStopsOldAudioAndHonorsSeekWhileResolving() {

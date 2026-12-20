@@ -11,6 +11,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -33,9 +34,10 @@ import coil3.compose.AsyncImage
 import dev.soundwave.app.domain.ArtworkPalette
 import dev.soundwave.app.domain.ArtworkPattern
 import dev.soundwave.app.ui.theme.TextPrimary
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 private val SC_ARTWORK_SIZE_REGEX =
-    Regex("-(large|small|t67x67|badge|mini|tiny|crop)\\.(jpg|jpeg|png)")
+    Regex("-(large|small|t67x67|badge|mini|tiny|crop)\\.(jpg|jpeg|png|webp)$")
 private val Shape0 = RoundedCornerShape(0.dp)
 private val Shape6 = RoundedCornerShape(6.dp)
 private val Shape8 = RoundedCornerShape(8.dp)
@@ -57,10 +59,30 @@ private fun cachedRoundedShape(radius: Dp): RoundedCornerShape = when (radius) {
  * Upgrades low-res SoundCloud thumbnail URLs (`-large.jpg` = 100x100) to crisp
  * `t300x300` (list rows) or `t500x500` (Now Playing / Hero cards / Artist header).
  */
-fun soundCloudImageUrl(rawUrl: String?, highRes: Boolean = false): String? {
-    val clean = rawUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+internal fun soundCloudImageUrls(rawUrl: String?, highRes: Boolean = false): List<String> {
+    val clean = rawUrl?.trim()?.takeUnless { it.isEmpty() || it.equals("null", ignoreCase = true) }
+        ?.replace("{size}", "large") ?: return emptyList()
+    val url = clean.toHttpUrlOrNull()
+    if (url == null || !url.host.endsWith(".sndcdn.com")) return listOf(clean)
     val target = if (highRes) "t500x500" else "t300x300"
-    return SC_ARTWORK_SIZE_REGEX.replace(clean, "-$target.$2")
+    val path = SC_ARTWORK_SIZE_REGEX.replace(url.encodedPath, "-$target.$2")
+    if (path == url.encodedPath) return listOf(clean)
+    return listOf(url.newBuilder().encodedPath(path).build().toString(), clean)
+}
+
+@Composable
+private fun SoundCloudImage(urls: List<String>, onFailure: () -> Unit = {}) {
+    var index by remember(urls) { mutableIntStateOf(0) }
+    val model = urls.getOrNull(index) ?: return
+    AsyncImage(
+        model = model,
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+        onError = {
+            if (index < urls.lastIndex) index++ else onFailure()
+        },
+        modifier = Modifier.fillMaxSize(),
+    )
 }
 
 /**
@@ -78,10 +100,10 @@ fun ArtworkTile(
     monogramSizeSp: Float = 16f,
 ) {
     val shape = cachedRoundedShape(cornerRadius)
-    val resolvedUrl = remember(artworkUrl, highRes) { soundCloudImageUrl(artworkUrl, highRes) }
-    var loadFailed by remember(resolvedUrl) { mutableStateOf(false) }
+    val urls = remember(artworkUrl, highRes) { soundCloudImageUrls(artworkUrl, highRes) }
+    var loadFailed by remember(urls) { mutableStateOf(false) }
 
-    if (resolvedUrl != null && !loadFailed) {
+    if (urls.isNotEmpty() && !loadFailed) {
         // Fast path for real SoundCloud artwork: dark studio gradient placeholder + direct AsyncImage.
         // Zero procedural overdraw and zero onSuccess recomposition during scroll; falls back to
         // procedural studio art automatically if the image CDN is offline or fails.
@@ -100,13 +122,7 @@ fun ArtworkTile(
                 }
                 .border(0.5.dp, Color.White.copy(alpha = 0.08f), shape),
         ) {
-            AsyncImage(
-                model = resolvedUrl,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                onError = { loadFailed = true },
-                modifier = Modifier.fillMaxSize(),
-            )
+            SoundCloudImage(urls) { loadFailed = true }
         }
         return
     }
@@ -273,7 +289,7 @@ fun AvatarImage(
     initialsCount: Int = 1,
     textStyle: androidx.compose.ui.text.TextStyle = MaterialTheme.typography.labelMedium,
 ) {
-    val resolvedUrl = remember(avatarUrl, highRes) { soundCloudImageUrl(avatarUrl, highRes) }
+    val urls = remember(avatarUrl, highRes) { soundCloudImageUrls(avatarUrl, highRes) }
     val initials = remember(name, initialsCount) {
         name.trim().take(initialsCount).uppercase().ifBlank { "?" }
     }
@@ -290,13 +306,6 @@ fun AvatarImage(
             color = TextPrimary,
             fontWeight = FontWeight.Bold,
         )
-        if (resolvedUrl != null) {
-            AsyncImage(
-                model = resolvedUrl,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
+        SoundCloudImage(urls)
     }
 }

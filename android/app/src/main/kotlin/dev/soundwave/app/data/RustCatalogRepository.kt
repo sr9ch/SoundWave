@@ -27,6 +27,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -985,6 +987,7 @@ class RustCatalogRepository(
                     followersLabel = "",
                     isVerified = track.artistVerified,
                     accent = accentFor(id.toLong()),
+                    avatarUrl = track.artistAvatarUrl?.takeIf { it.isNotBlank() },
                 )
             }
             .distinctBy { it.id }
@@ -1173,6 +1176,13 @@ class RustCatalogRepository(
         }
     }
 
+    override suspend fun getPreviewUrl(trackId: String): String? = withContext(Dispatchers.IO) {
+        val id = trackId.toLongOrNull()?.takeIf { it > 0 } ?: return@withContext null
+        WebMutationClient.hydrateSession()
+        if (!WebMutationClient.hasOfficialSession()) return@withContext null
+        resolvePreviewUrl(pairedPlaylists.previewPaths(id), WebMutationClient::previewUrl)
+    }
+
     override suspend fun getStreamUrl(trackId: String): String? = withContext(Dispatchers.IO) {
         val dir = downloadDir
         if (dir != null) {
@@ -1250,24 +1260,44 @@ class RustCatalogRepository(
 private val BITRATE_REGEX = Regex("(\\d{2,3})k")
 private val SLUG_REGEX = Regex("[^a-z0-9]+")
 
+internal suspend fun resolvePreviewUrl(paths: List<String>, fetch: suspend (String) -> String?): String? {
+    for ((index, path) in paths.withIndex()) {
+        currentCoroutineContext().ensureActive()
+        try {
+            fetch(path)?.let { return it }
+        } catch (e: SoundCloudStatusException) {
+            if (e.status !in listOf(404, 410) || index == paths.lastIndex) throw e
+        } catch (e: IOException) {
+            if (index == paths.lastIndex) throw e
+        }
+    }
+    return null
+}
+
 internal fun JSONObject.trackId(): Long? = optLong("id", 0L).takeIf { it > 0L }
     ?: optString("urn").substringAfterLast(':').toLongOrNull()?.takeIf { it > 0L }
+
+internal fun JSONObject.isRestrictedTrack(): Boolean =
+    optBoolean("blocked") || optBoolean("snipped") || when (optString("policy").uppercase()) {
+        "BLOCK", "SNIP" -> true
+        else -> false
+    }
 
 private fun JSONObject.soundCloudUser(): JSONObject? =
     optJSONObject("user") ?: optJSONObject("_embedded")?.optJSONObject("user")
 
-private fun JSONObject.artwork(): String? =
-    optString("artwork_url").takeUnless { isNull("artwork_url") || it.isBlank() }
-        ?: optString("artwork_url_template").takeUnless { isNull("artwork_url_template") || it.isBlank() }
-            ?.replace("{size}", "large")
+private fun JSONObject.imageUrl(field: String): String? {
+    fun read(key: String) = optString(key).trim().takeUnless { it.isEmpty() || it == "null" }
+    return (read(field) ?: read("${field}_template"))?.replace("{size}", "large")
+}
 
-internal fun parseJsonTrack(obj: JSONObject, forceLiked: Boolean = false): Track? {
+internal fun parseJsonTrack(obj: JSONObject, forceLiked: Boolean = false, allowPreviews: Boolean = false): Track? {
     val id = obj.trackId() ?: return null
     if (obj.isNull("title")) return null
     val title = obj.optString("title").trim()
     if (title.isEmpty()) return null
-    val policy = obj.optString("policy").uppercase()
-    if (policy == "BLOCK" || policy == "SNIP") return null
+    val preview = obj.isRestrictedTrack()
+    if (preview && (!allowPreviews || obj.previewPaths().isEmpty())) return null
     val media = obj.optJSONObject("media")?.optJSONArray("transcodings")
     var codec = "AAC"
     var bitrate = 160
@@ -1276,7 +1306,7 @@ internal fun parseJsonTrack(obj: JSONObject, forceLiked: Boolean = false): Track
         for (i in 0 until media.length()) {
             val tr = media.optJSONObject(i) ?: continue
             val proto = tr.optJSONObject("format")?.optString("protocol").orEmpty()
-            if (tr.optBoolean("snipped", false) || proto.startsWith("ctr-") ||
+            if (tr.optBoolean("snipped", false) != preview || proto.startsWith("ctr-") ||
                 proto.startsWith("cbc-") || proto == "encrypted-hls"
             ) continue
             val preset = tr.optString("preset")
@@ -1301,8 +1331,8 @@ internal fun parseJsonTrack(obj: JSONObject, forceLiked: Boolean = false): Track
     val handleSlug = user?.optString("permalink")?.takeIf { it.isNotBlank() }
         ?: user?.optString("permalink_url")?.trimEnd('/')?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
         ?: slug(artist)
-    val avatarUrl = user?.optString("avatar_url")?.takeIf { it.isNotBlank() }
-    val artworkUrl = obj.artwork() ?: avatarUrl
+    val avatarUrl = user?.imageUrl("avatar_url")
+    val artworkUrl = obj.imageUrl("artwork_url") ?: avatarUrl
     val tags = obj.optString("tag_list")
         .split(' ')
         .map { it.trim().trim('"') }
@@ -1316,7 +1346,9 @@ internal fun parseJsonTrack(obj: JSONObject, forceLiked: Boolean = false): Track
         artistAvatarUrl = avatarUrl,
         isVerifiedArtist = user?.optBoolean("verified", false) ?: false,
         genre = obj.optString("genre").ifBlank { "SoundCloud" },
-        durationMs = obj.optLong("duration", obj.optLong("full_duration", 0L)).coerceAtLeast(0L),
+        durationMs = if (preview) obj.optLong("snip_duration", obj.optLong("duration")).coerceAtLeast(0L)
+            else obj.optLong("duration", obj.optLong("full_duration", 0L)).coerceAtLeast(0L),
+        isPreview = preview,
         playsCount = stats.optLong("playback_count", 0L),
         likesCount = stats.optLong("likes_count", 0L),
         commentsCount = stats.optInt("comments_count", obj.optInt("comment_count", 0)),
@@ -1346,7 +1378,7 @@ private fun parseJsonComment(obj: JSONObject, trackId: String): TimedComment? {
         timestampMs = obj.optLong("timestamp", 0L),
         postedAgo = ageLabel(obj.optString("created_at")),
         avatarColor = accentFor(author.hashCode().toLong()),
-        authorAvatarUrl = user?.optString("avatar_url")?.takeIf { it.isNotBlank() },
+        authorAvatarUrl = user?.imageUrl("avatar_url"),
     )
 }
 
@@ -1362,7 +1394,7 @@ internal fun completePlaylistIds(obj: JSONObject, expectedId: ULong): List<ULong
     }
 }
 
-internal fun parseJsonPlaylist(obj: JSONObject): Playlist? {
+internal fun parseJsonPlaylist(obj: JSONObject, allowPreviews: Boolean = false): Playlist? {
     val id = obj.playlistId() ?: return null
     val title = obj.optString("title").ifBlank { "Untitled playlist" }
     val curator = obj.soundCloudUser()?.optString("username")?.takeIf { it.isNotBlank() } ?: "SoundCloud"
@@ -1370,13 +1402,17 @@ internal fun parseJsonPlaylist(obj: JSONObject): Playlist? {
     val tracks = buildList {
         if (tracksArray != null) {
             for (i in 0 until tracksArray.length()) {
-                tracksArray.optJSONObject(i)?.let { parseJsonTrack(it) }?.let(::add)
+                tracksArray.optJSONObject(i)?.let { parseJsonTrack(it, allowPreviews = allowPreviews) }?.let(::add)
             }
         }
     }
     val trackCount = obj.optInt("track_count", tracksArray?.length() ?: 0)
-    val artworkUrl = obj.artwork()
-        ?: tracks.firstOrNull { !it.artworkUrl.isNullOrBlank() }?.artworkUrl
+    val artworkUrl = obj.imageUrl("artwork_url")
+        ?: tracksArray?.let { items ->
+            (0 until items.length()).firstNotNullOfOrNull { items.optJSONObject(it)?.imageUrl("artwork_url") }
+        }
+        ?: tracks.firstNotNullOfOrNull { it.artworkUrl }
+        ?: obj.soundCloudUser()?.imageUrl("avatar_url")
     return Playlist(
         id = id,
         title = title,
@@ -1411,7 +1447,7 @@ private fun parseJsonArtist(obj: JSONObject, isFollowing: Boolean): ArtistSummar
         isFollowing = isFollowing,
         city = obj.optString("city").takeIf { it.isNotBlank() },
         trackCount = obj.optInt("track_count", 0),
-        avatarUrl = obj.optString("avatar_url").takeIf { it.isNotBlank() },
+        avatarUrl = obj.imageUrl("avatar_url"),
     )
 }
 
@@ -1425,9 +1461,11 @@ internal fun encodeCachedTracks(tracks: List<Track>): JSONArray {
                 .put("artist", t.artist)
                 .put("artistHandle", t.artistHandle)
                 .put("artistId", t.artistId ?: "")
+                .put("artistAvatarUrl", t.artistAvatarUrl ?: "")
                 .put("verified", t.isVerifiedArtist)
                 .put("genre", t.genre)
                 .put("durationMs", t.durationMs)
+                .put("isPreview", t.isPreview)
                 .put("plays", t.playsCount)
                 .put("likes", t.likesCount)
                 .put("comments", t.commentsCount)
@@ -1466,9 +1504,11 @@ internal fun parseCachedTracks(array: JSONArray?): List<Track> {
                     artist = obj.optString("artist").ifBlank { "Unknown" },
                     artistHandle = obj.optString("artistHandle").ifBlank { "@soundcloud" },
                     artistId = obj.optString("artistId").takeIf { it.isNotBlank() },
+                    artistAvatarUrl = obj.imageUrl("artistAvatarUrl"),
                     isVerifiedArtist = obj.optBoolean("verified", false),
                     genre = obj.optString("genre").ifBlank { "SoundCloud" },
                     durationMs = obj.optLong("durationMs", 0L),
+                    isPreview = obj.optBoolean("isPreview"),
                     playsCount = obj.optLong("plays", 0L),
                     likesCount = obj.optLong("likes", 0L),
                     commentsCount = obj.optInt("comments", 0),
@@ -1506,7 +1546,7 @@ private fun FfiTrack.toUi(): Track {
         commentsCount = commentsCount.toInt(),
         isLiked = isLiked,
         isReposted = isReposted,
-        artworkUrl = artworkUrl?.takeIf { it.isNotBlank() },
+        artworkUrl = artworkUrl?.takeIf { it.isNotBlank() } ?: artistAvatarUrl?.takeIf { it.isNotBlank() },
         artworkPalette = paletteFor(seed, title),
         waveform = waveformFor(seed),
         audioFormat = audioFormat(transcodings),
@@ -1554,7 +1594,7 @@ private fun FfiUser.toUiArtist(isFollowing: Boolean = false): ArtistSummary = Ar
     isFollowing = isFollowing,
     city = city,
     trackCount = trackCount.toInt(),
-    avatarUrl = avatarUrl,
+    avatarUrl = avatarUrl?.takeIf { it.isNotBlank() },
 )
 
 // ------------------------------------------------------------------ visuals

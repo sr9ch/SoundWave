@@ -295,13 +295,17 @@ private fun PlayerHeader(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
         ) {
-            if (track.localPath != null) {
+            if (!track.isPreview && track.localPath != null) {
                 Box(Modifier.size(7.dp).background(StatusOffline, CircleShape))
             }
             val bpm = track.audioFormat.bpm?.let { " · ${it} BPM" }.orEmpty()
             val speed = if (abs(playbackSpeed - 1f) > 0.02f) " · %.2f×".format(playbackSpeed) else ""
             Text(
-                text = "${track.audioFormat.shortBadge}$bpm$speed",
+                text = if (track.isPreview) {
+                    "Фрагмент · ${formatDuration(track.durationMs)}$speed"
+                } else {
+                    "${track.audioFormat.shortBadge}$bpm$speed"
+                },
                 style = TabularTelemetryStyle,
                 color = TextPrimary,
                 maxLines = 1,
@@ -559,25 +563,27 @@ private fun PlayerControls(
                 onClick = { onOpenSheet(ActiveModalSheet.AUDIO_LAB) },
                 modifier = Modifier.weight(1f),
             )
-            DockAction(
-                icon = if (track.localPath != null) Icons.Rounded.OfflinePin else Icons.Rounded.SaveAlt,
-                label = when {
-                    isDownloading -> "Загрузка"
-                    track.localPath != null -> "Скачано"
-                    else -> "Скачать"
-                },
-                active = track.localPath != null || isDownloading,
-                activeTint = if (isDownloading) AccentOrange else StatusOffline,
-                isBusy = isDownloading,
-                onClick = {
-                    when {
-                        isDownloading -> Unit
-                        track.localPath != null -> onOpenSheet(ActiveModalSheet.TRACK_INFO)
-                        else -> onDownload()
-                    }
-                },
-                modifier = Modifier.weight(1f),
-            )
+            if (!track.isPreview) {
+                DockAction(
+                    icon = if (track.localPath != null) Icons.Rounded.OfflinePin else Icons.Rounded.SaveAlt,
+                    label = when {
+                        isDownloading -> "Загрузка"
+                        track.localPath != null -> "Скачано"
+                        else -> "Скачать"
+                    },
+                    active = track.localPath != null || isDownloading,
+                    activeTint = if (isDownloading) AccentOrange else StatusOffline,
+                    isBusy = isDownloading,
+                    onClick = {
+                        when {
+                            isDownloading -> Unit
+                            track.localPath != null -> onOpenSheet(ActiveModalSheet.TRACK_INFO)
+                            else -> onDownload()
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+            }
             DockAction(
                 icon = Icons.AutoMirrored.Rounded.QueueMusic,
                 label = "Очередь",

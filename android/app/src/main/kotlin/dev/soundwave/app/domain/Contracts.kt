@@ -20,6 +20,9 @@ interface CatalogRepository {
     /** Warms the signed CDN stream URL cache for an upcoming track. */
     suspend fun prefetchStreamUrl(trackId: String) = Unit
 
+    /** A provider-authorized excerpt. Never cache or download it as a full track. */
+    suspend fun getPreviewUrl(trackId: String): String? = null
+
     suspend fun getAllTracks(): List<Track>
     suspend fun getHomeFeed(): HomeFeedData
     suspend fun getFollowingFeed(): List<FeedItem>

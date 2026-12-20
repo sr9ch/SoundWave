@@ -2,6 +2,7 @@ package dev.soundwave.app
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.soundwave.app.data.PairedPlaylists
+import dev.soundwave.app.data.previewPaths
 import dev.soundwave.app.data.SoundCloudStatusException
 import dev.soundwave.app.data.WebMutationClient.Result
 import kotlinx.coroutines.CancellationException
@@ -67,6 +68,32 @@ class PairedPlaylistsTest {
         assertTrue(sets.last().isStation)
     }
 
+    @Test fun privatePlaylistsMatchNumericMetadataEvenWithoutUrn() = runBlocking {
+        val source = paired(get = { onePost }, post = { path, _ ->
+            when (path) {
+                "/playlists/fetch" -> Result(200, """{"collection":[
+                    {"id":91,"title":"other"},{"id":42,"title":"mine","sharing":"private"}]}""")
+                "/you/update_collections/v2" -> Result(200, """{"collections_updates":{"likes":{"playlists":[]}}}""")
+                else -> error("Unexpected POST")
+            }
+        })
+        val playlist = source.library(7).single()
+        assertEquals("42", playlist.id)
+        assertTrue(playlist.canEdit)
+    }
+
+    @Test fun laterPostsFailureKeepsTheFirstPageOfPrivatePlaylists() = runBlocking {
+        val source = paired(get = { path ->
+            if (path.endsWith("?cursor=b")) Result(503, "") else Result(200, """{
+                "collection":[{"playlist_post":{"target_urn":"soundcloud:playlists:42"}}],
+                "_links":{"next":{"href":"?cursor=b"}}}""")
+        }, post = { path, _ ->
+            assertEquals("/playlists/fetch", path)
+            metadata
+        })
+        assertEquals("42", source.library(7).single().id)
+    }
+
     @Test fun paginatedPostsAndLikesAreBatchedAndKeepTheirOrder() = runBlocking {
         val batches = mutableListOf<Int>()
         var pages = 0
@@ -128,6 +155,67 @@ class PairedPlaylistsTest {
         assertEquals("artist", set.tracks.first().artist)
         assertEquals(12L, set.tracks.first().playsCount)
         assertEquals("https://img.example/cover-large.jpg", set.tracks.first().artworkUrl)
+    }
+
+    @Test fun mobileDetailFillsTrackReferencesInOrderAndSkipsRestrictedSlots() = runBlocking {
+        val source = paired(get = { path ->
+            when (path) {
+                "/playlists/soundcloud:playlists:42/info" -> Result(200, """{
+                    "playlist":{"id":42,"title":"personal","track_count":10},
+                    "tracks":{"collection":[{"id":1,"title":"first"},{"urn":"soundcloud:tracks:2"},
+                        {"id":3},{"id":2},{"id":4,"policy":"SNIP"},{"id":5,"policy":"BLOCK"},
+                        {"id":6,"snipped":true},{"id":7,"blocked":true},
+                        {"id":8,"title":"preview","snipped":true},{"id":9,"title":"blocked","blocked":true}]}}""")
+                else -> error("Unexpected GET: $path")
+            }
+        }, post = { path, body ->
+            assertEquals("/tracks/fetch", path)
+            val urns = JSONObject(body).getJSONArray("urns")
+            assertEquals(listOf("soundcloud:tracks:2", "soundcloud:tracks:3"), List(urns.length()) { urns.getString(it) })
+            Result(200, """{"collection":[
+                {"id":3,"title":"third"},{"urn":"soundcloud:tracks:2","title":"second"}]}""")
+        })
+        val playlist = checkNotNull(source.playlist("42"))
+        assertEquals(listOf("1", "2", "3", "2"), playlist.trackIds)
+        assertEquals(6, playlist.unavailableTrackCount)
+        assertFalse(playlist.isPartial)
+    }
+
+    @Test fun laterTrackFailureKeepsLoadedSongsAndAllowsRetry() = runBlocking {
+        val source = paired(get = { path ->
+            if (path.endsWith("/info")) Result(200, """{
+                "playlist":{"id":42,"title":"personal","track_count":2},
+                "tracks":{"collection":[{"id":1,"title":"first"}],"_links":{"next":{"href":"?offset=1"}}}}""")
+            else Result(503, "")
+        })
+        val playlist = checkNotNull(source.playlist("42"))
+        assertEquals(listOf("1"), playlist.trackIds)
+        assertTrue(playlist.isPartial)
+        assertEquals(0, playlist.unavailableTrackCount)
+    }
+
+    @Test fun pairedAlbumUsesOnlyExplicitMobileExcerpts() = runBlocking {
+        val track = """{"urn":"soundcloud:tracks:7","title":"Intro","snipped":true,"policy":"SNIP",
+            "snip_duration":30000,"full_duration":275435,"media":{"transcodings":[
+                {"snipped":true,"format":{"protocol":"hls"},
+                 "url":"https://api-mobile.soundcloud.com/media/7/abc/preview/hls"},
+                {"snipped":false,"format":{"protocol":"progressive"},
+                 "url":"https://api-mobile.soundcloud.com/media/7/abc/stream/progressive"}]}}"""
+        val source = paired(get = {
+            Result(200, """{"playlist":{"id":42,"title":"Album","track_count":1},"tracks":{"collection":[$track]}}""")
+        }, post = { path, _ ->
+            assertEquals("/tracks/fetch", path)
+            Result(200, """{"collection":[$track]}""")
+        })
+        val album = checkNotNull(source.playlist("42"))
+        assertEquals(0, album.unavailableTrackCount)
+        assertTrue(album.tracks.single().isPreview)
+        assertEquals(30_000L, album.tracks.single().durationMs)
+        assertEquals(listOf("/media/7/abc/preview/hls"), source.previewPaths(7))
+        assertTrue(source.previewPaths(8).isEmpty())
+        assertTrue(JSONObject(track).put("blocked", true).previewPaths().isEmpty())
+        assertTrue(JSONObject(track.replace("api-mobile.soundcloud.com", "other.example")).previewPaths().isEmpty())
+        assertTrue(JSONObject(track.replace("/preview/", "/stream/")).previewPaths().isEmpty())
     }
 
     @Test fun pairedStationUsesItsFullUrn() = runBlocking {

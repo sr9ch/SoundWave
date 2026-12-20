@@ -717,16 +717,18 @@ fun TrackInfoSheet(
                     icon = Icons.Rounded.Share,
                 )
             }
-            SheetAction(
-                text = when {
-                    isDownloading -> "Скачивание…"
-                    track.localPath == null -> "Скачать для офлайна"
-                    else -> "Обновить офлайн-файл"
-                },
-                enabled = !isDownloading && !track.id.startsWith("local_"),
-                onClick = onDownload,
-                icon = Icons.Rounded.SaveAlt,
-            )
+            if (!track.isPreview) {
+                SheetAction(
+                    text = when {
+                        isDownloading -> "Скачивание…"
+                        track.localPath == null -> "Скачать для офлайна"
+                        else -> "Обновить офлайн-файл"
+                    },
+                    enabled = !isDownloading && !track.id.startsWith("local_"),
+                    onClick = onDownload,
+                    icon = Icons.Rounded.SaveAlt,
+                )
+            }
             if (track.localPath != null) {
                 SheetAction(
                     text = "Удалить скачанное",
