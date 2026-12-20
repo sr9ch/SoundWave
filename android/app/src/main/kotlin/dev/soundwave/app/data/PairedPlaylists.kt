@@ -1,12 +1,17 @@
 package dev.soundwave.app.data
 
+import android.util.Log
 import dev.soundwave.app.domain.Playlist
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import org.json.JSONTokener
 import java.io.IOException
 
+private val regularUrn = Regex("soundcloud:playlists:[1-9][0-9]*")
 private val systemId = Regex("soundcloud:system-playlists:[A-Za-z0-9._:-]+")
 
 internal fun JSONObject.playlistId(): String? {
@@ -21,12 +26,152 @@ internal fun JSONObject.playlistId(): String? {
     }
 }
 
-/** Authenticated reads for pairing sessions. Both transports attach the current account's token. */
+/** Authenticated reads. Pairing grants mobile access, not necessarily access to the web API. */
 internal class PairedPlaylists(
     private val apiV2: suspend (String) -> WebMutationClient.Result,
     private val mobile: suspend (String) -> WebMutationClient.Result,
+    private val mobilePost: suspend (String, String) -> WebMutationClient.Result,
 ) {
     suspend fun library(userId: Long?): List<Playlist> {
+        val library = linkedMapOf<String, Playlist>()
+        try {
+            // Posts and likes contain references, not playlists. Resolve the owner's sets first:
+            // a failure reading likes or a later batch must not discard the private playlists.
+            val own = postedUrns()
+            loadMetadata(own, library, owned = true)
+            loadMetadata(savedUrns() - own, library, owned = false)
+            return library.values.toList()
+        } catch (e: Exception) {
+            if (!e.isReadFailure()) throw e
+            currentCoroutineContext().ensureActive()
+            if (library.isNotEmpty()) {
+                Log.w("SoundWave", "Partial playlist library: ${e.javaClass.simpleName}")
+                return library.values.toList()
+            }
+            // Only try the legacy library for an unavailable route/host or invalid response.
+            if (e is SoundCloudStatusException && e.status !in listOf(404, 405)) throw e
+            return legacyLibrary(userId)
+        }
+    }
+
+    private fun Exception.isReadFailure() =
+        this is SoundCloudStatusException || this is JSONException || this is IOException
+
+    private suspend fun postedUrns(): Set<String> {
+        val urns = linkedSetOf<String>()
+        val route = "/you/posts_and_reposts/playlists"
+        var path = "$route?limit=50"
+        val visited = mutableSetOf<String>()
+        while (visited.add(path)) {
+            currentCoroutineContext().ensureActive()
+            val page = mobile(path).jsonObject()
+            val entries = page.getJSONArray("collection")
+            for (i in 0 until entries.length()) {
+                // A repost is neither authored by this account nor necessarily saved.
+                val post = entries.optJSONObject(i)?.optJSONObject("playlist_post") ?: continue
+                post.playlistUrn()?.let(urns::add)
+            }
+            path = page.nextMobilePath(route) ?: break
+        }
+        return urns
+    }
+
+    // A snapshot with no local likes asks for the server's full set of changes. This is a
+    // read, not a series of like/unlike mutations. Apply removals before fetching metadata.
+    private suspend fun savedUrns(): Set<String> {
+        val urns = linkedSetOf<String>()
+        val body = JSONObject("""{"snapshot":{"likes":{"playlists":[]}}}""")
+        val visited = mutableSetOf<String>()
+        var route = "/you/update_collections/v2"
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val response = mobilePost(route, body.toString())
+            if (response.status in listOf(404, 405) && route.endsWith("v2")) {
+                route = "/you/update_collections/v3"
+                continue
+            }
+            val page = response.jsonObject()
+            val likes = page.getJSONObject("collections_updates").getJSONObject("likes").getJSONArray("playlists")
+            for (i in 0 until likes.length()) {
+                val change = likes.optJSONObject(i) ?: continue
+                val urn = change.playlistUrn() ?: continue
+                when (change.optString("action").uppercase()) {
+                    "ADD" -> urns.add(urn)
+                    "REMOVE" -> urns.remove(urn)
+                }
+            }
+            val next = page.optJSONObject("cursor")?.optJSONObject("playlists") ?: break
+            if (!visited.add(next.toString())) break
+            body.put("cursor", JSONObject().put("playlists", next))
+        }
+        return urns
+    }
+
+    private fun JSONObject.playlistUrn(): String? = optString("target_urn").takeIf {
+        systemId.matches(it) || regularUrn.matches(it)
+    }
+
+    private suspend fun loadMetadata(urns: Set<String>, library: MutableMap<String, Playlist>, owned: Boolean) {
+        // Large batches of personalized stations can time out. The response is not ordered.
+        for (batch in urns.chunked(10)) {
+            currentCoroutineContext().ensureActive()
+            val body = JSONObject().put("urns", JSONArray(batch)).toString()
+            val entries = mobilePost("/playlists/fetch", body).jsonObject().getJSONArray("collection")
+            val byUrn = (0 until entries.length()).mapNotNull { entries.optJSONObject(it) }
+                .associateBy { it.optString("urn") }
+            for (urn in batch) {
+                val obj = byUrn[urn] ?: continue
+                if (obj.optBoolean("is_album") || obj.isNull("title")) continue
+                val playlist = parseJsonPlaylist(obj) ?: continue
+                library.putIfAbsent(playlist.id, playlist.copy(canEdit = owned && playlist.canEdit))
+            }
+        }
+    }
+
+    suspend fun playlist(id: String): Playlist? {
+        val urn = when {
+            id.toLongOrNull()?.let { it > 0 } == true -> "soundcloud:playlists:$id"
+            systemId.matches(id) -> id
+            else -> return null
+        }
+        val path = "/playlists/$urn"
+        val response = mobile("$path/info")
+        if (response.status in listOf(404, 405)) return legacyPlaylist(id)
+        val root = response.jsonObject()
+        val obj = root.getJSONObject("playlist")
+        if (obj.playlistId() != id) return null
+        val tracks = JSONArray()
+        val visited = mutableSetOf<String>()
+        var page = root.getJSONObject("tracks")
+        while (true) {
+            val entries = page.getJSONArray("collection")
+            for (i in 0 until entries.length()) tracks.put(entries.get(i))
+            val next = page.nextMobilePath("$path/tracks") ?: break
+            if (!visited.add(next)) break
+            currentCoroutineContext().ensureActive()
+            page = mobile(next).jsonObject()
+        }
+        obj.put("tracks", tracks)
+        val playlist = parseJsonPlaylist(obj) ?: return null
+        // The player omits blocked and preview-only tracks. Count only slots actually received.
+        return playlist.copy(isPartial = false, unavailableTrackCount = tracks.length() - playlist.tracks.size)
+    }
+
+    // Rebuild pagination on the original resource. Never forward a supplied URL, client ID,
+    // token or unrelated parameters to the authenticated HTTP client.
+    private fun JSONObject.nextMobilePath(route: String): String? {
+        val link = optJSONObject("_links")?.optJSONObject("next") ?: return null
+        val base = "https://api-mobile.soundcloud.com$route".toHttpUrl()
+        val next = base.resolve(link.getString("href")) ?: throw JSONException("Bad playlist link")
+        val query = base.newBuilder()
+        for (key in listOf("cursor", "offset", "next", "before", "after", "limit")) {
+            next.queryParameter(key)?.let { query.addQueryParameter(key, it) }
+        }
+        val params = query.build().encodedQuery ?: throw JSONException("Missing playlist cursor")
+        return "$route?$params"
+    }
+
+    private suspend fun legacyLibrary(userId: Long?): List<Playlist> {
         // The library includes both the owner's playlists and saved playlists/stations.
         // Older endpoints only expose the owner's sets through /me/playlists.
         val library = "/me/library/all?limit=50&linked_partitioning=1"
@@ -81,9 +226,9 @@ internal class PairedPlaylists(
             if (page !is JSONObject || page.isNull("next_href")) break
             val href = page.optString("next_href").takeIf { it.isNotBlank() } ?: break
             // Never forward an API-supplied host, client_id or token with the next request.
-            val next = base.resolve(href) ?: throw IOException("Invalid playlist pagination")
+            val next = base.resolve(href) ?: throw JSONException("Invalid playlist pagination")
             val key = listOf("offset", "cursor").firstOrNull { next.queryParameter(it) != null }
-                ?: throw IOException("Missing playlist cursor")
+                ?: throw JSONException("Missing playlist cursor")
             val query = base.newBuilder().setQueryParameter(key, next.queryParameter(key)).build().encodedQuery
             val nextPath = "${base.encodedPath}?$query"
             if (!visited.add(nextPath)) break
@@ -102,7 +247,7 @@ internal class PairedPlaylists(
             ?: optLong("user_id").takeIf { it > 0 }
     }
 
-    suspend fun playlist(id: String): Playlist? {
+    private suspend fun legacyPlaylist(id: String): Playlist? {
         val path = when {
             id.toULongOrNull() != null -> "/playlists/$id"
             systemId.matches(id) -> "/system-playlists/$id"
@@ -138,6 +283,9 @@ internal class PairedPlaylists(
         return if (response.status in listOf(401, 403, 404, 405)) mobile(path).json() else response.json()
     }
 
+    private fun WebMutationClient.Result.jsonObject(): JSONObject =
+        json() as? JSONObject ?: throw JSONException("Invalid playlist response")
+
     private fun WebMutationClient.Result.json(): Any {
         if (!ok) throw SoundCloudStatusException(status)
         return JSONTokener(body).nextValue()
@@ -145,5 +293,5 @@ internal class PairedPlaylists(
 
     private fun Any.collection(): JSONArray = this as? JSONArray
         ?: (this as? JSONObject)?.optJSONArray("collection")
-        ?: throw IOException("Invalid SoundCloud collection")
+        ?: throw JSONException("Invalid SoundCloud collection")
 }

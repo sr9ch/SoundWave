@@ -81,6 +81,7 @@ data class Playlist(
     val isStation: Boolean = false,
     val tracks: List<Track> = emptyList(),
     val isPartial: Boolean = false,
+    val unavailableTrackCount: Int = 0,
     val canEdit: Boolean = true,
 )
 

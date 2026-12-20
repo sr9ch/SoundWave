@@ -1,6 +1,7 @@
 package dev.soundwave.app.ui.state
 
 import dev.soundwave.app.data.DemoCatalogRepository
+import dev.soundwave.app.data.SoundCloudStatusException
 import dev.soundwave.app.data.playback.AudioPlayer
 import dev.soundwave.app.data.playback.NoopAudioPlayer
 import dev.soundwave.app.domain.CatalogRepository
@@ -74,6 +75,25 @@ class PlaybackAndCatalogTest {
         vm.refreshCatalog()
         assertEquals(PlaylistLibraryState.READY, vm.uiState.value.playlistLibraryState)
         home.complete(emptyList())
+    }
+
+    @Test fun playlistErrorsAreActionableAndClearedOnRetry() {
+        var failure: Exception? = SoundCloudStatusException(401)
+        val vm = model(object : CatalogRepository by demo {
+            override suspend fun getPlaylists() = failure?.let { throw it } ?: demo.getPlaylists()
+        })
+        assertEquals(PlaylistLibraryState.UNAUTHORIZED, vm.uiState.value.playlistLibraryState)
+        failure = SoundCloudStatusException(429)
+        vm.refreshCatalog()
+        assertEquals(PlaylistLibraryState.RATE_LIMITED, vm.uiState.value.playlistLibraryState)
+        failure = java.io.IOException("private URL")
+        vm.refreshCatalog()
+        assertEquals(PlaylistLibraryState.NETWORK_ERROR, vm.uiState.value.playlistLibraryState)
+        assertFalse(vm.uiState.value.playlistLibraryState.errorMessage.orEmpty().contains("private URL"))
+        failure = null
+        vm.refreshCatalog()
+        assertNull(vm.uiState.value.playlistLibraryState.errorMessage)
+        assertEquals(PlaylistLibraryState.READY, vm.uiState.value.playlistLibraryState)
     }
 
     @Test fun savedPlaylistRemainsReadOnlyAfterLoadingTracks() {

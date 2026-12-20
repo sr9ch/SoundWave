@@ -57,6 +57,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
@@ -71,7 +72,16 @@ enum class ActiveModalSheet {
     EXPORT_BACKUP,
 }
 
-enum class PlaylistLibraryState { LOADING, READY, FAILED }
+enum class PlaylistLibraryState(val errorMessage: String? = null) {
+    LOADING,
+    READY,
+    FAILED("Не удалось загрузить плейлисты SoundCloud."),
+    UNAUTHORIZED("SoundCloud не принял авторизацию. Войди в аккаунт заново (401)."),
+    FORBIDDEN("SoundCloud не разрешил доступ к плейлистам (403)."),
+    RATE_LIMITED("Слишком много запросов к SoundCloud. Повтори попытку позже (429)."),
+    NETWORK_ERROR("Нет связи с SoundCloud. Проверь подключение к интернету."),
+    INVALID_RESPONSE("Не удалось прочитать список плейлистов от SoundCloud."),
+}
 
 data class SoundWaveUiState(
     val activeTab: AppTab = AppTab.HOME,
@@ -758,13 +768,27 @@ class SoundWaveViewModel(
             withContext(ioDispatcher) { repository.getPlaylists().distinctBy { it.id } }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
-            if (epoch == accountEpoch) {
-                _uiState.update { it.copy(playlistLibraryState = PlaylistLibraryState.FAILED) }
+        } catch (e: Exception) {
+            if (epoch != accountEpoch) return
+            val failure = when (e) {
+                is SoundCloudStatusException -> when (e.status) {
+                    401 -> PlaylistLibraryState.UNAUTHORIZED
+                    403 -> PlaylistLibraryState.FORBIDDEN
+                    429 -> PlaylistLibraryState.RATE_LIMITED
+                    else -> PlaylistLibraryState.FAILED
+                }
+                is IOException -> PlaylistLibraryState.NETWORK_ERROR
+                is JSONException -> PlaylistLibraryState.INVALID_RESPONSE
+                else -> PlaylistLibraryState.FAILED
             }
+            // Exception messages can contain URLs or JSON from the user's library.
+            val reason = if (e is SoundCloudStatusException) "HTTP ${e.status}" else failure.name
+            android.util.Log.w("SoundWave", "playlist load failed: $reason")
+            _uiState.update { it.copy(playlistLibraryState = failure) }
             return
         }
         if (epoch != accountEpoch) return
+        if (BuildConfig.DEBUG) android.util.Log.i("SoundWave", "playlists loaded: ${playlists.size}")
         _uiState.update { state ->
             state.copy(
                 tracksById = state.mergeTracks(playlists.flatMap { it.tracks }),

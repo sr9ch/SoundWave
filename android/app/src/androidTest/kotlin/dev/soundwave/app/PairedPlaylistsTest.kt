@@ -4,7 +4,9 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.soundwave.app.data.PairedPlaylists
 import dev.soundwave.app.data.SoundCloudStatusException
 import dev.soundwave.app.data.WebMutationClient.Result
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -13,9 +15,168 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class PairedPlaylistsTest {
+    private fun paired(
+        get: suspend (String) -> Result,
+        post: suspend (String, String) -> Result = { _, _ -> error("Unexpected POST") },
+    ) = PairedPlaylists(apiV2 = { error("No web API needed for pairing") }, mobile = get, mobilePost = post)
+
+    private val onePost = Result(200, """{"collection":[{"playlist_post":{"target_urn":"soundcloud:playlists:42"}}]}""")
+    private val metadata = Result(200, """{"collection":[{"urn":"soundcloud:playlists:42","title":"personal",
+        "sharing":"private","track_count":2,"_embedded":{"user":{"username":"owner"}}}]}""")
+
+    @Test fun mobilePairingResolvesPostsThenLikesWithoutRepostsAlbumsOrDuplicates() = runBlocking {
+        val source = paired(get = { path ->
+            assertEquals("/you/posts_and_reposts/playlists?limit=50", path)
+            Result(200, """{"collection":[
+                {"playlist_post":{"target_urn":"soundcloud:playlists:42"}},
+                {"playlist_repost":{"target_urn":"soundcloud:playlists:50"}},
+                {"playlist_post":{"target_urn":"soundcloud:tracks:9"}}],"_links":{}}""")
+        }, post = { path, body ->
+            when (path) {
+                "/playlists/fetch" -> {
+                    val urns = JSONObject(body).getJSONArray("urns")
+                    if (urns.length() == 1) {
+                        assertEquals("soundcloud:playlists:42", urns.getString(0))
+                        metadata
+                    } else {
+                        assertEquals(3, urns.length())
+                        Result(200, """{"collection":[
+                            {"urn":"soundcloud:system-playlists:artist-stations:12","title":"radio","feature_name":"artist-stations"},
+                            {"urn":"soundcloud:playlists:30","title":"album","is_album":true},
+                            {"urn":"soundcloud:playlists:29","title":"saved"}]}""")
+                    }
+                }
+                "/you/update_collections/v2" -> {
+                    assertEquals(0, JSONObject(body).getJSONObject("snapshot").getJSONObject("likes").getJSONArray("playlists").length())
+                    Result(200, """{"collections_updates":{"likes":{"playlists":[
+                        {"action":"add","target_urn":"soundcloud:playlists:42"},
+                        {"action":"ADD","target_urn":"soundcloud:playlists:29"},
+                        {"action":"add","target_urn":"soundcloud:playlists:25"},
+                        {"action":"remove","target_urn":"soundcloud:playlists:25"},
+                        {"action":"add","target_urn":"soundcloud:playlists:30"},
+                        {"action":"add","target_urn":"soundcloud:system-playlists:artist-stations:12"}]}}}""")
+                }
+                else -> error("Unexpected request")
+            }
+        })
+        val sets = source.library(null)
+        assertEquals(listOf("personal", "saved", "radio"), sets.map { it.title })
+        assertEquals(listOf(true, false, false), sets.map { it.canEdit })
+        assertEquals("owner", sets.first().curator)
+        assertTrue(sets.first().isPartial)
+        assertTrue(sets.last().isStation)
+    }
+
+    @Test fun paginatedPostsAndLikesAreBatchedAndKeepTheirOrder() = runBlocking {
+        val batches = mutableListOf<Int>()
+        var pages = 0
+        val source = paired(get = { path ->
+            if (path.endsWith("?cursor=b")) onePost else Result(200, """{"collection":[],"_links":{"next":{
+                "href":"https://unrelated.example/different?cursor=b&client_id=no&access_token=no"}}}""")
+        }, post = { path, body ->
+            when (path) {
+                "/you/update_collections/v2" -> Result(404, "")
+                "/you/update_collections/v3" -> {
+                    pages++
+                    if (pages == 1) {
+                        val likes = (1..11).joinToString(",") { """{"action":"add","target_urn":"soundcloud:playlists:$it"}""" }
+                        Result(200, """{"collections_updates":{"likes":{"playlists":[$likes]}},"cursor":{"playlists":{"timestamp":"1"}}}""")
+                    } else {
+                        assertEquals("1", JSONObject(body).getJSONObject("cursor").getJSONObject("playlists").getString("timestamp"))
+                        Result(200, """{"collections_updates":{"likes":{"playlists":[{"action":"add","target_urn":"soundcloud:playlists:12"}]}}}""")
+                    }
+                }
+                "/playlists/fetch" -> {
+                    val urns = JSONObject(body).getJSONArray("urns")
+                    batches.add(urns.length())
+                    val items = (0 until urns.length()).reversed().joinToString(",") {
+                        """{"urn":"${urns.getString(it)}","title":"set"}"""
+                    }
+                    Result(200, """{"collection":[$items]}""")
+                }
+                else -> error("Unexpected request")
+            }
+        })
+        assertEquals(listOf("42") + (1..12).map(Int::toString), source.library(7).map { it.id })
+        assertEquals(listOf(1, 10, 2), batches)
+        assertEquals(2, pages)
+    }
+
+    @Test fun mobileInfoReadsNestedTrackPagesPreservesDuplicatesAndReportsUnavailableSlots() = runBlocking {
+        val source = paired(get = { path ->
+            when (path) {
+                "/playlists/soundcloud:playlists:42/info" -> Result(200, """{
+                    "playlist":{"urn":"soundcloud:playlists:42","title":"personal","track_count":5},
+                    "tracks":{"collection":[{"urn":"soundcloud:tracks:1","title":"first",
+                        "artwork_url_template":"https://img.example/cover-{size}.jpg",
+                        "_embedded":{"user":{"username":"artist"},"stats":{"playback_count":12}}},
+                        {"urn":"soundcloud:tracks:2","title":"preview","policy":"SNIP"}],
+                        "_links":{"next":{"href":"https://other.example/unused?offset=2&secret_token=no"}}}}
+                """)
+                "/playlists/soundcloud:playlists:42/tracks?offset=2" -> Result(200, """{"collection":[
+                    {"urn":"soundcloud:tracks:3","title":"second"},
+                    {"urn":"soundcloud:tracks:1","title":"first"},
+                    {"urn":"soundcloud:tracks:4","title":"blocked","policy":"BLOCK"}],
+                    "_links":{"next":{"href":"?offset=2"}}}""")
+                else -> error("Unexpected GET")
+            }
+        })
+        val set = checkNotNull(source.playlist("42"))
+        assertEquals(listOf("1", "3", "1"), set.trackIds)
+        assertEquals(2, set.unavailableTrackCount)
+        assertFalse(set.isPartial)
+        assertEquals("artist", set.tracks.first().artist)
+        assertEquals(12L, set.tracks.first().playsCount)
+        assertEquals("https://img.example/cover-large.jpg", set.tracks.first().artworkUrl)
+    }
+
+    @Test fun pairedStationUsesItsFullUrn() = runBlocking {
+        val id = "soundcloud:system-playlists:artist-stations:12"
+        val source = paired(get = { path ->
+            assertEquals("/playlists/$id/info", path)
+            Result(200, """{"playlist":{"urn":"$id","title":"station"},"tracks":{"collection":[]}}""")
+        })
+        assertFalse(checkNotNull(source.playlist(id)).canEdit)
+        assertEquals(null, source.playlist("$id/other"))
+    }
+
+    @Test fun savedRateLimitDoesNotHidePreviouslyFetchedPrivatePlaylists() = runBlocking {
+        val source = paired(get = { onePost }, post = { path, _ ->
+            if (path == "/playlists/fetch") metadata else Result(429, "")
+        })
+        assertEquals("42", source.library(7).single().id)
+    }
+
+    @Test fun cancellationAndThrottlingDoNotRetryOtherRoutes() = runBlocking {
+        val source = paired(get = { Result(429, "") })
+        val failure = runCatching { source.library(7) }.exceptionOrNull()
+        assertEquals(429, (failure as SoundCloudStatusException).status)
+        val cancelled = paired(get = { onePost }, post = { path, _ ->
+            if (path == "/playlists/fetch") metadata else throw CancellationException()
+        })
+        assertTrue(runCatching { cancelled.library(7) }.exceptionOrNull() is CancellationException)
+    }
+
+    @Test fun emptyPersonalCollectionStillLoadsSavedPlaylists() = runBlocking {
+        val source = paired(get = { Result(200, """{"collection":[]}""") }, post = { path, _ ->
+            if (path == "/playlists/fetch") metadata else Result(200, """{"collections_updates":{"likes":{
+                "playlists":[{"action":"add","target_urn":"soundcloud:playlists:42"}]}}}""")
+        })
+        assertFalse(source.library(7).single().canEdit)
+    }
+
+    private fun legacy(apiV2: suspend (String) -> Result, mobile: suspend (String) -> Result) =
+        PairedPlaylists(
+            apiV2 = apiV2,
+            mobile = { path ->
+                if (path.startsWith("/you/") || path.endsWith("/info")) Result(404, "") else mobile(path)
+            },
+            mobilePost = { _, _ -> error("Unexpected POST") },
+        )
+
     @Test fun libraryIncludesPrivateAndSavedPlaylistsInOrderAcrossPages() = runBlocking {
         val paths = mutableListOf<String>()
-        val source = PairedPlaylists(apiV2 = { path ->
+        val source = legacy(apiV2 = { path ->
             paths.add(path)
             if (paths.size == 1) Result(200, """{
                 "collection": [
@@ -45,7 +206,7 @@ class PairedPlaylistsTest {
     }
 
     @Test fun mobileFallbackReadsOwnPrivateSetsWithUrns() = runBlocking {
-        val source = PairedPlaylists(apiV2 = { Result(404, "") }, mobile = { path ->
+        val source = legacy(apiV2 = { Result(404, "") }, mobile = { path ->
             assertTrue(path.startsWith("/me/playlists?"))
             Result(200, """[{"urn":"soundcloud:playlists:42","sharing":"private","title":"phonk"}]""")
         })
@@ -55,7 +216,7 @@ class PairedPlaylistsTest {
     }
 
     @Test fun emptyLibraryChecksOwnPrivateSetsBeforeReportingNoPlaylists() = runBlocking {
-        val source = PairedPlaylists(apiV2 = { Result(200, """{"collection":[]}""") }, mobile = { path ->
+        val source = legacy(apiV2 = { Result(200, """{"collection":[]}""") }, mobile = { path ->
             assertTrue(path.startsWith("/me/playlists?"))
             Result(200, """{"collection":[{"id":33,"title":"private set","sharing":"private"}]}""")
         })
@@ -63,7 +224,7 @@ class PairedPlaylistsTest {
     }
 
     @Test fun rejectedSessionDoesNotLookLikeAnEmptyLibrary() = runBlocking {
-        val source = PairedPlaylists(apiV2 = { Result(401, "") }, mobile = { Result(401, "") })
+        val source = legacy(apiV2 = { Result(401, "") }, mobile = { Result(401, "") })
         val exception = runCatching { source.library(7) }.exceptionOrNull()
         assertEquals(401, (exception as SoundCloudStatusException).status)
     }
@@ -72,7 +233,7 @@ class PairedPlaylistsTest {
         val ids = (1..55).toList() + 1
         val stubs = ids.joinToString(",") { """{"urn":"soundcloud:tracks:$it"}""" }
         val batches = mutableListOf<Int>()
-        val source = PairedPlaylists(apiV2 = { path ->
+        val source = legacy(apiV2 = { path ->
             if (path == "/playlists/42") {
                 Result(200, """{"id":42,"title":"random","track_count":57,
                     "tracks":[{"id":88,"title":"first"},$stubs]}""")

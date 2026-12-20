@@ -244,8 +244,8 @@ fun LibraryScreen(
                             },
                         )
                     }
-                    val failed = state.playlistLibraryState == PlaylistLibraryState.FAILED
-                    if (state.playlists.isEmpty() || failed) {
+                    val error = state.playlistLibraryState.errorMessage
+                    if (state.playlists.isEmpty() || error != null) {
                         item(key = "lib_pl_empty", contentType = "empty") {
                             Column(
                                 modifier = Modifier
@@ -255,7 +255,7 @@ fun LibraryScreen(
                             ) {
                                 Text(
                                     text = when {
-                                        failed -> "Не удалось загрузить плейлисты SoundCloud."
+                                        error != null -> error
                                         state.playlistLibraryState == PlaylistLibraryState.LOADING -> "Загружаем плейлисты…"
                                         state.accountName == null -> "Плейлисты появятся после входа в аккаунт."
                                         else -> "У тебя пока нет плейлистов — создай первый кнопкой «+ Новый»."
@@ -264,7 +264,7 @@ fun LibraryScreen(
                                     color = TextSecondary,
                                     textAlign = TextAlign.Center,
                                 )
-                                if (failed) {
+                                if (error != null) {
                                     Spacer(modifier = Modifier.height(14.dp))
                                     PrimaryButton(text = "Повторить", onClick = onRefresh)
                                 } else if (state.accountName == null && state.playlistLibraryState == PlaylistLibraryState.READY) {

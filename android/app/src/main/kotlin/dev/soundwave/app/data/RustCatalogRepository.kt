@@ -861,6 +861,7 @@ class RustCatalogRepository(
     private val pairedPlaylists = PairedPlaylists(
         apiV2 = { path -> WebMutationClient.requestApiV2("GET", path, webClientId()) },
         mobile = { path -> WebMutationClient.requestOfficial("GET", path) },
+        mobilePost = { path, body -> WebMutationClient.requestOfficial("POST", path, body) },
     )
 
     override suspend fun getPlaylists(): List<Playlist> = withContext(Dispatchers.IO) {
@@ -1252,6 +1253,14 @@ private val SLUG_REGEX = Regex("[^a-z0-9]+")
 internal fun JSONObject.trackId(): Long? = optLong("id", 0L).takeIf { it > 0L }
     ?: optString("urn").substringAfterLast(':').toLongOrNull()?.takeIf { it > 0L }
 
+private fun JSONObject.soundCloudUser(): JSONObject? =
+    optJSONObject("user") ?: optJSONObject("_embedded")?.optJSONObject("user")
+
+private fun JSONObject.artwork(): String? =
+    optString("artwork_url").takeUnless { isNull("artwork_url") || it.isBlank() }
+        ?: optString("artwork_url_template").takeUnless { isNull("artwork_url_template") || it.isBlank() }
+            ?.replace("{size}", "large")
+
 internal fun parseJsonTrack(obj: JSONObject, forceLiked: Boolean = false): Track? {
     val id = obj.trackId() ?: return null
     if (obj.isNull("title")) return null
@@ -1284,7 +1293,8 @@ internal fun parseJsonTrack(obj: JSONObject, forceLiked: Boolean = false): Track
         }
         if (!playable) return null
     }
-    val user = obj.optJSONObject("user")
+    val user = obj.soundCloudUser()
+    val stats = obj.optJSONObject("_embedded")?.optJSONObject("stats") ?: obj
     val artist = user?.optString("username")?.ifBlank { null } ?: "Unknown"
     val artistId = user?.optLong("id", 0L)?.takeIf { it > 0L }?.toString()
         ?: user?.optString("urn")?.substringAfterLast(':')?.takeIf { it.all(Char::isDigit) && it.isNotEmpty() }
@@ -1292,7 +1302,7 @@ internal fun parseJsonTrack(obj: JSONObject, forceLiked: Boolean = false): Track
         ?: user?.optString("permalink_url")?.trimEnd('/')?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
         ?: slug(artist)
     val avatarUrl = user?.optString("avatar_url")?.takeIf { it.isNotBlank() }
-    val artworkUrl = obj.optString("artwork_url").takeIf { it.isNotBlank() } ?: avatarUrl
+    val artworkUrl = obj.artwork() ?: avatarUrl
     val tags = obj.optString("tag_list")
         .split(' ')
         .map { it.trim().trim('"') }
@@ -1307,9 +1317,9 @@ internal fun parseJsonTrack(obj: JSONObject, forceLiked: Boolean = false): Track
         isVerifiedArtist = user?.optBoolean("verified", false) ?: false,
         genre = obj.optString("genre").ifBlank { "SoundCloud" },
         durationMs = obj.optLong("duration", obj.optLong("full_duration", 0L)).coerceAtLeast(0L),
-        playsCount = obj.optLong("playback_count", 0L),
-        likesCount = obj.optLong("likes_count", 0L),
-        commentsCount = obj.optInt("comment_count", 0),
+        playsCount = stats.optLong("playback_count", 0L),
+        likesCount = stats.optLong("likes_count", 0L),
+        commentsCount = stats.optInt("comments_count", obj.optInt("comment_count", 0)),
         isLiked = forceLiked || obj.optBoolean("user_favorite", false),
         artworkUrl = artworkUrl,
         artworkPalette = paletteFor(id, title),
@@ -1355,7 +1365,7 @@ internal fun completePlaylistIds(obj: JSONObject, expectedId: ULong): List<ULong
 internal fun parseJsonPlaylist(obj: JSONObject): Playlist? {
     val id = obj.playlistId() ?: return null
     val title = obj.optString("title").ifBlank { "Untitled playlist" }
-    val curator = obj.optJSONObject("user")?.optString("username")?.takeIf { it.isNotBlank() } ?: "SoundCloud"
+    val curator = obj.soundCloudUser()?.optString("username")?.takeIf { it.isNotBlank() } ?: "SoundCloud"
     val tracksArray = obj.optJSONArray("tracks")
     val tracks = buildList {
         if (tracksArray != null) {
@@ -1365,7 +1375,7 @@ internal fun parseJsonPlaylist(obj: JSONObject): Playlist? {
         }
     }
     val trackCount = obj.optInt("track_count", tracksArray?.length() ?: 0)
-    val artworkUrl = obj.optString("artwork_url").takeUnless { obj.isNull("artwork_url") || it.isBlank() }
+    val artworkUrl = obj.artwork()
         ?: tracks.firstOrNull { !it.artworkUrl.isNullOrBlank() }?.artworkUrl
     return Playlist(
         id = id,
@@ -1375,6 +1385,7 @@ internal fun parseJsonPlaylist(obj: JSONObject): Playlist? {
         trackIds = tracks.map { it.id },
         artworkPalette = paletteFor(id.toLongOrNull() ?: id.hashCode().toLong(), title),
         artworkUrl = artworkUrl,
+        isStation = obj.optString("feature_name").endsWith("-stations"),
         canEdit = id.toULongOrNull() != null,
         tracks = tracks,
         isPartial = trackCount > tracks.size,
