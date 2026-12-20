@@ -71,6 +71,8 @@ enum class ActiveModalSheet {
     EXPORT_BACKUP,
 }
 
+enum class PlaylistLibraryState { LOADING, READY, FAILED }
+
 data class SoundWaveUiState(
     val activeTab: AppTab = AppTab.HOME,
     val tracksById: Map<String, Track> = emptyMap(),
@@ -78,6 +80,7 @@ data class SoundWaveUiState(
     val feedItems: List<FeedItem> = emptyList(),
     val feedFilter: FeedFilter = FeedFilter.ALL,
     val playlists: List<Playlist> = emptyList(),
+    val playlistLibraryState: PlaylistLibraryState = PlaylistLibraryState.LOADING,
     val artists: List<ArtistSummary> = emptyList(),
     val genres: List<GenreTile> = emptyList(),
     val commentsByTrack: Map<String, List<TimedComment>> = emptyMap(),
@@ -535,6 +538,7 @@ class SoundWaveViewModel(
                 failedCommentLoads = emptySet(),
                 feedItems = emptyList(),
                 playlists = emptyList(),
+                playlistLibraryState = PlaylistLibraryState.LOADING,
                 artists = emptyList(),
                 tracksById = state.tracksById.mapValues { (_, track) ->
                     track.copy(isLiked = false, isReposted = false)
@@ -646,7 +650,7 @@ class SoundWaveViewModel(
         }
     }
 
-    private suspend fun refreshCatalogInternal(force: Boolean, showRefreshing: Boolean) {
+    private suspend fun refreshCatalogInternal(force: Boolean, showRefreshing: Boolean) = coroutineScope {
         val epoch = accountEpoch
         if (force) repository.invalidateCache()
         _uiState.update { state ->
@@ -655,11 +659,12 @@ class SoundWaveViewModel(
                 isRefreshing = showRefreshing,
             )
         }
+        launch { loadPlaylistLibrary(epoch) }
         val tracks = runCatching {
             withContext(ioDispatcher) { repository.getAllTracks() }
         }.getOrElse { error ->
             if (error is CancellationException) throw error
-            if (epoch != accountEpoch) return
+            if (epoch != accountEpoch) return@coroutineScope
             android.util.Log.e("SoundWave", "catalog refresh failed", error)
             _uiState.update {
                 it.copy(
@@ -672,7 +677,7 @@ class SoundWaveViewModel(
                     },
                 )
             }
-            return
+            return@coroutineScope
         }
         val home = runCatching {
             withContext(ioDispatcher) { repository.getHomeFeed() }
@@ -684,7 +689,7 @@ class SoundWaveViewModel(
             )
         }
         currentCoroutineContext().ensureActive()
-        if (epoch != accountEpoch) return
+        if (epoch != accountEpoch) return@coroutineScope
         applyCatalogSnapshot(tracks, home)
         android.util.Log.i("SoundWave", "catalog loaded: tracks=${tracks.size}")
         loadComments(_uiState.value.currentTrackId)
@@ -747,29 +752,47 @@ class SoundWaveViewModel(
         return result
     }
 
+    private suspend fun loadPlaylistLibrary(epoch: Long) {
+        _uiState.update { it.copy(playlistLibraryState = PlaylistLibraryState.LOADING) }
+        val playlists = try {
+            withContext(ioDispatcher) { repository.getPlaylists().distinctBy { it.id } }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            if (epoch == accountEpoch) {
+                _uiState.update { it.copy(playlistLibraryState = PlaylistLibraryState.FAILED) }
+            }
+            return
+        }
+        if (epoch != accountEpoch) return
+        _uiState.update { state ->
+            state.copy(
+                tracksById = state.mergeTracks(playlists.flatMap { it.tracks }),
+                playlists = playlists,
+                playlistLibraryState = PlaylistLibraryState.READY,
+            )
+        }
+    }
+
     private suspend fun loadAccountSections() = coroutineScope {
         val epoch = accountEpoch
         val feedDef = async(ioDispatcher) { runCatching { repository.getFollowingFeed() }.getOrDefault(emptyList()) }
-        val playlistsDef = async(ioDispatcher) { runCatching { repository.getPlaylists() }.getOrDefault(emptyList()) }
         val artistsDef = async(ioDispatcher) { runCatching { repository.getArtists() }.getOrDefault(emptyList()) }
         val genresDef = async(ioDispatcher) { runCatching { repository.getGenreTiles() }.getOrDefault(emptyList()) }
 
         val feed = feedDef.await()
-        val playlists = playlistsDef.await()
         val artists = artistsDef.await()
         val genres = genresDef.await()
         if (epoch != accountEpoch) return@coroutineScope
         android.util.Log.i(
             "SoundWave",
-            "account sections: feed=${feed.size} playlists=${playlists.size} artists=${artists.size}",
+            "account sections: feed=${feed.size} artists=${artists.size}",
         )
         _uiState.update { state ->
-            val playlistTracks = playlists.flatMap { it.tracks }
             val feedTracks = feed.mapNotNull { it.track }
             state.copy(
-                tracksById = state.mergeTracks(playlistTracks + feedTracks),
+                tracksById = state.mergeTracks(feedTracks),
                 feedItems = feed,
-                playlists = playlists.distinctBy { it.id },
                 artists = artists.distinctBy { it.id }.map { artist ->
                     followEdits[artist.id]?.let { artist.copy(isFollowing = it) } ?: artist
                 },
@@ -1465,7 +1488,8 @@ class SoundWaveViewModel(
             val full = runCatching { repository.getPlaylist(playlistId) }.getOrNull()
             currentCoroutineContext().ensureActive()
             if (full == null || full.tracks.isEmpty()) {
-                _uiState.update { it.copy(snackbarMessage = "В плейлисте нет доступных треков") }
+                val message = if (full == null) "Не удалось загрузить плейлист" else "В плейлисте нет доступных треков"
+                _uiState.update { it.copy(snackbarMessage = message) }
                 return@launch
             }
             _uiState.update { s -> s.replacePlaylistInPlace(playlistId, full) }
@@ -1494,10 +1518,11 @@ class SoundWaveViewModel(
         if (needsHydration) {
             playlistLoadJob = viewModelScope.launch {
                 val full = runCatching { repository.getPlaylist(playlistId) }.getOrNull()
+                currentCoroutineContext().ensureActive()
                 _uiState.update { s ->
                     if (s.selectedPlaylistId != playlistId) return@update s
                     if (full == null) {
-                        s.copy(isPlaylistLoading = false)
+                        s.copy(isPlaylistLoading = false, snackbarMessage = "Не удалось загрузить плейлист")
                     } else {
                         s.replacePlaylistInPlace(playlistId, full).copy(isPlaylistLoading = false)
                     }
@@ -1508,7 +1533,7 @@ class SoundWaveViewModel(
 
     private fun SoundWaveUiState.replacePlaylistInPlace(playlistId: String, full: Playlist): SoundWaveUiState = copy(
         tracksById = mergeTracks(full.tracks),
-        playlists = playlists.map { if (it.id == playlistId) full else it },
+        playlists = playlists.map { if (it.id == playlistId) full.copy(canEdit = it.canEdit) else it },
         artistPlaylists = artistPlaylists.map { if (it.id == playlistId) full else it },
         remoteSearchPlaylists = remoteSearchPlaylists.map { if (it.id == playlistId) full else it },
         homeFeed = homeFeed.copy(stations = homeFeed.stations.map { if (it.id == playlistId) full else it }),

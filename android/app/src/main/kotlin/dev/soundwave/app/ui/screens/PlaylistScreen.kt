@@ -69,9 +69,9 @@ fun PlaylistScreen(
     val coverUrl = playlist.artworkUrl ?: tracks.firstOrNull { !it.artworkUrl.isNullOrBlank() }?.artworkUrl
     val count = maxOf(tracks.size, playlist.trackIds.size)
     val metadata = buildList {
-        if (count > 0) add(formatTrackCount(count))
+        if (!playlist.isPartial && count > 0) add(formatTrackCount(count))
         else if (playlist.subtitle.isNotBlank()) add(playlist.subtitle)
-        if (totalDurationMs > 0L && count == tracks.size) add(formatDuration(totalDurationMs))
+        if (!playlist.isPartial && totalDurationMs > 0L && count == tracks.size) add(formatDuration(totalDurationMs))
     }.joinToString(" · ")
 
     CollectionPage(

@@ -673,7 +673,7 @@ fun SoundWaveContent(
                                     onDeleteDownload(track.id)
                                     onDismissSheet()
                                 },
-                                playlists = state.playlists,
+                                playlists = state.playlists.filter { it.canEdit },
                                 onAddToPlaylist = { playlistId ->
                                     onAddTrackToPlaylist(playlistId, track.id)
                                     onDismissSheet()
@@ -888,6 +888,7 @@ private fun ActiveTabContent(
                     state = state,
                     contentPadding = contentPadding,
                     onSelectSection = onSelectLibrarySection,
+                    onRefresh = onRefreshHome,
                     onCloseSection = onCloseLibrarySection,
                     onSelectSort = onSelectLibrarySort,
                     onPlayTrack = onPlayTrack,

@@ -857,35 +857,31 @@ class RustCatalogRepository(
         }
     }
 
-    override suspend fun getPlaylists(): List<Playlist> {
-        if (loggedIn) {
-            ensureSession()
-            val ffiPlaylists = runCatching {
-                client.myPlaylists(50u).map(FfiPlaylist::toUi)
-            }.getOrDefault(emptyList())
-            if (ffiPlaylists.isNotEmpty()) return ffiPlaylists
-        }
-        if (WebMutationClient.hasOfficialSession()) {
-            return runCatching { fetchOfficialPlaylists() }.getOrDefault(emptyList())
-        }
-        return emptyList()
-    }
+    // Pairing stores the mobile session separately; ScClient is anonymous in that mode.
+    private val pairedPlaylists = PairedPlaylists(
+        apiV2 = { path -> WebMutationClient.requestApiV2("GET", path, webClientId()) },
+        mobile = { path -> WebMutationClient.requestOfficial("GET", path) },
+    )
 
-    private suspend fun fetchOfficialPlaylists(): List<Playlist> {
-        val uid = officialUserId()?.toULong() ?: return emptyList()
-        ensureClientIdSeeded()
-        val list = runCatching {
-            client.userPlaylists(uid, 50u).map(FfiPlaylist::toUi)
-        }.getOrDefault(emptyList())
-        android.util.Log.i("SoundWave", "official playlists via api-v2: ${list.size}")
-        return list
+    override suspend fun getPlaylists(): List<Playlist> = withContext(Dispatchers.IO) {
+        WebMutationClient.hydrateSession()
+        if (WebMutationClient.hasOfficialSession()) {
+            return@withContext pairedPlaylists.library(WebMutationClient.officialAccountId)
+        }
+        if (!loggedIn) return@withContext emptyList()
+        ensureSession()
+        client.myPlaylists(50u).map(FfiPlaylist::toUi)
     }
 
     override suspend fun getPlaylist(playlistId: String): Playlist? = withContext(Dispatchers.IO) {
+        WebMutationClient.hydrateSession()
+        if (WebMutationClient.hasOfficialSession()) {
+            return@withContext pairedPlaylists.playlist(playlistId)
+        }
         val pid = playlistId.toULongOrNull() ?: return@withContext null
         ensureClientIdSeeded()
         ensureSession()
-        runCatching { client.playlist(pid).toUi().copy(isPartial = false) }.getOrNull()
+        client.playlist(pid).toUi().copy(isPartial = false)
     }
 
     override suspend fun getRelatedTracks(trackId: String): List<Track> = withContext(Dispatchers.IO) {
@@ -1253,10 +1249,12 @@ class RustCatalogRepository(
 private val BITRATE_REGEX = Regex("(\\d{2,3})k")
 private val SLUG_REGEX = Regex("[^a-z0-9]+")
 
+internal fun JSONObject.trackId(): Long? = optLong("id", 0L).takeIf { it > 0L }
+    ?: optString("urn").substringAfterLast(':').toLongOrNull()?.takeIf { it > 0L }
+
 internal fun parseJsonTrack(obj: JSONObject, forceLiked: Boolean = false): Track? {
-    val id = obj.optLong("id", 0L).takeIf { it > 0L }
-        ?: obj.optString("urn").substringAfterLast(':').toLongOrNull()
-        ?: return null
+    val id = obj.trackId() ?: return null
+    if (obj.isNull("title")) return null
     val title = obj.optString("title").trim()
     if (title.isEmpty()) return null
     val policy = obj.optString("policy").uppercase()
@@ -1354,10 +1352,8 @@ internal fun completePlaylistIds(obj: JSONObject, expectedId: ULong): List<ULong
     }
 }
 
-private fun parseJsonPlaylist(obj: JSONObject): Playlist? {
-    val id = obj.optLong("id", 0L).takeIf { it > 0L }
-        ?: obj.optString("urn").substringAfterLast(':').toLongOrNull()
-        ?: return null
+internal fun parseJsonPlaylist(obj: JSONObject): Playlist? {
+    val id = obj.playlistId() ?: return null
     val title = obj.optString("title").ifBlank { "Untitled playlist" }
     val curator = obj.optJSONObject("user")?.optString("username")?.takeIf { it.isNotBlank() } ?: "SoundCloud"
     val tracksArray = obj.optJSONArray("tracks")
@@ -1368,18 +1364,18 @@ private fun parseJsonPlaylist(obj: JSONObject): Playlist? {
             }
         }
     }
-    val trackCount = obj.optInt("track_count", tracks.size)
-    val artworkUrl = obj.optString("artwork_url").takeIf { it.isNotBlank() }
+    val trackCount = obj.optInt("track_count", tracksArray?.length() ?: 0)
+    val artworkUrl = obj.optString("artwork_url").takeUnless { obj.isNull("artwork_url") || it.isBlank() }
         ?: tracks.firstOrNull { !it.artworkUrl.isNullOrBlank() }?.artworkUrl
     return Playlist(
-        id = id.toString(),
+        id = id,
         title = title,
         subtitle = formatTrackCount(trackCount),
         curator = curator,
         trackIds = tracks.map { it.id },
-        artworkPalette = paletteFor(id, title),
+        artworkPalette = paletteFor(id.toLongOrNull() ?: id.hashCode().toLong(), title),
         artworkUrl = artworkUrl,
-        isStation = false,
+        canEdit = id.toULongOrNull() != null,
         tracks = tracks,
         isPartial = trackCount > tracks.size,
     )

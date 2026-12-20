@@ -56,6 +56,39 @@ class PlaybackAndCatalogTest {
     private fun model(repository: CatalogRepository) =
         SoundWaveViewModel(repository, player, ioDispatcher = dispatcher)
 
+    @Test fun libraryLoadsWithoutHomeAndKeepsPlaylistsOnRefreshFailure() {
+        val home = CompletableDeferred<List<Track>>()
+        var fail = false
+        val vm = model(object : CatalogRepository by demo {
+            override suspend fun getAllTracks() = home.await()
+            override suspend fun getPlaylists() = if (fail) error("offline") else demo.getPlaylists()
+        })
+        val loaded = vm.uiState.value.playlists
+        assertTrue(loaded.isNotEmpty())
+        assertEquals(PlaylistLibraryState.READY, vm.uiState.value.playlistLibraryState)
+        fail = true
+        vm.refreshCatalog()
+        assertEquals(PlaylistLibraryState.FAILED, vm.uiState.value.playlistLibraryState)
+        assertEquals(loaded, vm.uiState.value.playlists)
+        fail = false
+        vm.refreshCatalog()
+        assertEquals(PlaylistLibraryState.READY, vm.uiState.value.playlistLibraryState)
+        home.complete(emptyList())
+    }
+
+    @Test fun savedPlaylistRemainsReadOnlyAfterLoadingTracks() {
+        val vm = model(object : CatalogRepository by demo {
+            override suspend fun getPlaylists() = listOf(
+                demo.getPlaylists().first().copy(canEdit = false, isPartial = true),
+            )
+            override suspend fun getPlaylist(playlistId: String) = demo.getPlaylists().first().copy(isPartial = false)
+        })
+        vm.openPlaylist(vm.uiState.value.playlists.single().id)
+        val loaded = vm.uiState.value.playlists.single()
+        assertFalse(loaded.isPartial)
+        assertFalse(loaded.canEdit)
+    }
+
     @Test fun changingTracksStopsOldAudioAndHonorsSeekWhileResolving() {
         val gate = CompletableDeferred<String?>()
         val vm = model(object : CatalogRepository by demo {

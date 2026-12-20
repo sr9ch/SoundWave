@@ -684,7 +684,7 @@ fun PlaylistRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            val countText = if (playlist.trackIds.isNotEmpty()) {
+            val countText = if (!playlist.isPartial && playlist.trackIds.isNotEmpty()) {
                 formatTrackCount(playlist.trackIds.size)
             } else {
                 playlist.subtitle

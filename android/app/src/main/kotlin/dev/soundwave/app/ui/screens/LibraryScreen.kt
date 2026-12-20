@@ -53,6 +53,7 @@ import dev.soundwave.app.ui.components.IconActionButton
 import dev.soundwave.app.ui.components.SecondaryButton
 import dev.soundwave.app.ui.components.SectionHeader
 import dev.soundwave.app.ui.components.TrackRow
+import dev.soundwave.app.ui.state.PlaylistLibraryState
 import dev.soundwave.app.ui.state.SoundWaveUiState
 import dev.soundwave.app.ui.theme.AccentOrange
 import dev.soundwave.app.ui.theme.SurfaceElevated
@@ -70,6 +71,7 @@ fun LibraryScreen(
     onPlayTrack: (String, List<String>?) -> Unit,
     onPlayPlaylist: (String) -> Unit,
     onOpenPlaylist: (String) -> Unit,
+    onRefresh: () -> Unit,
     onSelectArtist: (String) -> Unit,
     onToggleLike: (String) -> Unit,
     onQueueNext: (String) -> Unit,
@@ -242,7 +244,8 @@ fun LibraryScreen(
                             },
                         )
                     }
-                    if (state.playlists.isEmpty()) {
+                    val failed = state.playlistLibraryState == PlaylistLibraryState.FAILED
+                    if (state.playlists.isEmpty() || failed) {
                         item(key = "lib_pl_empty", contentType = "empty") {
                             Column(
                                 modifier = Modifier
@@ -251,16 +254,20 @@ fun LibraryScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
                                 Text(
-                                    text = if (state.accountName == null) {
-                                        "Плейлисты появятся после входа в аккаунт."
-                                    } else {
-                                        "У тебя пока нет плейлистов — создай первый кнопкой «+ Новый»."
+                                    text = when {
+                                        failed -> "Не удалось загрузить плейлисты SoundCloud."
+                                        state.playlistLibraryState == PlaylistLibraryState.LOADING -> "Загружаем плейлисты…"
+                                        state.accountName == null -> "Плейлисты появятся после входа в аккаунт."
+                                        else -> "У тебя пока нет плейлистов — создай первый кнопкой «+ Новый»."
                                     },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = TextSecondary,
                                     textAlign = TextAlign.Center,
                                 )
-                                if (state.accountName == null) {
+                                if (failed) {
+                                    Spacer(modifier = Modifier.height(14.dp))
+                                    PrimaryButton(text = "Повторить", onClick = onRefresh)
+                                } else if (state.accountName == null && state.playlistLibraryState == PlaylistLibraryState.READY) {
                                     Spacer(modifier = Modifier.height(14.dp))
                                     PrimaryButton(text = "Войти в SoundCloud", onClick = onLoginClick)
                                 }
