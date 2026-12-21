@@ -36,7 +36,6 @@ import dev.soundwave.app.domain.Track
 import dev.soundwave.app.domain.formatTrackCount
 import dev.soundwave.app.ui.components.AvatarImage
 import dev.soundwave.app.ui.components.TrackRow
-import dev.soundwave.app.ui.state.canStartPlayback
 import dev.soundwave.app.ui.theme.AccentOrange
 import dev.soundwave.app.ui.theme.BgCanvas
 import dev.soundwave.app.ui.theme.SurfaceHigh
@@ -64,8 +63,8 @@ fun ArtistScreen(
 ) {
     val trackIds = remember(tracks) { tracks.map { it.id } }
     val firstPlayable = remember(tracks) {
-        tracks.firstOrNull { !it.isPreview && it.canStartPlayback() }
-            ?: tracks.firstOrNull { it.canStartPlayback() }
+        tracks.firstOrNull { !it.isPreview && it.isAvailable }
+            ?: tracks.firstOrNull { it.isAvailable }
     }
     val details = buildList {
         if (artist.handle.isNotBlank()) add(artist.handle)

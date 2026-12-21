@@ -185,7 +185,7 @@ pub struct Track {
     pub reposts_count: Option<u64>,
     #[serde(default)]
     pub comment_count: Option<u64>,
-    /// ALLOW | SNIP | BLOCK
+    /// Includes GEO_BLOCKED when the catalog explicitly identifies a regional restriction.
     #[serde(default)]
     pub policy: Option<String>,
     #[serde(default)]
@@ -243,9 +243,13 @@ impl Track {
         !t.is_empty() && t.iter().all(|x| x.snipped == Some(true))
     }
 
+    pub(crate) fn blocked_by_policy(&self) -> bool {
+        matches!(self.policy.as_deref(), Some("BLOCK" | "GEO_BLOCKED"))
+    }
+
     pub fn has_full_stream(&self) -> bool {
         self.streamable.unwrap_or(false)
-            && self.policy.as_deref() != Some("BLOCK")
+            && !self.blocked_by_policy()
             && !self.is_snippet()
             && (self.transcodings().is_empty()
                 || self.transcodings().iter().any(Transcoding::is_playable))

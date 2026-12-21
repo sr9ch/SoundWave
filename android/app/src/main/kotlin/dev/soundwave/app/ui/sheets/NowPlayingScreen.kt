@@ -193,7 +193,7 @@ fun NowPlayingScreen(
         val compact = maxHeight < 540.dp
         PlayerArtwork(track, split)
         val header: @Composable () -> Unit = {
-            PlayerHeader(track, state.audioLab.playbackSpeed, state.playingViaSoundCloud, onCollapse, onOpenArtist) {
+            PlayerHeader(track, state.audioLab.playbackSpeed, onCollapse, onOpenArtist) {
                 onOpenSheet(ActiveModalSheet.TRACK_INFO)
             }
         }
@@ -274,7 +274,6 @@ private fun PlayerArtwork(track: Track, split: Boolean) {
 private fun PlayerHeader(
     track: Track,
     playbackSpeed: Float,
-    playingViaSoundCloud: Boolean,
     onCollapse: () -> Unit,
     onOpenArtist: (String, String?, String?) -> Unit,
     onInfo: () -> Unit,
@@ -302,9 +301,7 @@ private fun PlayerHeader(
             val bpm = track.audioFormat.bpm?.let { " · ${it} BPM" }.orEmpty()
             val speed = if (abs(playbackSpeed - 1f) > 0.02f) " · %.2f×".format(playbackSpeed) else ""
             Text(
-                text = if (playingViaSoundCloud) {
-                    "SoundCloud"
-                } else if (track.isPreview) {
+                text = if (track.isPreview) {
                     "Фрагмент · ${formatDuration(track.durationMs)}$speed"
                 } else {
                     "${track.audioFormat.shortBadge}$bpm$speed"

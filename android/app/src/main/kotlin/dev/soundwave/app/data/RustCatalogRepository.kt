@@ -1161,7 +1161,10 @@ class RustCatalogRepository(
                 accountTrack = if (account != null) pairedPlaylists::mobileTrack else null,
             )
             if (account !== WebMutationClient.pairedStreams) throw CancellationException("Search session changed")
-            return SearchResults(listOfNotNull(track), emptyList(), emptyList())
+            return SearchResults(
+                listOfNotNull(track), emptyList(), emptyList(),
+                accountTrackAccess = account != null,
+            )
         }
         ensureClientIdSeeded()
         ensureSession()
@@ -1218,7 +1221,7 @@ class RustCatalogRepository(
         val id = trackId.toLongOrNull()?.takeIf { it > 0 } ?: return@withContext null
         WebMutationClient.hydrateSession()
         if (!WebMutationClient.hasOfficialSession()) return@withContext null
-        resolveMobileMediaUrl(pairedPlaylists.previewPaths(id), WebMutationClient::mediaUrl)
+        resolveMobileMediaUrl(pairedPlaylists.previewPaths(id), fetch = WebMutationClient::mediaUrl)
     }
 
     override suspend fun getStreamUrl(trackId: String): String? = withContext(Dispatchers.IO) {
@@ -1253,9 +1256,10 @@ class RustCatalogRepository(
             },
             account = if (account == null) null else suspend {
                 checkSession()
-                val paths = pairedPlaylists.fullStreamPaths(id)
-                checkSession()
-                resolveMobileMediaUrl(paths, WebMutationClient::mediaUrl)
+                pairedPlaylists.fullStreamUrl(id) { path ->
+                    checkSession()
+                    WebMutationClient.mediaUrl(path)
+                }
             },
         )
         checkSession()
@@ -1306,28 +1310,40 @@ class RustCatalogRepository(
 private val BITRATE_REGEX = Regex("(\\d{2,3})k")
 private val SLUG_REGEX = Regex("[^a-z0-9]+")
 
-internal suspend fun resolveMobileMediaUrl(paths: List<String>, fetch: suspend (String) -> String?): String? {
+internal suspend fun resolveMobileMediaUrl(
+    paths: List<String>,
+    hasProtectedAudio: Boolean = false,
+    fetch: suspend (String) -> String?,
+): String? {
+    var networkError: IOException? = null
+    var missing = 0
     for ((index, path) in paths.withIndex()) {
         currentCoroutineContext().ensureActive()
         try {
             fetch(path)?.let { return it }
         } catch (e: SoundCloudStatusException) {
-            if (e.status !in listOf(404, 410) || index == paths.lastIndex) throw e
+            if (e.status !in listOf(404, 410)) throw e
+            if (e.status == 404) missing++
+            if (index == paths.lastIndex) {
+                networkError?.let { throw it }
+                // A missing file by itself says nothing about the listener's region.
+                // Only suggest a possible restriction when every advertised open
+                // rendition is missing and protected alternatives were also listed.
+                if (hasProtectedAudio && missing == paths.size && paths.any { it.startsWith("/media/") }) {
+                    throw StreamUnavailableException(TrackRestriction.POSSIBLE_REGION)
+                }
+                throw e
+            }
         } catch (e: IOException) {
-            if (index == paths.lastIndex) throw e
+            networkError = e
         }
     }
+    networkError?.let { throw it }
     return null
 }
 
 internal fun JSONObject.trackId(): Long? = optLong("id", 0L).takeIf { it > 0L }
     ?: optString("urn").substringAfterLast(':').toLongOrNull()?.takeIf { it > 0L }
-
-internal fun JSONObject.isRestrictedTrack(): Boolean =
-    optBoolean("blocked") || optBoolean("snipped") || when (optString("policy").uppercase()) {
-        "BLOCK", "SNIP" -> true
-        else -> false
-    }
 
 private fun JSONObject.soundCloudUser(): JSONObject? =
     optJSONObject("user") ?: optJSONObject("_embedded")?.optJSONObject("user")
@@ -1338,10 +1354,13 @@ private fun JSONObject.imageUrl(field: String): String? {
 }
 
 internal fun JSONObject.trackRestriction(): TrackRestriction? = when {
-    optBoolean("geo_blocked") || optString("blocked_reason").uppercase() in setOf("GEO_BLOCKED", "COUNTRY", "REGION") ->
+    optBoolean("geo_blocked") || optString("policy").equals("GEO_BLOCKED", true) ||
+        optString("blocked_reason").trim().uppercase() in setOf("GEO_BLOCKED", "COUNTRY", "REGION") ->
         TrackRestriction.REGION
-    optBoolean("blocked") || optString("policy").equals("BLOCK", true) -> TrackRestriction.BLOCKED
-    isRestrictedTrack() -> TrackRestriction.PREVIEW_ONLY
+    optBoolean("blocked") || optString("policy").equals("BLOCK", true) ||
+        optString("access").equals("blocked", true) -> TrackRestriction.BLOCKED
+    optBoolean("snipped") || optString("policy").equals("SNIP", true) ||
+        optString("access").equals("preview", true) -> TrackRestriction.PREVIEW_ONLY
     !optBoolean("streamable", true) -> TrackRestriction.BLOCKED
     else -> null
 }
@@ -1383,7 +1402,9 @@ internal fun parseJsonTrack(
                 BITRATE_REGEX.find(preset)?.groupValues?.get(1)?.toIntOrNull()?.let { bitrate = it }
             }
         }
-        if (!playable) {
+        // A separate stream collection can offer plain AAC HLS even when the
+        // advertised individual renditions are not supported by this player.
+        if (!playable && obj.allowedStreamPaths().isEmpty()) {
             if (!keepUnavailable) return null
             if (restriction == null) restriction = TrackRestriction.UNSUPPORTED
         }

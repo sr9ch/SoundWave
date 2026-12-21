@@ -27,7 +27,9 @@ import dev.soundwave.app.data.SoundCloudStatusException
 import dev.soundwave.app.domain.AppTab
 import dev.soundwave.app.domain.CatalogRepository
 import dev.soundwave.app.domain.FeedFilter
+import dev.soundwave.app.data.StreamUnavailableException
 import dev.soundwave.app.domain.Playlist
+import dev.soundwave.app.domain.TrackRestriction
 import dev.soundwave.app.domain.TimedComment
 import dev.soundwave.app.domain.Track
 import dev.soundwave.app.ui.SoundWaveContent
@@ -208,6 +210,17 @@ class SoundWaveDeviceTest {
         compose.runOnIdle {
             assertEquals("t2", state.currentTrackId)
             assertEquals(listOf("t4"), state.queueTrackIds)
+            model.seekTo(12_000L)
+        }
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+        tapIcon("Приостановить трек плейлиста")
+        compose.runOnIdle { assertFalse(state.isPlaying) }
+        tapIcon("Продолжить трек плейлиста")
+        compose.runOnIdle {
+            assertTrue(state.isPlaying)
+            assertEquals("t2", state.currentTrackId)
+            assertEquals(12_000L, state.positionMs)
+            assertEquals(listOf("t4"), state.queueTrackIds)
         }
     }
 
@@ -233,6 +246,29 @@ class SoundWaveDeviceTest {
             assertEquals("repeated", state.selectedPlaylistId)
             assertEquals("t2", state.currentTrackId)
             assertTrue(state.isPlaying)
+        }
+    }
+
+    @Test
+    fun miniPlayerContinuesPastARegionRestrictedTrackWithoutAnotherPlayTap() {
+        compose.runOnIdle {
+            if (state.autoplayRadio) model.toggleAutoplayRadio()
+            catalog.restrictedId = "t3"
+            model.playTrack("t1", listOf("t1", "t2", "t3", "t4"))
+        }
+        for (nextId in listOf("t2", "t4")) {
+            tapIcon("Следующий трек")
+            compose.waitUntil(5_000) { state.currentTrackId == nextId && state.isPlaying }
+            compose.onNodeWithContentDescription("Пауза").assertIsDisplayed()
+        }
+        compose.runOnIdle {
+            assertFalse("t3" in state.historyTrackIds)
+            model.playTrack("t3")
+        }
+        compose.waitUntil(5_000) { state.snackbarMessage == TrackRestriction.POSSIBLE_REGION.playbackMessage }
+        compose.runOnIdle {
+            assertFalse(state.isPlaying)
+            assertEquals(null, state.snackbarTrackUrl)
         }
     }
 
@@ -343,7 +379,11 @@ class SoundWaveDeviceTest {
     ) : CatalogRepository by demo, DeviceFavorites {
         override val accountId = "42"
         override suspend fun restoreSession() = "demo"
-        override suspend fun getStreamUrl(trackId: String) = "memory://$trackId"
+        var restrictedId: String? = null
+        override suspend fun getStreamUrl(trackId: String): String {
+            if (trackId == restrictedId) throw StreamUnavailableException(TrackRestriction.POSSIBLE_REGION)
+            return "memory://$trackId"
+        }
 
         override suspend fun getAllTracks() = demo.getAllTracks().map {
             it.copy(

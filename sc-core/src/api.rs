@@ -36,6 +36,32 @@ impl Resolved {
     }
 }
 
+// Keep explicit access limits when the catalog supplies them separately from policy.
+fn track_record(value: Value) -> Result<Track> {
+    let access = value.get("access").and_then(Value::as_str);
+    let regional = value["geo_blocked"] == true
+        || value["blocked_reason"].as_str().is_some_and(|reason| {
+            matches!(
+                reason.trim().to_ascii_uppercase().as_str(),
+                "GEO_BLOCKED" | "COUNTRY" | "REGION"
+            )
+        });
+    let blocked = access == Some("blocked") || value["blocked"] == true;
+    let preview = access == Some("preview") || value["snipped"] == true;
+    let mut track: Track = serde_json::from_value(value)?;
+    if regional {
+        track.policy = Some("GEO_BLOCKED".into());
+    } else if blocked && !track.blocked_by_policy() {
+        track.policy = Some("BLOCK".into());
+    }
+    if track.blocked_by_policy() {
+        track.streamable = Some(false);
+    } else if preview {
+        track.policy = Some("SNIP".into());
+    }
+    Ok(track)
+}
+
 #[derive(Default)]
 struct Account {
     session: Option<Session>,
@@ -405,7 +431,7 @@ impl SoundCloud {
 
     pub async fn track_with_secret(&self, id: u64, secret: Option<&str>) -> Result<Track> {
         let value = self.media_info(&format!("/tracks/{id}"), secret).await?;
-        let mut track: Track = serde_json::from_value(value)?;
+        let mut track = track_record(value)?;
         if let Some(secret) = secret {
             track.secret_token = Some(secret.to_owned());
         }
@@ -447,7 +473,7 @@ impl SoundCloud {
             .to_string();
 
         let mut resolved = match kind.as_str() {
-            "track" => Resolved::Track(Box::new(serde_json::from_value(value)?)),
+            "track" => Resolved::Track(Box::new(track_record(value)?)),
             "playlist" | "album" => Resolved::Playlist(Box::new(serde_json::from_value(value)?)),
             "user" => Resolved::User(serde_json::from_value(value)?),
             other => Resolved::Unknown(other.to_string()),
@@ -457,10 +483,27 @@ impl SoundCloud {
             if let Some(secret) = secret_token {
                 track.secret_token = Some(secret.to_owned());
             }
-            if track.transcodings().is_empty() {
-                **track = self
+            // A compact /resolve result may contain full formats but omit streamable.
+            // Confirm that flag from the same track before UniFFI maps absence to false.
+            let allowed = matches!(
+                track.policy.as_deref(),
+                Some("ALLOW" | "MONETIZE" | "AD_SUPPORTED")
+            );
+            let missing_flag = track.streamable.is_none()
+                && allowed
+                && track.transcodings().iter().any(|t| t.is_playable());
+            if track.streamable != Some(false)
+                && !track.is_snippet()
+                && (allowed || track.policy.is_none())
+                && (track.transcodings().is_empty() || missing_flag)
+            {
+                let full = self
                     .track_with_secret(track.id, track.secret_token.as_deref())
                     .await?;
+                if full.id != track.id {
+                    return Err(ScError::Other("resolved track ID mismatch".into()));
+                }
+                **track = full;
             }
         }
 
@@ -867,6 +910,100 @@ impl SoundCloud {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    async fn resolve_fixture(initial: &'static str, detail: Option<&'static str>) -> Result<Track> {
+        let (http, base) = crate::test_http::serve(1 + usize::from(detail.is_some()), move |req| {
+            if req.starts_with("GET /resolve?") {
+                return initial;
+            }
+            assert!(req.starts_with("GET /tracks/42?"));
+            detail.expect("unexpected extra request")
+        });
+        let sc =
+            SoundCloud::with_transport(http.clone(), Arc::new(ClientIdSource::new(http)), base);
+        sc.seed_client_id("test").await;
+        Ok(sc
+            .resolve("https://soundcloud.com/artist/track", None)
+            .await?
+            .into_track()
+            .unwrap())
+    }
+
+    #[tokio::test]
+    async fn resolve_confirms_missing_streamable_only_for_the_same_track() {
+        const COMPACT: &str = concat!(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
+            r#"{"kind":"track","id":42,"policy":"ALLOW","media":{"transcodings":[{"url":"/media/a","format":{"protocol":"hls"}}]}}"#
+        );
+        const FULL: &str = concat!(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
+            r#"{"id":42,"policy":"ALLOW","streamable":true,"media":{"transcodings":[{"url":"/media/b","format":{"protocol":"hls"}}]}}"#
+        );
+        let track = resolve_fixture(COMPACT, Some(FULL)).await.unwrap();
+        assert_eq!(track.id, 42);
+        assert!(track.has_full_stream());
+        assert_eq!(track.transcodings()[0].url, "/media/b");
+
+        let denied = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"id\":42,\"streamable\":false}";
+        let track = resolve_fixture(COMPACT, Some(denied)).await.unwrap();
+        assert_eq!(track.streamable, Some(false));
+        let other = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"id\":43,\"streamable\":true}";
+        assert!(matches!(
+            resolve_fixture(COMPACT, Some(other)).await,
+            Err(ScError::Other(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn resolve_does_not_refresh_a_complete_or_restricted_track() {
+        let complete = concat!(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
+            r#"{"kind":"track","id":42,"policy":"ALLOW","streamable":true,"media":{"transcodings":[{"url":"/media/a"}]}}"#
+        );
+        assert!(resolve_fixture(complete, None)
+            .await
+            .unwrap()
+            .has_full_stream());
+        let blocked = concat!(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
+            r#"{"kind":"track","id":42,"policy":"ALLOW","access":"blocked","media":{"transcodings":[{"url":"/media/a"}]}}"#
+        );
+        let track = resolve_fixture(blocked, None).await.unwrap();
+        assert_eq!(track.policy.as_deref(), Some("BLOCK"));
+        assert_eq!(track.streamable, Some(false));
+        let preview = concat!(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
+            r#"{"kind":"track","id":42,"policy":"SNIP","media":{"transcodings":[{"url":"/media/a"}]}}"#
+        );
+        assert!(resolve_fixture(preview, None).await.unwrap().is_snippet());
+    }
+
+    #[tokio::test]
+    async fn resolve_preserves_only_explicit_regional_denials() {
+        let regional = concat!(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
+            r#"{"kind":"track","id":42,"policy":"BLOCK","streamable":true,"geo_blocked":true}"#
+        );
+        let track = resolve_fixture(regional, None).await.unwrap();
+        assert_eq!(track.policy.as_deref(), Some("GEO_BLOCKED"));
+        assert_eq!(track.streamable, Some(false));
+        assert!(!track.has_full_stream());
+
+        for (reason, policy) in [
+            ("GEO_BLOCKED", "GEO_BLOCKED"),
+            ("COUNTRY", "GEO_BLOCKED"),
+            ("region", "GEO_BLOCKED"),
+            ("OTHER", "BLOCK"),
+            ("", "BLOCK"),
+        ] {
+            let track = track_record(json!({
+                "id": 42, "policy": "BLOCK", "blocked_reason": reason, "streamable": true
+            }))
+            .unwrap();
+            assert_eq!(track.policy.as_deref(), Some(policy));
+            assert_eq!(track.streamable, Some(false));
+        }
+    }
 
     #[test]
     fn edits_preserve_stub_ids_and_duplicates_and_require_a_complete_list() {

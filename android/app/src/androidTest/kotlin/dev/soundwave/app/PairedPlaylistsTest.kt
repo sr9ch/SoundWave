@@ -255,6 +255,62 @@ class PairedPlaylistsTest {
         assertTrue(track.allowedStreamPaths().isEmpty())
     }
 
+    @Test fun accountPrefersHlsAndKeepsTheOriginalPaths() {
+        val track = JSONObject("""{"id":7,"access":"playable","media":{"transcodings":[
+            {"format":{"protocol":"progressive"},"url":"https://api-mobile.soundcloud.com/media/7/a/stream/progressive"},
+            {"format":{"protocol":"hls"},"url":"https://api-mobile.soundcloud.com/media/7/b/stream/hls?format=json"},
+            {"preset":"aac_96k","format":{"protocol":"hls"},"url":"https://api-mobile.soundcloud.com/media/7/c/stream/hls"},
+            {"preset":"aac_160k","format":{"protocol":"hls"},"url":"https://api-mobile.soundcloud.com/media/7/d/stream/hls"}
+        ]}}""")
+        assertEquals(
+            listOf(
+                "/media/7/d/stream/hls", "/media/7/c/stream/hls",
+                "/media/7/b/stream/hls?format=json", "/media/7/a/stream/progressive",
+            ),
+            track.allowedStreamPaths(),
+        )
+        assertTrue(track.put("policy", "BLOCK").allowedStreamPaths().isEmpty())
+        assertTrue(track.put("policy", "ALLOW").put("access", "preview").allowedStreamPaths().isEmpty())
+    }
+
+    @Test fun possibleRegionRequiresProtectedAlternativesAndAllOpenEndpointsMissing() = runBlocking {
+        for (id in listOf(327L, 3_900_000_123L)) {
+            val row = JSONObject("""{"id":$id,"policy":"MONETIZE","media":{"transcodings":[
+                {"format":{"protocol":"hls"},"url":"https://api-mobile.soundcloud.com/media/$id/a/stream/hls"},
+                {"format":{"protocol":"progressive"},"url":"https://api-mobile.soundcloud.com/media/$id/b/stream/progressive"},
+                {"format":{"protocol":"ctr-encrypted-hls"}}
+            ]},"stream_url":"https://api-mobile.soundcloud.com/tracks/soundcloud:tracks:$id/streams/https"}""")
+            val source = paired(get = { error("Unexpected GET") }, post = { _, _ -> Result(200, "[$row]") })
+            var attempts = 0
+            val denied = runCatching {
+                source.fullStreamUrl(id) { attempts++; throw SoundCloudStatusException(404) }
+            }.exceptionOrNull()
+            assertEquals(3, attempts)
+            assertEquals(TrackRestriction.POSSIBLE_REGION, (denied as StreamUnavailableException).reason)
+            assertEquals("ok", source.fullStreamUrl(id) {
+                if (it.startsWith("/media/")) throw SoundCloudStatusException(404)
+                "ok"
+            })
+            for (status in listOf(401, 403, 410, 429, 503)) {
+                val failure = runCatching { source.fullStreamUrl(id) { throw SoundCloudStatusException(status) } }
+                assertEquals(status, (failure.exceptionOrNull() as SoundCloudStatusException).status)
+            }
+            val mixed = runCatching {
+                source.fullStreamUrl(id) {
+                    if (it.endsWith("hls")) throw java.io.IOException()
+                    throw SoundCloudStatusException(404)
+                }
+            }
+            assertTrue(mixed.exceptionOrNull() is java.io.IOException)
+            row.getJSONObject("media").getJSONArray("transcodings").remove(2)
+            val plain = runCatching { source.fullStreamUrl(id) { throw SoundCloudStatusException(404) } }
+            assertEquals(404, (plain.exceptionOrNull() as SoundCloudStatusException).status)
+            row.put("geo_blocked", true)
+            val geo = runCatching { source.fullStreamUrl(id) { error("No audio request on explicit block") } }
+            assertEquals(TrackRestriction.REGION, (geo.exceptionOrNull() as StreamUnavailableException).reason)
+        }
+    }
+
     @Test fun accountStreamsOnlyUseAuthorizedFullFormatsForTheRequestedTrack() = runBlocking {
         val track = JSONObject("""{"id":7,"policy":"ALLOW","media":{"transcodings":[
             {"format":{"protocol":"hls"},"url":"https://api-mobile.soundcloud.com/media/7/abc/stream/hls"},
@@ -267,7 +323,7 @@ class PairedPlaylistsTest {
             assertEquals("/tracks/fetch", path)
             Result(200, """{"collection":[$track]}""")
         })
-        assertEquals(listOf("/media/7/abc/stream/hls"), source.fullStreamPaths(7))
+        assertEquals(listOf("/media/7/abc/stream/hls"), source.fullTrack(7).allowedStreamPaths())
         assertTrue(source.previewPaths(7).isEmpty())
         val base = "https://api-mobile.soundcloud.com"
         val path = "/tracks/soundcloud:tracks:7/streams/https"
@@ -276,11 +332,11 @@ class PairedPlaylistsTest {
             "$base${path.replace(":7", ":8")}", "$base${path.replace("/https", "/preview")}",
         )) {
             track.put("stream_url", invalid)
-            assertEquals(listOf("/media/7/abc/stream/hls"), source.fullStreamPaths(7))
+            assertEquals(listOf("/media/7/abc/stream/hls"), source.fullTrack(7).allowedStreamPaths())
         }
         track.put("stream_url", "$base$path")
-        assertEquals(listOf("/media/7/abc/stream/hls", path), source.fullStreamPaths(7))
-        suspend fun restriction(id: Long) = (runCatching { source.fullStreamPaths(id) }
+        assertEquals(listOf("/media/7/abc/stream/hls", path), source.fullTrack(7).allowedStreamPaths())
+        suspend fun restriction(id: Long) = (runCatching { source.fullTrack(id) }
             .exceptionOrNull() as StreamUnavailableException).reason
         assertEquals(TrackRestriction.MISSING, restriction(8))
         track.put("policy", "SNIP")

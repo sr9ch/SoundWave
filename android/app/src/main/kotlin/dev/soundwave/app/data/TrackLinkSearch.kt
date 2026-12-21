@@ -52,22 +52,39 @@ internal suspend fun resolveTrackLink(
         }
     } ?: return original.copy(restriction = original.restriction ?: TrackRestriction.MISSING)
 
+    // A compact account row can confirm full access without listing renditions.
+    // Keep the playable web track only when both responses explicitly allow it.
+    if (original.restriction == null && row.allowsFullTrackWithoutFormats()) {
+        return original.copy(isLiked = row.optBoolean("user_favorite", original.isLiked))
+    }
     val paired = parseJsonTrack(row, allowPreviews = true, keepUnavailable = true)
+    val accountRestriction = row.trackRestriction()
     val restriction = when {
         paired?.isPreview == true -> null
-        paired?.restriction != null -> paired.restriction
-        row.trackRestriction() != null -> row.trackRestriction()
-        row.allowedStreamPaths().isEmpty() -> TrackRestriction.UNSUPPORTED
-        else -> null
+        accountRestriction != null -> accountRestriction
+        // A sparse account row is not evidence that a public block has been lifted.
+        row.allowedStreamPaths().isEmpty() -> original.restriction ?: TrackRestriction.UNSUPPORTED
+        else -> paired?.restriction
     }
     return (paired ?: original).copy(permalinkUrl = link, restriction = restriction)
 }
 
+private fun JSONObject.allowsFullTrackWithoutFormats(): Boolean {
+    // Paired metadata can omit streamable entirely. An explicit playable access
+    // level also confirms permission, but a missing flag alone never does.
+    if (opt("streamable") != true && !optString("access").equals("playable", true)) return false
+    if (!allowsFullPlayback() || !isNull("stream_url")) return false
+    if (isNull("media")) return true
+    val media = optJSONObject("media") ?: return false
+    return media.isNull("transcodings") || media.optJSONArray("transcodings")?.length() == 0
+}
+
 private fun FfiTrack.linkRestriction(): TrackRestriction? = when {
+    policy == "GEO_BLOCKED" -> TrackRestriction.REGION
     policy == "BLOCK" -> TrackRestriction.BLOCKED
     isSnippet || policy == "SNIP" -> TrackRestriction.PREVIEW_ONLY
     !streamable -> TrackRestriction.BLOCKED
-    policy !in setOf("ALLOW", "MONETIZE", "AD_SUPPORTED") -> TrackRestriction.UNSUPPORTED
+    policy !in fullPolicies -> TrackRestriction.UNSUPPORTED
     transcodings.none { !it.drm && !it.snipped && !it.preset.startsWith("abr") &&
         it.protocol in setOf("progressive", "hls")
     } -> TrackRestriction.UNSUPPORTED

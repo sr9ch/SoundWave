@@ -22,8 +22,6 @@ import dev.soundwave.app.data.StreamUnavailableException
 import dev.soundwave.app.data.WebMutationClient
 import dev.soundwave.app.data.playback.AudioDspController
 import dev.soundwave.app.data.playback.AudioPlayer
-import dev.soundwave.app.data.playback.SoundCloudConnectionException
-import dev.soundwave.app.data.playback.SoundCloudSelectionException
 import dev.soundwave.app.data.looksLikeLink
 import dev.soundwave.app.data.publicTrackLink
 import dev.soundwave.app.data.playback.Media3AudioPlayer
@@ -131,7 +129,6 @@ data class SoundWaveUiState(
     val currentTrackId: String? = null,
     val queueTrackIds: List<String> = emptyList(),
     val isPlaying: Boolean = false,
-    val playingViaSoundCloud: Boolean = false,
     val positionMs: Long = 0L,
     val shuffleEnabled: Boolean = false,
     val repeatMode: RepeatMode = RepeatMode.OFF,
@@ -943,7 +940,7 @@ class SoundWaveViewModel(
     /** Preserve server order and keep a queue of excerpts separate from full tracks. */
     private fun Map<String, Track>.playableQueue(ids: List<String>, currentId: String?): List<String> {
         val preview = currentId?.let(::get)?.isPreview == true
-        return ids.filter { id -> id != currentId && get(id)?.let { it.canStartPlayback() && it.isPreview == preview } == true }
+        return ids.filter { id -> id != currentId && get(id)?.let { it.isAvailable && it.isPreview == preview } == true }
     }
 
     private fun applyCatalogSnapshot(
@@ -1139,14 +1136,10 @@ class SoundWaveViewModel(
         }
     }
 
-    private fun unavailable(trackId: String, forPlayback: Boolean = false): Boolean {
+    private fun unavailable(trackId: String): Boolean {
         val track = _uiState.value.tracksById[trackId] ?: return true
-        if (track.isAvailable || (forPlayback && track.canStartPlayback())) return false
-        if (track.restriction == TrackRestriction.UNSUPPORTED) {
-            trackNotice(track, TrackRestriction.UNSUPPORTED.label)
-        } else {
-            _uiState.update { it.copy(snackbarMessage = track.restriction?.label, trackNotice = null) }
-        }
+        if (track.isAvailable) return false
+        _uiState.update { it.copy(snackbarMessage = track.restriction?.playbackMessage, trackNotice = null) }
         return true
     }
 
@@ -1465,7 +1458,6 @@ class SoundWaveViewModel(
         val wasPrepared = hasPreparedMedia
         hasPreparedMedia = false
         if (wasPrepared) player.stop()
-        _uiState.update { it.copy(playingViaSoundCloud = false) }
         _playbackPositionMs.value = 0L
     }
 
@@ -1507,33 +1499,6 @@ class SoundWaveViewModel(
                     playResolved(requested, url)
                     return@launch
                 }
-                if (!requested.isPreview && (failure as? StreamUnavailableException)?.reason == TrackRestriction.UNSUPPORTED) {
-                    val playing = try {
-                        player.playViaSoundCloud(requested, _playbackPositionMs.value)
-                    } catch (_: SoundCloudSelectionException) {
-                        if (historyBeforeNext == null) {
-                            trackNotice(requested, "SoundCloud выбрал другую версию", stopPlayback = true)
-                            return@launch
-                        }
-                        false
-                    } catch (_: SoundCloudConnectionException) {
-                        if (historyBeforeNext == null) {
-                            trackNotice(requested, "Запустите SoundCloud и повторите", stopPlayback = true)
-                            return@launch
-                        }
-                        false
-                    }
-                    currentCoroutineContext().ensureActive()
-                    if (playing) {
-                        hasPreparedMedia = true
-                        _uiState.update {
-                            it.copy(isPlaying = true, playingViaSoundCloud = true,
-                                snackbarMessage = "Играет через SoundCloud", trackNotice = null)
-                        }
-                        onTrackStarted(requested)
-                        return@launch
-                    }
-                }
                 // Only advance an existing queue on a definitive per-track restriction.
                 // A manual selection, network loss or expired login must never scan the queue.
                 if (historyBeforeNext != null && failure is StreamUnavailableException) {
@@ -1548,7 +1513,7 @@ class SoundWaveViewModel(
                     }
                 }
                 val reason = when (failure) {
-                    is StreamUnavailableException -> failure.reason.label
+                    is StreamUnavailableException -> failure.reason.playbackMessage
                     is SoundCloudStatusException -> when (failure.status) {
                         401 -> "Войдите снова в SoundCloud"
                         403 -> "SoundCloud не разрешил воспроизведение"
@@ -1559,11 +1524,7 @@ class SoundWaveViewModel(
                     else -> null
                 }
                 val fallback = if (requested.isPreview) "Не удалось загрузить фрагмент" else "Поток недоступен для этого трека"
-                if (historyBeforeNext == null && (failure as? StreamUnavailableException)?.reason == TrackRestriction.UNSUPPORTED) {
-                    trackNotice(requested, TrackRestriction.UNSUPPORTED.label, stopPlayback = true)
-                } else {
-                    _uiState.update { it.copy(isPlaying = false, snackbarMessage = reason ?: fallback, trackNotice = null) }
-                }
+                _uiState.update { it.copy(isPlaying = false, snackbarMessage = reason ?: fallback, trackNotice = null) }
                 return@launch
             }
         }
@@ -1794,7 +1755,7 @@ class SoundWaveViewModel(
     }
 
     fun playTrack(trackId: String, queue: List<String>? = null) {
-        if (unavailable(trackId, forPlayback = true)) return
+        if (unavailable(trackId)) return
         var updatedHistory: List<String> = emptyList()
         _uiState.update { state ->
             val track = state.tracksById[trackId] ?: return@update state
@@ -1820,7 +1781,7 @@ class SoundWaveViewModel(
     }
 
     private fun playLoadedPlaylist(playlist: Playlist) {
-        val available = playlist.tracks.mapNotNull { _uiState.value.tracksById[it.id] }.filter { it.canStartPlayback() }
+        val available = playlist.tracks.mapNotNull { _uiState.value.tracksById[it.id] }.filter { it.isAvailable }
         if (available.isEmpty()) {
             _uiState.update { it.copy(snackbarMessage = "В плейлисте нет доступных треков") }
             return
@@ -1924,7 +1885,7 @@ class SoundWaveViewModel(
             _uiState.update { it.copy(isPlaying = false, positionMs = _playbackPositionMs.value) }
         } else {
             val currentId = state.currentTrackId ?: return
-            if (unavailable(currentId, forPlayback = true)) return
+            if (unavailable(currentId)) return
             if (!hasPreparedMedia) {
                 startPlayback(currentId, _playbackPositionMs.value)
             } else {
@@ -2030,7 +1991,7 @@ class SoundWaveViewModel(
             _uiState.update { it.copy(positionMs = 0L) }
             return
         }
-        val poppedHistory = state.historyTrackIds.drop(1).dropWhile { state.tracksById[it]?.canStartPlayback() != true }
+        val poppedHistory = state.historyTrackIds.drop(1).dropWhile { state.tracksById[it]?.isAvailable != true }
         val previousId = poppedHistory.firstOrNull()
         if (previousId != null) {
             _uiState.update {
@@ -2159,10 +2120,10 @@ class SoundWaveViewModel(
         }
     }
 
-    private fun trackNotice(track: Track, message: String, stopPlayback: Boolean = false) {
+    private fun trackNotice(track: Track, message: String) {
         val url = track.permalinkUrl?.takeIf { it.startsWith("https://soundcloud.com/") }
         _uiState.update {
-            it.copy(isPlaying = it.isPlaying && !stopPlayback, snackbarMessage = message, trackNotice = message to url)
+            it.copy(snackbarMessage = message, trackNotice = message to url)
         }
     }
 
@@ -2252,7 +2213,7 @@ class SoundWaveViewModel(
     }
 
     fun addToQueueNext(trackId: String) {
-        if (unavailable(trackId, forPlayback = true)) return
+        if (unavailable(trackId)) return
         queueEdited = true
         _uiState.update { state ->
             val track = state.tracksById[trackId] ?: return@update state
@@ -2378,7 +2339,7 @@ class SoundWaveViewModel(
                     _uiState.update { state ->
                         if (state.searchQuery.trim() != clean) return@update state
                         state.copy(
-                            tracksById = state.mergeTracks(results.tracks),
+                            tracksById = state.mergeTracks(results.tracks, accountSnapshot = results.accountTrackAccess),
                             artists = (state.artists + results.artists).distinctBy { it.id },
                             remoteSearchTrackIds = results.tracks.map { it.id }.distinct(),
                             remoteSearchArtists = results.artists.distinctBy { it.id },
@@ -2668,6 +2629,3 @@ class SoundWaveViewModel(
         const val SEARCH_DEBOUNCE_MS = 350L
     }
 }
-
-internal fun Track.canStartPlayback(): Boolean = isAvailable ||
-    (restriction == TrackRestriction.UNSUPPORTED && !isPreview && permalinkUrl?.let(::publicTrackLink) != null)

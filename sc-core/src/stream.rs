@@ -99,7 +99,7 @@ fn check_policy(track: &Track) -> Result<()> {
     if track.is_snippet() {
         return Err(ScError::Preview(track.id));
     }
-    if track.policy.as_deref() == Some("BLOCK") || track.streamable == Some(false) {
+    if track.blocked_by_policy() || track.streamable == Some(false) {
         return Err(ScError::NoStream(track.id));
     }
     Ok(())
@@ -163,10 +163,13 @@ mod tests {
             resolve(&sc, &track, StreamKind::Download).await,
             Err(ScError::Preview(8))
         ));
-        track.policy = Some("BLOCK".into());
-        assert!(matches!(
-            resolve(&sc, &track, StreamKind::Playback).await,
-            Err(ScError::NoStream(8))
-        ));
+        for blocked in ["BLOCK", "GEO_BLOCKED"] {
+            track.policy = Some(blocked.into());
+            assert!(!track.has_full_stream());
+            assert!(matches!(
+                resolve(&sc, &track, StreamKind::Playback).await,
+                Err(ScError::NoStream(8))
+            ));
+        }
     }
 }

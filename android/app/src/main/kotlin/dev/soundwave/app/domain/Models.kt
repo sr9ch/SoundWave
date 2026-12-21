@@ -35,10 +35,18 @@ data class AudioFormatInfo(
 
 enum class TrackRestriction(val label: String) {
     REGION("Недоступно в вашей стране"),
+    POSSIBLE_REGION("Возможны региональные ограничения"),
     BLOCKED("Недоступно в SoundCloud"),
     PREVIEW_ONLY("Доступен только фрагмент"),
     UNSUPPORTED("Нет поддерживаемого потока"),
-    MISSING("Трек недоступен"),
+    MISSING("Трек недоступен");
+
+    val playbackMessage: String
+        get() = when (this) {
+            REGION -> "Трек недоступен в вашем регионе. Обход уже в работе."
+            POSSIBLE_REGION -> "Возможны региональные ограничения. Обход уже в работе."
+            else -> label
+        }
 }
 
 data class Track(
@@ -225,6 +233,8 @@ data class SearchResults(
     val tracks: List<Track>,
     val artists: List<ArtistSummary>,
     val playlists: List<Playlist>,
+    /** A permalink was checked against the paired account, beyond the public catalog. */
+    val accountTrackAccess: Boolean = false,
 )
 
 fun formatDuration(ms: Long): String {

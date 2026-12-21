@@ -40,6 +40,7 @@ class PlaybackAndCatalogTest {
         override var listener: AudioPlayer.Listener? = null
         var media: String? = null
         var startAt = 0L
+        var startedPlaying = false
         var resumes = 0
         override fun play(
             url: String,
@@ -51,6 +52,7 @@ class PlaybackAndCatalogTest {
         ) {
             media = url
             startAt = positionMs
+            startedPlaying = playWhenReady
         }
         override fun resume() { resumes++ }
         override fun stop() {
@@ -224,7 +226,7 @@ class PlaybackAndCatalogTest {
             }
         })
         vm.playTrack("t1")
-        assertEquals(TrackRestriction.REGION.label, vm.uiState.value.snackbarMessage)
+        assertEquals(TrackRestriction.REGION.playbackMessage, vm.uiState.value.snackbarMessage)
         vm.playTrack("t2")
         assertEquals("SoundCloud не разрешил воспроизведение", vm.uiState.value.snackbarMessage)
         vm.playTrack("t3")
@@ -233,35 +235,70 @@ class PlaybackAndCatalogTest {
         assertNull(player.media)
     }
 
-    @Test fun manualUnsupportedPlaybackOffersOnlyTheRequestedSoundCloudLink() {
-        val url = "https://soundcloud.com/test/track"
+    @Test fun accountLinkCanRefreshStaleGuestAccessButPublicSearchCannot() {
+        val link = "https://soundcloud.com/test/t2"
+        val repository = object : CatalogRepository by demo {
+            override suspend fun search(query: String): SearchResults {
+                val track = demo.getAllTracks().first { it.id == "t2" }.copy(
+                    restriction = if (query == "guest") TrackRestriction.BLOCKED else null,
+                    permalinkUrl = link,
+                )
+                return SearchResults(listOf(track), emptyList(), emptyList(), accountTrackAccess = query == link)
+            }
+            override suspend fun getStreamUrl(trackId: String) = trackId
+        }
+        val vm = model(repository)
+        vm.submitSearch("guest")
+        vm.submitSearch("public")
+        assertEquals(TrackRestriction.BLOCKED, vm.uiState.value.tracksById.getValue("t2").restriction)
+        vm.submitSearch(link)
+        assertTrue(vm.uiState.value.tracksById.getValue("t2").isAvailable)
+        vm.playTrack("t2")
+        assertEquals("t2", player.media)
+    }
+
+    @Test fun playbackBlockedByTheServerStaysInSoundWave() {
+        for (restriction in listOf(TrackRestriction.UNSUPPORTED, TrackRestriction.REGION, TrackRestriction.POSSIBLE_REGION)) {
+            val vm = model(object : CatalogRepository by demo {
+                override suspend fun getAllTracks() = demo.getAllTracks().map {
+                    it.copy(permalinkUrl = "https://soundcloud.com/test/${it.id}")
+                }
+                override suspend fun getStreamUrl(trackId: String): String = throw StreamUnavailableException(restriction)
+            })
+            vm.playTrack("t1", listOf("t1", "t2"))
+            assertFalse(vm.uiState.value.isPlaying)
+            assertEquals(restriction.playbackMessage, vm.uiState.value.snackbarMessage)
+            assertNull(vm.uiState.value.snackbarTrackUrl)
+            assertNull(player.media)
+            assertEquals(listOf("t2"), vm.uiState.value.queueTrackIds)
+        }
+    }
+
+    @Test fun unavailablePermalinkCannotInterruptMusicOrReenterTheQueue() {
         val vm = model(object : CatalogRepository by demo {
             override suspend fun getAllTracks() = demo.getAllTracks().map {
-                it.copy(permalinkUrl = if (it.id == "t2") "https://soundcloud.com.example.org/test/track" else url)
+                if (it.id == "t2") it.copy(restriction = TrackRestriction.UNSUPPORTED,
+                    permalinkUrl = "https://soundcloud.com/test/t2") else it
             }
-            override suspend fun getStreamUrl(trackId: String): String {
-                if (trackId == "t3") throw java.io.IOException()
-                throw StreamUnavailableException(TrackRestriction.UNSUPPORTED)
-            }
+            override suspend fun getStreamUrl(trackId: String) = trackId
         })
-        vm.playTrack("t1")
-        assertFalse(vm.uiState.value.isPlaying)
-        assertEquals(url, vm.uiState.value.snackbarTrackUrl)
-        vm.clearSnackbar()
-        assertNull(vm.uiState.value.snackbarTrackUrl)
+        if (vm.uiState.value.autoplayRadio) vm.toggleAutoplayRadio()
+        vm.playTrack("t1", listOf("t1", "t2", "t3"))
         vm.playTrack("t2")
+        vm.addToQueueNext("t2")
+        assertEquals("t1", player.media)
+        assertEquals(listOf("t3"), vm.uiState.value.queueTrackIds)
         assertNull(vm.uiState.value.snackbarTrackUrl)
-        vm.playTrack("t1")
-        vm.playTrack("t3")
-        assertNull(vm.uiState.value.snackbarTrackUrl)
-        assertNull(player.media)
+        vm.skipNext()
+        assertEquals("t3", player.media)
+        assertTrue(player.startedPlaying)
     }
 
     @Test fun nextAndNaturalEndSkipOnlyConfirmedUnavailableTracksWithoutAddingThemToHistory() {
         for (naturalEnd in listOf(false, true)) {
             val vm = model(object : CatalogRepository by demo {
                 override suspend fun getStreamUrl(trackId: String): String = when (trackId) {
-                    "t2" -> throw StreamUnavailableException(TrackRestriction.UNSUPPORTED)
+                    "t2" -> throw StreamUnavailableException(TrackRestriction.POSSIBLE_REGION)
                     "t3" -> throw StreamUnavailableException(TrackRestriction.REGION)
                     else -> trackId
                 }
@@ -270,6 +307,7 @@ class PlaybackAndCatalogTest {
             vm.playTrack("t1", listOf("t1", "t2", "t3", "t4", "t5"))
             if (naturalEnd) player.listener!!.onEnded() else vm.skipNext()
             assertEquals("t4", player.media)
+            assertTrue(player.startedPlaying)
             assertEquals("t4", vm.uiState.value.currentTrackId)
             assertEquals(listOf("t4", "t1"), vm.uiState.value.historyTrackIds)
             assertEquals(listOf("t5"), vm.uiState.value.queueTrackIds)
@@ -504,7 +542,7 @@ class PlaybackAndCatalogTest {
         vm.playTrack("t2")
         assertEquals("t1", player.media)
         assertEquals("t1", vm.uiState.value.currentTrackId)
-        assertEquals("Недоступно в вашей стране", vm.uiState.value.snackbarMessage)
+        assertEquals("Трек недоступен в вашем регионе. Обход уже в работе.", vm.uiState.value.snackbarMessage)
         assertTrue(vm.uiState.value.libraryTracks.any { it.id == "t2" })
         vm.addToQueueNext("t2")
         assertEquals(listOf("t3"), vm.uiState.value.queueTrackIds)

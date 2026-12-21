@@ -87,6 +87,76 @@ class TrackLinkSearchTest {
         assertFalse(track.isPreview)
     }
 
+    @Test fun compactAccountMetadataKeepsTheExplicitlyAllowedWebRendition() = runBlocking {
+        val row = JSONObject("""{"id":$id,"title":"Original","policy":"ALLOW","streamable":true,"user_favorite":true}""")
+        suspend fun lookup() = checkNotNull(resolveTrackLink(link, { FfiResolved.Track(web) }, { row }))
+        val track = lookup()
+        assertTrue(track.isAvailable)
+        assertTrue(track.isLiked)
+        assertEquals(web.artist, track.artist)
+        assertEquals(link, track.permalinkUrl)
+        assertEquals(id.toString(), track.id)
+        row.put("access", "playable").put("media", JSONObject("""{"transcodings":[]}"""))
+        assertTrue(lookup().isAvailable)
+        row.remove("streamable")
+        assertTrue(lookup().isAvailable)
+        row.put("streamable", false)
+        assertFalse(lookup().isAvailable)
+        row.put("id", id + 1)
+        assertEquals(TrackRestriction.MISSING, lookup().restriction)
+    }
+
+    @Test fun compactMetadataCannotOverrideRestrictionsOrSuppliedFormats() = runBlocking {
+        fun allowed() = JSONObject("""{"id":$id,"title":"Original","policy":"ALLOW","streamable":true}""")
+        suspend fun lookup(row: JSONObject, result: FfiTrack = web) =
+            checkNotNull(resolveTrackLink(link, { FfiResolved.Track(result) }, { row }))
+        for (row in listOf(
+            allowed().put("access", "blocked"), allowed().put("access", "preview"),
+            allowed().put("streamable", false), allowed().put("policy", "BLOCK"),
+            allowed().put("policy", "SNIP"), allowed().put("geo_blocked", true),
+            allowed().put("snipped", true), allowed().put("blocked", true),
+            allowed().put("media", JSONObject("""{"transcodings":[{"format":{"protocol":"encrypted-hls"}}]}""")),
+        )) assertFalse(lookup(row).isAvailable)
+        assertFalse(lookup(allowed(), web.copy(streamable = false)).isAvailable)
+        assertFalse(lookup(allowed(), web.copy(isSnippet = true)).isAvailable)
+        assertFalse(lookup(allowed(), web.copy(transcodings = emptyList())).isAvailable)
+    }
+
+    @Test fun onlyAnAuthorizedAccountFormatCanReplaceAPublicBlock() = runBlocking {
+        val blocked = web.copy(policy = "BLOCK", streamable = true, transcodings = emptyList())
+        val row = JSONObject("""{"id":$id,"title":"Original","policy":"MONETIZE","streamable":true}""")
+        suspend fun lookup() = checkNotNull(resolveTrackLink(link, { FfiResolved.Track(blocked) }, { row }))
+        val guest = checkNotNull(resolveTrackLink(link, { FfiResolved.Track(blocked) }))
+        val geo = checkNotNull(resolveTrackLink(link, { FfiResolved.Track(blocked.copy(policy = "GEO_BLOCKED")) }))
+        assertEquals(TrackRestriction.REGION, geo.restriction)
+        assertEquals(TrackRestriction.BLOCKED, guest.restriction)
+        assertFalse(guest.isAvailable)
+        assertEquals(TrackRestriction.BLOCKED, lookup().restriction)
+        row.put("media", JSONObject("""{"transcodings":[{"format":{"protocol":"hls"},
+            "url":"https://api-mobile.soundcloud.com/media/$id/abc/stream/hls"}]}"""))
+        assertTrue(lookup().isAvailable)
+        row.put("access", "blocked")
+        assertEquals(TrackRestriction.BLOCKED, lookup().restriction)
+        assertFalse(lookup().isAvailable)
+        row.put("access", "preview")
+        assertEquals(TrackRestriction.PREVIEW_ONLY, lookup().restriction)
+    }
+
+    @Test fun accountMaySupplyAStreamCollectionInsteadOfIndividualFormats() = runBlocking {
+        val blocked = web.copy(policy = "BLOCK", transcodings = emptyList())
+        val collection = "https://api-mobile.soundcloud.com/tracks/soundcloud:tracks:$id/streams"
+        val row = JSONObject("""{"urn":"soundcloud:tracks:$id","title":"Original","access":"playable",
+            "stream_url":"$collection","media":{"transcodings":[{"format":{"protocol":"encrypted-hls"}}]}}""")
+        suspend fun lookup() = checkNotNull(resolveTrackLink(link, { FfiResolved.Track(blocked) }, { row }))
+        assertTrue(lookup().isAvailable)
+        row.put("stream_url", "$collection/https")
+        assertTrue(lookup().isAvailable)
+        row.put("access", "blocked")
+        assertEquals(TrackRestriction.BLOCKED, lookup().restriction)
+        row.put("access", "playable").put("stream_url", collection.replace(id.toString(), "12"))
+        assertFalse(lookup().isAvailable)
+    }
+
     @Test fun accountRestrictionsAndExplicitPreviewAreRespected() = runBlocking {
         suspend fun lookup(row: JSONObject) =
             checkNotNull(resolveTrackLink(link, { FfiResolved.Track(web) }, { row }))

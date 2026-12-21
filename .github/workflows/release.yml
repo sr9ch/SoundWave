@@ -84,7 +84,7 @@ jobs:
           umask 077
           printf '%s' "$KEYSTORE_B64" | base64 --decode > "${RUNNER_TEMP}/release.keystore"
 
-      - name: Run Android tests and build standard APK, AAB and optional automatic return APK
+      - name: Run Android tests and build release APK and AAB
         working-directory: android
         env:
           SOUNDWAVE_KEYSTORE_PATH: ${{ runner.temp }}/release.keystore
@@ -95,12 +95,9 @@ jobs:
           # Code 4 was used for local builds after v1.0.0 (code 3).
           version_args=(-PversionName="${{ steps.meta.outputs.version }}" -PversionCode="$((GITHUB_RUN_NUMBER + 1))")
           ./gradlew testDebugUnitTest lintDebug assembleRelease bundleRelease "${version_args[@]}" --no-daemon
-          # Both variants share an output directory. Preserve the standard updater assets first.
           mkdir -p ../dist
           cp app/build/outputs/apk/release/app-release.apk "../dist/SoundWave-${{ steps.meta.outputs.tag }}.apk"
           cp app/build/outputs/bundle/release/app-release.aab "../dist/SoundWave-${{ steps.meta.outputs.tag }}.aab"
-          ./gradlew assembleRelease -PsoundwaveAutoReturn=true "${version_args[@]}" --no-daemon
-          cp app/build/outputs/apk/release/app-release.apk "../dist/SoundWave-${{ steps.meta.outputs.tag }}-auto-return.apk"
 
       - name: Package release assets and checksums
         shell: bash

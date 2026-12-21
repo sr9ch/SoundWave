@@ -1045,6 +1045,22 @@ mod tests {
     }
 
     #[test]
+    fn link_result_preserves_regional_policy() {
+        let client = ScClient::new().unwrap();
+        let track = Track {
+            id: 42,
+            title: "Track".into(),
+            policy: Some("GEO_BLOCKED".into()),
+            streamable: Some(false),
+            ..Default::default()
+        };
+        assert!(!playable(&track));
+        let mapped = client.map_track(&track);
+        assert_eq!(mapped.policy.as_deref(), Some("GEO_BLOCKED"));
+        assert!(!mapped.streamable);
+    }
+
+    #[test]
     fn ordinary_streams_remain_playable_in_mixed_catalog_entries() {
         let mut track: Track = serde_json::from_str(r#"{"id":42,"title":"Title","media":{"transcodings":[{"url":"https://example.org/encrypted-hls"},{"url":"https://example.org/progressive"}]}}"#).unwrap();
         assert!(playable(&track));

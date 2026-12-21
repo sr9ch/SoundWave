@@ -18,6 +18,7 @@ private val regularUrn = Regex("soundcloud:playlists:[1-9][0-9]*")
 private val systemId = Regex("soundcloud:system-playlists:[A-Za-z0-9._:-]+")
 private val previewRoute = Regex("/media/[^/]+/[^/]+/preview/(progressive|hls)")
 private val fullRoute = Regex("/media/[^/]+/[^/]+/stream/(progressive|hls)")
+internal val fullPolicies = setOf("ALLOW", "MONETIZE", "AD_SUPPORTED")
 private val streamParameters = setOf("client_id", "app_version", "app_locale", "format")
 private fun HttpUrl.mediaPath() = encodedPath + (encodedQuery?.let { "?$it" } ?: "")
 
@@ -27,19 +28,25 @@ internal class StreamUnavailableException(val reason: TrackRestriction) : Except
 internal fun JSONObject.previewPaths(): List<String> =
     if (trackRestriction() == TrackRestriction.PREVIEW_ONLY) mediaPaths(preview = true) else emptyList()
 
+internal fun JSONObject.allowsFullPlayback(): Boolean {
+    if (trackRestriction() != null) return false
+    val playable = optString("access").equals("playable", ignoreCase = true)
+    if (!isNull("access") && !playable) return false
+    return if (isNull("policy")) playable else optString("policy").uppercase() in fullPolicies
+}
+
 internal fun JSONObject.allowedStreamPaths(): List<String> {
     val id = trackId() ?: return emptyList()
-    if (trackRestriction() != null || optString("policy").uppercase() !in setOf("ALLOW", "MONETIZE", "AD_SUPPORTED")) {
-        return emptyList()
-    }
+    if (!allowsFullPlayback()) return emptyList()
     val formats = mediaPaths(preview = false)
     // Some responses also advertise a track-level stream. Only follow the exact
     // account endpoint supplied for this track, after trying individual formats.
     val stream = optString("stream_url").toHttpUrlOrNull() ?: return formats
+    val segments = listOf("tracks", "soundcloud:tracks:$id", "streams")
     if (!stream.isHttps || stream.host != "api-mobile.soundcloud.com" ||
         stream.port != 443 || stream.username.isNotEmpty() || stream.password.isNotEmpty() ||
         stream.fragment != null || !streamParameters.containsAll(stream.queryParameterNames) ||
-        stream.pathSegments != listOf("tracks", "soundcloud:tracks:$id", "streams", "https")
+        (stream.pathSegments != segments && stream.pathSegments != segments + "https")
     ) return formats
     return formats + stream.mediaPath()
 }
@@ -55,8 +62,17 @@ private fun JSONObject.mediaPaths(preview: Boolean): List<String> {
             !route.matches(url.encodedPath) ||
             item.optJSONObject("format")?.optString("protocol") != url.pathSegments.last()
         ) return@mapNotNull null
-        url.mediaPath()
-    }.distinct().sortedBy { it.substringBefore('?').endsWith("/hls") }
+        // The API can still list MP3 renditions whose media endpoints return 404.
+        // Prefer the supplied AAC playlist. Keep other formats as fallbacks.
+        val preset = item.optString("preset")
+        val priority = when {
+            url.pathSegments.last() != "hls" -> 3
+            preset.startsWith("aac_160", ignoreCase = true) -> 0
+            preset.startsWith("aac", ignoreCase = true) -> 1
+            else -> 2
+        }
+        priority to url.mediaPath()
+    }.sortedBy { it.first }.map { it.second }.distinct()
 }
 
 internal fun JSONObject.playlistId(): String? {
@@ -232,10 +248,22 @@ internal class PairedPlaylists(
 
     suspend fun previewPaths(id: Long): List<String> = mobileTrack(id)?.previewPaths().orEmpty()
 
-    suspend fun fullStreamPaths(id: Long): List<String> {
+    suspend fun fullTrack(id: Long): JSONObject {
         val track = mobileTrack(id) ?: throw StreamUnavailableException(TrackRestriction.MISSING)
         track.trackRestriction()?.let { throw StreamUnavailableException(it) }
-        return track.allowedStreamPaths()
+        return track
+    }
+
+    suspend fun fullStreamUrl(id: Long, fetch: suspend (String) -> String?): String? {
+        val track = fullTrack(id)
+        val formats = track.optJSONObject("media")?.optJSONArray("transcodings")
+        val hasProtectedAudio = formats != null && (0 until formats.length()).any { i ->
+            val item = formats.optJSONObject(i) ?: return@any false
+            val protocol = item.optJSONObject("format")?.optString("protocol").orEmpty()
+            !item.optBoolean("snipped") && (protocol.startsWith("ctr-") ||
+                protocol.startsWith("cbc-") || protocol == "encrypted-hls")
+        }
+        return resolveMobileMediaUrl(track.allowedStreamPaths(), hasProtectedAudio, fetch)
     }
 
     // Rebuild pagination on the original resource. Never forward a supplied URL, client ID,
@@ -349,7 +377,7 @@ internal class PairedPlaylists(
         for (i in 0 until tracks.length()) {
             val track = tracks.optJSONObject(i) ?: continue
             if (!track.isNull("title") && track.optString("title").isNotBlank()) continue
-            if (track.isRestrictedTrack()) continue
+            if (track.trackRestriction() != null) continue
             val id = track.trackId() ?: continue
             slots.getOrPut(id) { mutableListOf() }.add(i)
         }

@@ -83,6 +83,19 @@ class PlaybackService : MediaSessionService() {
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
                 AudioDspController.attach(audioSessionId, replayGainProcessor)
             }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                val session = mediaSession ?: return
+                // A widget can stay connected through a pause or the end of the queue.
+                for (controller in session.connectedControllers) {
+                    if (controller.uid == applicationInfo.uid || controller.isTrusted) continue
+                    session.setAvailableCommands(
+                        controller,
+                        MediaSession.ConnectionResult.DEFAULT_UNTRUSTED_SESSION_COMMANDS,
+                        widgetPlayerCommands(isPlaying),
+                    )
+                }
+            }
         })
 
         val sessionPlayer = QueueForwardingPlayer(rawPlayer, mainHandler)
@@ -111,7 +124,7 @@ class PlaybackService : MediaSessionService() {
                     if (!ownController && !controller.isTrusted) {
                         return MediaSession.ConnectionResult.accept(
                             MediaSession.ConnectionResult.DEFAULT_UNTRUSTED_SESSION_COMMANDS,
-                            MediaSession.ConnectionResult.DEFAULT_UNTRUSTED_PLAYER_COMMANDS,
+                            widgetPlayerCommands(session.player.isPlaying),
                         )
                     }
                     val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS
@@ -128,10 +141,7 @@ class PlaybackService : MediaSessionService() {
                                 remove(Player.COMMAND_CHANGE_MEDIA_ITEMS)
                             }
                         }
-                        .add(Player.COMMAND_SEEK_TO_NEXT)
-                        .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
-                        .add(Player.COMMAND_SEEK_TO_PREVIOUS)
-                        .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+                        .addQueueNavigation()
                         .build()
                     return MediaSession.ConnectionResult.accept(sessionCommands, playerCommands)
                 }
@@ -219,6 +229,21 @@ class PlaybackService : MediaSessionService() {
     }
 }
 
+// Skip starts playback in our queue. An external widget must not be able to
+// wake an idle player, replace the stream, or invoke account actions.
+@UnstableApi
+internal fun widgetPlayerCommands(isPlaying: Boolean): Player.Commands {
+    val readOnly = MediaSession.ConnectionResult.DEFAULT_UNTRUSTED_PLAYER_COMMANDS
+    return if (isPlaying) readOnly.buildUpon().addQueueNavigation().build() else readOnly
+}
+
+@UnstableApi
+private fun Player.Commands.Builder.addQueueNavigation() =
+    add(Player.COMMAND_SEEK_TO_NEXT)
+        .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+        .add(Player.COMMAND_SEEK_TO_PREVIOUS)
+        .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+
 @UnstableApi
 private class QueueForwardingPlayer(
     player: Player,
@@ -228,10 +253,7 @@ private class QueueForwardingPlayer(
     override fun getAvailableCommands(): Player.Commands =
         super.getAvailableCommands()
             .buildUpon()
-            .add(COMMAND_SEEK_TO_NEXT)
-            .add(COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
-            .add(COMMAND_SEEK_TO_PREVIOUS)
-            .add(COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+            .addQueueNavigation()
             .build()
 
     override fun isCommandAvailable(command: Int): Boolean =

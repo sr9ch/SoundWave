@@ -63,6 +63,7 @@ fun PlaylistScreen(
     onQueueNext: (String) -> Unit,
     modifier: Modifier = Modifier,
     isLoading: Boolean = false,
+    onTogglePlaylistPlayback: (() -> Unit)? = null,
 ) {
     val tracks = playlist.tracks
     val previewCount = remember(tracks) { tracks.count { it.isPreview } }
@@ -154,12 +155,15 @@ fun PlaylistScreen(
                         Spacer(Modifier.size(12.dp))
                         CollectionPlayButton(
                             contentDescription = when {
+                                onTogglePlaylistPlayback != null && isPlaying -> "Приостановить трек плейлиста"
+                                onTogglePlaylistPlayback != null -> "Продолжить трек плейлиста"
                                 previewCount == 0 -> "Слушать"
                                 fullCount > 0 -> "Слушать только полные треки"
                                 previewCount == 1 -> "Слушать фрагмент"
                                 else -> "Слушать фрагменты"
                             },
-                            onClick = onPlayAll,
+                            isPlaying = onTogglePlaylistPlayback != null && isPlaying,
+                            onClick = onTogglePlaylistPlayback ?: onPlayAll,
                         )
                     }
                 }

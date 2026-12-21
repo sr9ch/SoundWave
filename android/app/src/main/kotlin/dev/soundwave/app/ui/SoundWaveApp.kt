@@ -582,6 +582,11 @@ fun SoundWaveContent(
         }
         }
 
+        // A preselected home track has no playback to pause or resume yet.
+        val startedTrack = state.currentTrack?.takeIf {
+            state.isPlaying || state.positionMs > 0L || state.historyTrackIds.firstOrNull() == it.id
+        }
+
         // Keep last visible Artist / Playlist during exit animation using a non-snapshot holder
         // so composition never writes to MutableState.
         val lastArtistHolder = remember { LastValueHolder(state.selectedArtist) }
@@ -595,11 +600,8 @@ fun SoundWaveContent(
                 fadeOut(MotionTokens.easeOutTween(180)),
         ) {
             lastArtistHolder.value?.let { artist ->
-                // The home screen also preselects a track before the first playback.
-                val current = state.currentTrack
-                val controlsCurrent = current != null &&
-                    (state.isPlaying || state.positionMs > 0L || state.historyTrackIds.firstOrNull() == current.id) &&
-                    (current.artistId == artist.id || state.artistTracks.any { it.id == current.id })
+                val controlsCurrent = startedTrack != null &&
+                    (startedTrack.artistId == artist.id || state.artistTracks.any { it.id == startedTrack.id })
                 Column(Modifier.fillMaxSize().background(BgCanvas).navigationBarsPadding()) {
                     ArtistScreen(
                         modifier = Modifier.weight(1f),
@@ -635,6 +637,7 @@ fun SoundWaveContent(
                 fadeOut(MotionTokens.easeOutTween(180)),
         ) {
             lastPlaylistHolder.value?.let { playlist ->
+                val controlsCurrent = startedTrack != null && playlist.tracks.any { it.id == startedTrack.id }
                 Column(Modifier.fillMaxSize().background(BgCanvas).navigationBarsPadding()) {
                     PlaylistScreen(
                         modifier = Modifier.weight(1f),
@@ -643,6 +646,7 @@ fun SoundWaveContent(
                         isPlaying = state.isPlaying,
                         onBack = onClosePlaylist,
                         onPlayAll = { onPlayPlaylist(playlist.id) },
+                        onTogglePlaylistPlayback = onTogglePlayPause.takeIf { controlsCurrent },
                         onPlayTrack = onPlayTrack,
                         onToggleLike = onToggleLike,
                         onQueueNext = onQueueNext,
