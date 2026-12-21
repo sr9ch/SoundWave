@@ -179,6 +179,8 @@ fun HomeScreen(
                     }
                     if (chart != null && chart.trackIds == null) {
                         LinearProgressIndicator(Modifier.fillMaxWidth())
+                        // Keep the genre selector in place while replacing the previous list.
+                        Spacer(Modifier.fillParentMaxHeight())
                     } else if (tracks.isEmpty()) {
                         TextButton(onClick = { if (chart == null) onRefresh() else onChartGenre(chart.genre) }) {
                             Text("Чарт недоступен. Повторить")

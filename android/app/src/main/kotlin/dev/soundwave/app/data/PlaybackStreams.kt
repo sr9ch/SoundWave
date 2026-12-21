@@ -1,0 +1,58 @@
+package dev.soundwave.app.data
+
+import dev.soundwave.app.domain.TrackRestriction
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import uniffi.sc_ffi.FfiException
+import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
+
+/** In-memory URLs for one login only. Never share signed media URLs across pairings. */
+internal class PlaybackStreams(
+    private val now: () -> Long = System::currentTimeMillis,
+) {
+    private data class Entry(val url: String, val expiresAt: Long)
+    private val urls = ConcurrentHashMap<ULong, Entry>()
+
+    suspend fun resolve(
+        id: ULong,
+        web: suspend () -> String,
+        account: (suspend () -> String?)?,
+    ): String {
+        val start = now()
+        urls[id]?.takeIf { it.expiresAt > start }?.let { return it.url }
+        val url = try {
+            web().takeIf(String::isNotBlank) ?: throw FfiException.NoStream(id)
+        } catch (e: FfiException) {
+            val reason = when (e) {
+                is FfiException.NoStream, is FfiException.Drm -> TrackRestriction.UNSUPPORTED
+                is FfiException.Preview -> TrackRestriction.PREVIEW_ONLY
+                is FfiException.Auth -> throw SoundCloudStatusException(401)
+                is FfiException.Network -> throw IOException("SoundCloud unavailable", e)
+                is FfiException.Api -> when (val status = e.status.toInt()) {
+                    403 -> if (account == null) throw SoundCloudStatusException(status) else TrackRestriction.BLOCKED
+                    404, 410 -> TrackRestriction.MISSING
+                    else -> throw SoundCloudStatusException(status)
+                }
+                else -> throw e
+            }
+            // A public listing may be preview-only or protected while the paired account
+            // has a separate, explicitly authorized progressive or HLS rendition.
+            currentCoroutineContext().ensureActive()
+            val pairedUrl = try {
+                account?.invoke()
+            } catch (failure: SoundCloudStatusException) {
+                // SoundCloud can list a rendition whose media endpoint is already gone.
+                // Only treat it as unavailable once the account has exhausted all formats.
+                if (failure.status != 404 && failure.status != 410) throw failure
+                null
+            }
+            currentCoroutineContext().ensureActive()
+            pairedUrl?.takeIf(String::isNotBlank) ?: throw StreamUnavailableException(reason)
+        }
+        currentCoroutineContext().ensureActive()
+        urls.entries.removeIf { it.value.expiresAt <= start }
+        urls[id] = Entry(url, start + if (account == null) 600_000L else 120_000L)
+        return url
+    }
+}

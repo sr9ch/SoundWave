@@ -16,7 +16,8 @@ internal typealias CollectionPost = suspend (String, String) -> WebMutationClien
 // A read-only delta against an empty snapshot gives the whole library, not just public likes.
 // A cursor is data in the next POST body, never a URL to send the account credentials to.
 internal suspend fun likedUrns(kind: String, post: CollectionPost): List<String> {
-    val likes = linkedMapOf<String, Long?>()
+    val likes = linkedSetOf<String>()
+    val changedAt = mutableMapOf<String, Long>()
     val body = JSONObject().put("snapshot", JSONObject().put("likes", JSONObject().put(kind, JSONArray())))
     val visited = mutableSetOf<String>()
     var route = "/you/update_collections/v2"
@@ -36,11 +37,20 @@ internal suspend fun likedUrns(kind: String, post: CollectionPost): List<String>
         for (i in 0 until changes.length()) {
             val change = changes.getJSONObject(i)
             val urn = change.getString("target_urn")
-            when (change.getString("action").uppercase()) {
-                "ADD" -> likes[urn] = change.likedAt()
-                "REMOVE" -> likes.remove(urn)
+            val add = when (change.getString("action").uppercase()) {
+                "ADD" -> true
+                "REMOVE" -> false
                 else -> throw JSONException("Unknown collection change")
             }
+            if (kind == "tracks") {
+                // Overlapping pages can contain an older ADD after a REMOVE, or vice versa.
+                // Retain the timestamp even when the most recent action removed the track.
+                val date = change.likedAt()
+                val previous = changedAt[urn]
+                if (date != null && previous != null && date < previous) continue
+                if (date != null) changedAt[urn] = date else changedAt.remove(urn)
+            }
+            if (add) likes.add(urn) else likes.remove(urn)
         }
         if (page.isNull("cursor")) break
         val cursors = page.getJSONObject("cursor")
@@ -49,19 +59,27 @@ internal suspend fun likedUrns(kind: String, post: CollectionPost): List<String>
         if (!visited.add(next.toString())) throw JSONException("Repeated collection cursor")
         body.put("cursor", JSONObject().put(kind, next))
     }
-    // Never use the track upload date or the order of the metadata response as the like date.
-    if (kind != "tracks" || likes.values.any { it == null }) return likes.keys.toList()
-    return likes.keys.sortedByDescending(likes::get)
+    if (changedAt.isEmpty()) return likes.toList()
+    // Keep undated rows in their original slots without losing newest-first order for the rest.
+    val dated = likes.filter(changedAt::containsKey).sortedByDescending(changedAt::get).iterator()
+    return likes.map { if (it in changedAt) dated.next() else it }
 }
 
 private fun JSONObject.likedAt(): Long? {
-    val date = optString("created_at").ifBlank { optString("timestamp") }
-    if (date.isBlank()) return null
-    return date.toLongOrNull() ?: try {
-        Instant.parse(date).toEpochMilli()
-    } catch (_: DateTimeParseException) {
-        null
+    for (field in listOf("created_at", "timestamp")) {
+        if (isNull(field)) continue
+        val date = optString(field).trim()
+        date.toLongOrNull()?.let {
+            // Compare Unix seconds with millisecond and ISO-8601 timestamps.
+            return if (it in 1_000_000_000L..9_999_999_999L) it * 1_000L else it
+        }
+        try {
+            return Instant.parse(date).toEpochMilli()
+        } catch (_: DateTimeParseException) {
+            // A malformed created_at can still have a valid timestamp.
+        }
     }
+    return null
 }
 
 internal suspend fun fetchMobileTracks(ids: List<Long>, post: CollectionPost): JSONArray {

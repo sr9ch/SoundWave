@@ -66,6 +66,8 @@ class SoundWaveDeviceTest {
                     state = ui,
                     onSelectTab = vm::selectTab,
                     onPlayTrack = vm::playTrack,
+                    onTogglePlayPause = vm::togglePlayPause,
+                    onSkipNext = vm::skipNext,
                     onSeekFraction = { fraction ->
                         seekFractions.add(fraction)
                         vm.seekToFraction(fraction)
@@ -210,6 +212,31 @@ class SoundWaveDeviceTest {
     }
 
     @Test
+    fun playlistRowStartsPlaybackWithControlsBelowTheScrollableList() {
+        compose.runOnIdle {
+            if (state.autoplayRadio) model.toggleAutoplayRadio()
+            model.openPlaylist("repeated")
+        }
+        val list = compose.onNode(hasScrollToIndexAction())
+        list.performScrollToIndex(2)
+        compose.onNodeWithText(state.tracksById.getValue("t3").title)
+            .assertIsDisplayed().performTouchInput { click() }
+        compose.runOnIdle { assertEquals("t3", state.currentTrackId) }
+
+        list.performScrollToIndex(4)
+        val pause = compose.onNodeWithContentDescription("Пауза").assertIsDisplayed()
+        assertTrue(list.fetchSemanticsNode().boundsInRoot.bottom <= pause.fetchSemanticsNode().boundsInRoot.top)
+        pause.performTouchInput { click() }
+        compose.onNodeWithContentDescription("Играть").assertIsDisplayed().performTouchInput { click() }
+        compose.onNodeWithContentDescription("Следующий трек").assertIsDisplayed().performTouchInput { click() }
+        compose.runOnIdle {
+            assertEquals("repeated", state.selectedPlaylistId)
+            assertEquals("t2", state.currentTrackId)
+            assertTrue(state.isPlaying)
+        }
+    }
+
+    @Test
     fun playlistMiniPlayerExpandsAndReturnsToTheSamePlaylist() {
         compose.runOnIdle {
             model.openPlaylist("repeated")
@@ -220,6 +247,44 @@ class SoundWaveDeviceTest {
         compose.onNodeWithContentDescription("Свернуть плеер").assertIsDisplayed().performClick()
         compose.onNodeWithContentDescription("Следующий трек").assertIsDisplayed()
         compose.runOnIdle { assertEquals("repeated", state.selectedPlaylistId) }
+    }
+
+    @Test
+    fun artistControlsPauseAndResumeTheSelectedTrackWithoutRestartingTheList() {
+        compose.runOnIdle {
+            if (state.autoplayRadio) model.toggleAutoplayRadio()
+            model.openArtist("a1")
+        }
+        compose.waitUntil(timeoutMillis = 5_000) { !state.isArtistLoading && state.artistTracks.size == 3 }
+        val list = compose.onNode(hasScrollToIndexAction())
+        // The profile header and the tracks section title precede the three rows.
+        list.performScrollToIndex(3)
+        compose.onNodeWithText(state.artistTracks[1].title).assertIsDisplayed().performTouchInput { click() }
+        compose.onNodeWithContentDescription("Следующий трек").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Пауза").assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals("t3", state.currentTrackId)
+            assertTrue(state.isPlaying)
+            model.seekTo(12_000L)
+        }
+
+        list.performScrollToIndex(0)
+        tapIcon("Приостановить трек артиста")
+        compose.onNodeWithContentDescription("Играть").assertIsDisplayed()
+        compose.runOnIdle {
+            assertFalse(state.isPlaying)
+            assertEquals("t3", state.currentTrackId)
+            assertEquals(12_000L, state.positionMs)
+        }
+        tapIcon("Продолжить трек артиста")
+        compose.onNodeWithContentDescription("Пауза").assertIsDisplayed()
+        compose.runOnIdle {
+            assertTrue(state.isPlaying)
+            assertEquals("a1", state.selectedArtist?.id)
+            assertEquals("t3", state.currentTrackId)
+            assertEquals(12_000L, state.positionMs)
+            assertEquals(listOf("t4"), state.queueTrackIds)
+        }
     }
 
     @Test
@@ -278,6 +343,7 @@ class SoundWaveDeviceTest {
     ) : CatalogRepository by demo, DeviceFavorites {
         override val accountId = "42"
         override suspend fun restoreSession() = "demo"
+        override suspend fun getStreamUrl(trackId: String) = "memory://$trackId"
 
         override suspend fun getAllTracks() = demo.getAllTracks().map {
             it.copy(
@@ -285,6 +351,14 @@ class SoundWaveDeviceTest {
                 isReposted = false,
                 durationMs = if (it.id == "t10") 0L else it.durationMs,
             )
+        }
+
+        override suspend fun getArtistTracks(artistId: String): List<Track> {
+            if (artistId != "a1") return emptyList()
+            val tracks = getAllTracks().associateBy { it.id }
+            return listOf("t2", "t3", "t4").map { id ->
+                tracks.getValue(id).copy(artistId = artistId, artist = "KROWN", artistHandle = "@krown_audio")
+            }
         }
 
         override suspend fun getPlaylists(): List<Playlist> {

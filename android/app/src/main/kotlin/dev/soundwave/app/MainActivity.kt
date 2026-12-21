@@ -14,6 +14,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.core.content.ContextCompat
 import dev.soundwave.app.data.WebMutationClient
+import dev.soundwave.app.data.playback.SoundCloudHandoff
 import dev.soundwave.app.playback.PlaybackCommandBridge
 import dev.soundwave.app.ui.SoundWaveApp
 import dev.soundwave.app.ui.theme.SoundWaveTheme
@@ -57,6 +58,16 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        SoundCloudHandoff.resumed(this)
+    }
+
+    override fun onPause() {
+        SoundCloudHandoff.paused(this)
+        super.onPause()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {

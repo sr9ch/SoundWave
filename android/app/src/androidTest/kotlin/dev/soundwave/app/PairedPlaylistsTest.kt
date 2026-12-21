@@ -1,7 +1,10 @@
 package dev.soundwave.app
 
+import dev.soundwave.app.data.allowedStreamPaths
+import dev.soundwave.app.data.mobileRequestUrl
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.soundwave.app.data.PairedPlaylists
+import dev.soundwave.app.data.mediaTarget
 import dev.soundwave.app.data.previewPaths
 import dev.soundwave.app.data.StreamUnavailableException
 import dev.soundwave.app.domain.TrackRestriction
@@ -220,6 +223,38 @@ class PairedPlaylistsTest {
         assertTrue(JSONObject(track.replace("/preview/", "/stream/")).previewPaths().isEmpty())
     }
 
+    @Test fun modernAudioTargetsStayOnTheMediaCdnAndSeparateFromPreviews() {
+        val cdn = "https://playback.media-streaming.soundcloud.cloud"
+        val low = "$cdn/96/playlist.m3u8"
+        val high = "$cdn/160/playlist.m3u8?x=3"
+        val rows = JSONObject().put("hls_aac_160_url", high).put("hls_aac_96_url", low)
+        assertEquals(high, rows.mediaTarget(false).toString())
+        assertEquals(null, rows.mediaTarget(true))
+        rows.put("hls_aac_160_url", "$cdn.example.org/path")
+        assertEquals(low, rows.mediaTarget(false).toString())
+        rows.put("hls_aac_96_url", "http://cf-media.sndcdn.com/untrusted")
+        rows.put("preview_mp3_128_url", "https://cf-preview-media.sndcdn.com/clip")
+        assertEquals(null, rows.mediaTarget(false))
+        val clip = "https://cf-preview-media.sndcdn.com/clip"
+        assertEquals(clip, rows.put("url", clip).mediaTarget(true).toString())
+    }
+
+    @Test fun streamRequestsKeepEncodedParametersAndIncludeOneClientId() {
+        val base = "https://api-mobile.soundcloud.com"
+        val path = "/tracks/soundcloud:tracks:7/streams/https"
+        val track = JSONObject().put("id", 7).put("policy", "ALLOW")
+            .put("stream_url", "$base$path?format=json&app_version=123&app_locale=en%2DUS&client_id=")
+        val target = mobileRequestUrl(base, track.allowedStreamPaths().single(), "test")
+        assertEquals(path, target.encodedPath)
+        assertEquals("format=json&app_version=123&app_locale=en%2DUS&client_id=test", target.encodedQuery)
+        val media = mobileRequestUrl(base, "/media/7/a/stream/hls?other_client_id=x&quality=hi%2Blow", "test")
+        assertEquals("other_client_id=x&quality=hi%2Blow&client_id=test", media.encodedQuery)
+        assertEquals(listOf("test"), mobileRequestUrl(base, "$path?client_id=x&client_id=y", "test")
+            .queryParameterValues("client_id"))
+        track.put("stream_url", "$base$path?format=json&token=bad")
+        assertTrue(track.allowedStreamPaths().isEmpty())
+    }
+
     @Test fun accountStreamsOnlyUseAuthorizedFullFormatsForTheRequestedTrack() = runBlocking {
         val track = JSONObject("""{"id":7,"policy":"ALLOW","media":{"transcodings":[
             {"format":{"protocol":"hls"},"url":"https://api-mobile.soundcloud.com/media/7/abc/stream/hls"},
@@ -234,6 +269,17 @@ class PairedPlaylistsTest {
         })
         assertEquals(listOf("/media/7/abc/stream/hls"), source.fullStreamPaths(7))
         assertTrue(source.previewPaths(7).isEmpty())
+        val base = "https://api-mobile.soundcloud.com"
+        val path = "/tracks/soundcloud:tracks:7/streams/https"
+        for (invalid in listOf(
+            "https://example.org$path", "$base$path?token=bad", "$base$path/extra",
+            "$base${path.replace(":7", ":8")}", "$base${path.replace("/https", "/preview")}",
+        )) {
+            track.put("stream_url", invalid)
+            assertEquals(listOf("/media/7/abc/stream/hls"), source.fullStreamPaths(7))
+        }
+        track.put("stream_url", "$base$path")
+        assertEquals(listOf("/media/7/abc/stream/hls", path), source.fullStreamPaths(7))
         suspend fun restriction(id: Long) = (runCatching { source.fullStreamPaths(id) }
             .exceptionOrNull() as StreamUnavailableException).reason
         assertEquals(TrackRestriction.MISSING, restriction(8))
@@ -243,6 +289,29 @@ class PairedPlaylistsTest {
         assertEquals(TrackRestriction.BLOCKED, restriction(7))
         track.put("policy", "ALLOW").put("geo_blocked", true)
         assertEquals(TrackRestriction.REGION, restriction(7))
+    }
+
+    @Test fun genrePlaylistReadsAccountRankingInOrderAcrossPages() = runBlocking {
+        val urn = "soundcloud:system-playlists:trending-by-genre:hip-hop"
+        val source = paired(get = { path ->
+            when (path) {
+                "/playlists/$urn/info" -> Result(200, """{"playlist":{"urn":"$urn"},"tracks":{
+                    "collection":[{"urn":"soundcloud:tracks:9"},{"id":4,"policy":"SNIP"}],
+                    "_links":{"next":{"href":"?cursor=two"}}}}""")
+                "/playlists/$urn/tracks?cursor=two" -> Result(200, """{"collection":[{"id":4},{"id":1}]}""")
+                else -> error("Unexpected path")
+            }
+        })
+        assertEquals(listOf(9L, 4L, 1L), source.chartIds("hip-hop", 3))
+        assertEquals(null, source.chartIds("bad/path", 3))
+        assertEquals(null, paired(get = { Result(404, "") }).chartIds("hip-hop", 3))
+        assertEquals(null, paired(get = { Result(200, """{"playlist":{"id":10}}""") }).chartIds("hip-hop", 3))
+        val interrupted = paired(get = { path ->
+            if (path.endsWith("/info")) Result(200, """{"playlist":{"urn":"$urn"},"tracks":{
+                "collection":[{"id":9}],"_links":{"next":{"href":"?cursor=two"}}}}""")
+            else Result(503, "")
+        })
+        assertEquals(null, interrupted.chartIds("hip-hop", 3))
     }
 
     @Test fun pairedStationUsesItsFullUrn() = runBlocking {

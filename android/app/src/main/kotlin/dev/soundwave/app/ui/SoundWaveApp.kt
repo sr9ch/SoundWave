@@ -170,7 +170,7 @@ fun SoundWaveApp(
             val url = state.snackbarTrackUrl
             val result = snackbarHostState.showSnackbar(
                 message = msg,
-                actionLabel = if (url != null) "Открыть трек" else null,
+                actionLabel = if (url != null) "Открыть в SoundCloud" else null,
                 duration = if (url == null) SnackbarDuration.Short else SnackbarDuration.Long,
             )
             if (url != null && result == SnackbarResult.ActionPerformed) context.openSoundCloudTrack(url)
@@ -595,22 +595,32 @@ fun SoundWaveContent(
                 fadeOut(MotionTokens.easeOutTween(180)),
         ) {
             lastArtistHolder.value?.let { artist ->
-                ArtistScreen(
-                    artist = artist,
-                    tracks = state.artistTracks.map { state.tracksById[it.id] ?: it },
-                    playlists = state.artistPlaylists,
-                    isLoading = state.isArtistLoading,
-                    currentTrackId = state.currentTrackId,
-                    isPlaying = state.isPlaying,
-                    onBack = onCloseArtist,
-                    onToggleFollow = onToggleFollowArtist,
-                    isOwnProfile = state.isOwnProfile,
-                    onPlayTrack = onPlayTrack,
-                    onPlayPlaylist = onPlayPlaylist,
-                    onOpenPlaylist = onOpenPlaylist,
-                    onToggleLike = onToggleLike,
-                    onQueueNext = onQueueNext,
-                )
+                // The home screen also preselects a track before the first playback.
+                val current = state.currentTrack
+                val controlsCurrent = current != null &&
+                    (state.isPlaying || state.positionMs > 0L || state.historyTrackIds.firstOrNull() == current.id) &&
+                    (current.artistId == artist.id || state.artistTracks.any { it.id == current.id })
+                Column(Modifier.fillMaxSize().background(BgCanvas).navigationBarsPadding()) {
+                    ArtistScreen(
+                        modifier = Modifier.weight(1f),
+                        artist = artist,
+                        tracks = state.artistTracks.map { state.tracksById[it.id] ?: it },
+                        playlists = state.artistPlaylists,
+                        isLoading = state.isArtistLoading,
+                        currentTrackId = state.currentTrackId,
+                        isPlaying = state.isPlaying,
+                        onBack = onCloseArtist,
+                        onToggleFollow = onToggleFollowArtist,
+                        isOwnProfile = state.isOwnProfile,
+                        onPlayTrack = onPlayTrack,
+                        onToggleArtistPlayback = onTogglePlayPause.takeIf { controlsCurrent },
+                        onPlayPlaylist = onPlayPlaylist,
+                        onOpenPlaylist = onOpenPlaylist,
+                        onToggleLike = onToggleLike,
+                        onQueueNext = onQueueNext,
+                    )
+                    miniPlayer(Modifier)
+                }
             }
         }
 
@@ -759,8 +769,7 @@ fun SoundWaveContent(
             // Keep feedback above full-screen player and profile overlays, too.
             val bottomGap = when {
                 isPlayerOverlayVisible -> if (isExpandedWidth) 64.dp else 150.dp
-                activePlaylist != null && state.currentTrack != null -> 68.dp
-                isDetailOverlayVisible -> 12.dp
+                isDetailOverlayVisible -> if (state.currentTrack != null) 68.dp else 12.dp
                 isExpandedWidth -> if (state.currentTrack != null) 88.dp else 12.dp
                 state.currentTrack != null -> 116.dp
                 else -> 56.dp

@@ -5,6 +5,7 @@ import dev.soundwave.app.domain.Playlist
 import dev.soundwave.app.domain.TrackRestriction
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONArray
@@ -17,12 +18,31 @@ private val regularUrn = Regex("soundcloud:playlists:[1-9][0-9]*")
 private val systemId = Regex("soundcloud:system-playlists:[A-Za-z0-9._:-]+")
 private val previewRoute = Regex("/media/[^/]+/[^/]+/preview/(progressive|hls)")
 private val fullRoute = Regex("/media/[^/]+/[^/]+/stream/(progressive|hls)")
+private val streamParameters = setOf("client_id", "app_version", "app_locale", "format")
+private fun HttpUrl.mediaPath() = encodedPath + (encodedQuery?.let { "?$it" } ?: "")
 
 internal class StreamUnavailableException(val reason: TrackRestriction) : Exception(reason.name)
 
 /** Only use formats explicitly returned by the account API, never rewrite a preview into a stream. */
 internal fun JSONObject.previewPaths(): List<String> =
     if (trackRestriction() == TrackRestriction.PREVIEW_ONLY) mediaPaths(preview = true) else emptyList()
+
+internal fun JSONObject.allowedStreamPaths(): List<String> {
+    val id = trackId() ?: return emptyList()
+    if (trackRestriction() != null || optString("policy").uppercase() !in setOf("ALLOW", "MONETIZE", "AD_SUPPORTED")) {
+        return emptyList()
+    }
+    val formats = mediaPaths(preview = false)
+    // Some responses also advertise a track-level stream. Only follow the exact
+    // account endpoint supplied for this track, after trying individual formats.
+    val stream = optString("stream_url").toHttpUrlOrNull() ?: return formats
+    if (!stream.isHttps || stream.host != "api-mobile.soundcloud.com" ||
+        stream.port != 443 || stream.username.isNotEmpty() || stream.password.isNotEmpty() ||
+        stream.fragment != null || !streamParameters.containsAll(stream.queryParameterNames) ||
+        stream.pathSegments != listOf("tracks", "soundcloud:tracks:$id", "streams", "https")
+    ) return formats
+    return formats + stream.mediaPath()
+}
 
 private fun JSONObject.mediaPaths(preview: Boolean): List<String> {
     val route = if (preview) previewRoute else fullRoute
@@ -35,7 +55,7 @@ private fun JSONObject.mediaPaths(preview: Boolean): List<String> {
             !route.matches(url.encodedPath) ||
             item.optJSONObject("format")?.optString("protocol") != url.pathSegments.last()
         ) return@mapNotNull null
-        url.encodedPath + (url.encodedQuery?.let { "?$it" } ?: "")
+        url.mediaPath()
     }.distinct().sortedBy { it.substringBefore('?').endsWith("/hls") }
 }
 
@@ -128,6 +148,39 @@ internal class PairedPlaylists(
         }
     }
 
+    /** Read the account's order for a Discover system playlist, including restricted slots. */
+    suspend fun chartIds(slug: String, limit: Int): List<Long>? {
+        val urn = GENRE_PREFIX + slug
+        if (limit <= 0 || !systemId.matches(urn)) return null
+        val path = "/playlists/$urn"
+        val ids = linkedSetOf<Long>()
+        try {
+            val result = mobile("$path/info")
+            val root = result.jsonObject()
+            if (root.getJSONObject("playlist").playlistId() != urn) return null
+            var page = root.getJSONObject("tracks")
+            val visited = mutableSetOf<String>()
+            while (true) {
+                val rows = page.getJSONArray("collection")
+                for (i in 0 until rows.length()) {
+                    rows.optJSONObject(i)?.trackId()?.let(ids::add)
+                    if (ids.size >= limit) return ids.toList()
+                }
+                val next = page.nextMobilePath("$path/tracks") ?: break
+                if (!visited.add(next)) return null
+                currentCoroutineContext().ensureActive()
+                page = mobile(next).jsonObject()
+            }
+        } catch (e: Exception) {
+            if (!e.isReadFailure()) throw e
+            currentCoroutineContext().ensureActive()
+            if (e is SoundCloudStatusException && e.status !in listOf(400, 404, 405, 422) && e.status !in 500..599) throw e
+            // Fall back to the full Discover list if a later page failed.
+            return null
+        }
+        return ids.toList().ifEmpty { null }
+    }
+
     suspend fun playlist(id: String): Playlist? {
         val urn = when {
             id.toLongOrNull()?.let { it > 0 } == true -> "soundcloud:playlists:$id"
@@ -168,7 +221,7 @@ internal class PairedPlaylists(
 
     private suspend fun fetchTracks(ids: List<Long>) = fetchMobileTracks(ids, mobilePost)
 
-    private suspend fun mobileTrack(id: Long): JSONObject? {
+    suspend fun mobileTrack(id: Long): JSONObject? {
         val rows = fetchTracks(listOf(id))
         for (i in 0 until rows.length()) {
             val track = rows.optJSONObject(i) ?: continue
@@ -182,8 +235,7 @@ internal class PairedPlaylists(
     suspend fun fullStreamPaths(id: Long): List<String> {
         val track = mobileTrack(id) ?: throw StreamUnavailableException(TrackRestriction.MISSING)
         track.trackRestriction()?.let { throw StreamUnavailableException(it) }
-        if (track.optString("policy").uppercase() !in setOf("ALLOW", "MONETIZE")) return emptyList()
-        return track.mediaPaths(preview = false)
+        return track.allowedStreamPaths()
     }
 
     // Rebuild pagination on the original resource. Never forward a supplied URL, client ID,

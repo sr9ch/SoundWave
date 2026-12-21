@@ -2,6 +2,9 @@ package dev.soundwave.app
 
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import dev.soundwave.app.data.CloudLikesSnapshot
+import dev.soundwave.app.data.FileCloudLikesCache
+import dev.soundwave.app.data.LikeEdit
 import dev.soundwave.app.data.RustCatalogRepository
 import dev.soundwave.app.data.completePlaylistIds
 import dev.soundwave.app.data.encodeCachedTracks
@@ -23,6 +26,34 @@ import java.nio.file.Files
 
 @RunWith(AndroidJUnit4::class)
 class CatalogStorageTest {
+    @Test fun likesSurviveDiskReopenWithInterruptedAddAndLegacyCache() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val temp = Files.createTempDirectory(context.cacheDir.toPath(), "liked").toFile()
+        try {
+            val liked = checkNotNull(parseJsonTrack(JSONObject("""{"id":7,"title":"Seven"}"""), forceLiked = true))
+            val pending = liked.copy(id = "9", title = "Nine", isLiked = false)
+            File(temp, "cloud_likes_41.json").writeText(encodeCachedTracks(listOf(liked)).toString())
+            val cache = FileCloudLikesCache(temp)
+            assertEquals("Seven", cache.read("41").tracks.single().title)
+            cache.write("41", CloudLikesSnapshot(
+                tracks = listOf(liked),
+                edits = linkedMapOf("7" to LikeEdit(true, 400), "8" to LikeEdit(false, 500)),
+                pendingAdds = listOf(pending),
+            ))
+            val reopened = FileCloudLikesCache(temp)
+            val restored = reopened.read("41")
+            assertEquals(listOf("7"), restored.tracks.map { it.id })
+            assertEquals(listOf("7", "8"), restored.edits.keys.toList())
+            assertTrue(restored.edits.getValue("7").liked)
+            assertFalse(restored.edits.getValue("8").liked)
+            assertEquals(500L, restored.edits.getValue("8").atMs)
+            assertEquals(listOf("9"), restored.pendingAdds.map { it.id })
+            assertEquals(CloudLikesSnapshot(), reopened.read("42"))
+        } finally {
+            temp.deleteRecursively()
+        }
+    }
+
     @Test fun artistAvatarSurvivesMobileTemplatesAndCache() {
         val track = checkNotNull(parseJsonTrack(JSONObject("""{
             "id":1,"title":"song","_embedded":{"user":{"id":7,"avatar_url":null,

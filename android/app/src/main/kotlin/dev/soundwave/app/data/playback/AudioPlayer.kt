@@ -1,5 +1,7 @@
 package dev.soundwave.app.data.playback
 
+import dev.soundwave.app.domain.Track
+
 /**
  * Thin seam between the ViewModel and a real audio backend.
  *
@@ -8,6 +10,9 @@ package dev.soundwave.app.data.playback
  */
 interface AudioPlayer {
     var listener: Listener?
+
+    /** True only after the installed SoundCloud player confirms the requested track. */
+    suspend fun playViaSoundCloud(track: Track, positionMs: Long): Boolean = false
 
     fun play(
         url: String,

@@ -1,8 +1,8 @@
-# SoundWave 1.1.4 для Linux x86_64
+# SoundWave 1.1.5 для Linux x86_64
 
 Консольный клиент `sc` ищет музыку в SoundCloud, показывает плейлисты и сохраняет доступные треки. Для поиска вход в аккаунт не нужен.
 
-[Главная страница проекта](../README.md) · [Сборка из исходников](BUILD.md) · [Файлы релиза](https://github.com/sr9ch/SoundWave/releases/tag/v1.1.4)
+[Главная страница проекта](../README.md) · [Сборка из исходников](BUILD.md) · [Файлы релиза](https://github.com/sr9ch/SoundWave/releases/tag/v1.1.5)
 
 ## Установка
 
@@ -14,8 +14,8 @@
   work=$(mktemp -d)
   trap 'rm -rf -- "$work"' EXIT
   cd "$work"
-  base=https://github.com/sr9ch/SoundWave/releases/download/v1.1.4
-  file=sc-linux-x86_64-v1.1.4
+  base=https://github.com/sr9ch/SoundWave/releases/download/v1.1.5
+  file=sc-linux-x86_64-v1.1.5
   curl -fL -o "$file" "$base/$file"
   curl -fL -o SHA256SUMS.txt "$base/SHA256SUMS.txt"
   awk -v file="$file" '$2 == file' SHA256SUMS.txt | sha256sum --check -

@@ -9,7 +9,7 @@
 <p align="center">An independent, open-source SoundCloud client for Android.</p>
 
 <p align="center">
-  <a href="https://github.com/sr9ch/SoundWave/releases/download/v1.1.4/SoundWave-v1.1.4.apk"><strong>Download APK 1.1.4</strong></a> ·
+  <a href="https://github.com/sr9ch/SoundWave/releases/download/v1.1.5/SoundWave-v1.1.5.apk"><strong>Download APK 1.1.5</strong></a> ·
   <a href="https://github.com/sr9ch/SoundWave/releases/latest">Latest release</a> ·
   <a href="CHANGELOG.md">Changelog</a> ·
   <a href="docs/CLI.md">Linux CLI</a>
@@ -21,11 +21,11 @@ Search for music by title, artist, or genre, listen to your feed, and build play
 
 SoundWave requires a 64-bit version of Android 8.0 or later (`arm64-v8a` or `x86_64`). The app interface is in Russian, so the instructions below include the labels you’ll see on your device.
 
-1. On your phone, download [SoundWave-v1.1.4.apk](https://github.com/sr9ch/SoundWave/releases/download/v1.1.4/SoundWave-v1.1.4.apk) from GitHub Releases. Choose the `.apk` file, not the `.aab` bundle.
+1. On your phone, download [SoundWave-v1.1.5.apk](https://github.com/sr9ch/SoundWave/releases/download/v1.1.5/SoundWave-v1.1.5.apk) from GitHub Releases. Choose the `.apk` file, not the `.aab` bundle.
 2. Open the downloaded file. If Android asks you to allow installs from your browser or file manager, verify the source before granting permission and confirming the installation.
 3. On first launch, tap **Пропустить** (Skip) to try the app without an account. To sign in, tap **Скопировать код** (Copy code), then **Открыть страницу активации** (Open activation page), and confirm on SoundCloud.
 
-**Upgrading from 1.0.0?** Install the 1.1.4 APK over your existing app. There’s no need to uninstall it first. Starting with 1.1.0, you can get updates directly in SoundWave.
+**Upgrading from 1.0.0?** Install the 1.1.5 APK over your existing app. There’s no need to uninstall it first. Starting with 1.1.0, you can get updates directly in SoundWave.
 
 ## Updates from GitHub
 
@@ -47,7 +47,13 @@ To check manually, open **Библиотека → Обновления** (Libra
 | Find likes saved only on your phone | Open **Библиотека → Понравившиеся треки → Только на устройстве** (Library → Liked tracks → On this device only). Tracks appear here if SoundCloud rejects a like. |
 | Export downloads to shared storage on Android 10 or later | Open **Библиотека → Скачанные** (Library → Downloads) and tap **Экспортировать в Music/SoundWave** (Export to Music/SoundWave). |
 
-Your region, track licensing, and SoundCloud subscription determine which tracks you can play in full and at what quality. SoundWave doesn’t support streams protected by Widevine or FairPlay. Only download content you have permission to save.
+To find a specific recording, paste its public link into search, such as `https://soundcloud.com/artist/track`.
+
+If a track has no compatible stream, SoundWave can ask the installed SoundCloud app to play it through Android. The player displays “SoundCloud”. You can still pause, seek and manage the queue from SoundWave. Playback access and listening history use the account in the SoundCloud app. If MIUI blocks background startup, open SoundCloud first or allow it to start automatically.
+
+If SoundCloud selects a remix, SoundWave stops it and opens the exact link in the SoundCloud app. Returning to SoundWave automatically depends on Android settings. The standard build does not declare “Display over other apps”. For automatic return, download the [optional APK](https://github.com/sr9ch/SoundWave/releases/download/v1.1.5/SoundWave-v1.1.5-auto-return.apk). This APK updates the existing installation and lets you grant that special access manually. MIUI may also require permission to open windows from the background. SoundWave does not draw overlays.
+
+Availability and audio quality depend on your region, track licensing and subscription. SoundWave itself cannot decode Widevine or FairPlay streams. Only download content you have permission to save.
 
 ## Help and documentation
 
@@ -56,7 +62,7 @@ The following guides are in Russian:
 - [Sign-in, downloads, updates, and troubleshooting](docs/ANDROID.md)
 - [Linux CLI installation and commands](docs/CLI.md)
 - [Building from source and publishing a release](docs/BUILD.md)
-- [Android tests and known limitations](ANDROID_CHECKS.md)
+- [Android tests](docs/BUILD.md#4-соберите-debug-apk-и-запустите-проверки)
 
 [Report a bug](https://github.com/sr9ch/SoundWave/issues) with your SoundWave version, device model, Android version, and steps to reproduce the issue. Remove personal data and tokens from logs before sharing them.
 

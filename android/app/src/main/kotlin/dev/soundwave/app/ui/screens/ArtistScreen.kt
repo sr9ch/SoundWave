@@ -36,6 +36,7 @@ import dev.soundwave.app.domain.Track
 import dev.soundwave.app.domain.formatTrackCount
 import dev.soundwave.app.ui.components.AvatarImage
 import dev.soundwave.app.ui.components.TrackRow
+import dev.soundwave.app.ui.state.canStartPlayback
 import dev.soundwave.app.ui.theme.AccentOrange
 import dev.soundwave.app.ui.theme.BgCanvas
 import dev.soundwave.app.ui.theme.SurfaceHigh
@@ -53,6 +54,7 @@ fun ArtistScreen(
     onBack: () -> Unit,
     onToggleFollow: () -> Unit,
     onPlayTrack: (String, List<String>?) -> Unit,
+    onToggleArtistPlayback: (() -> Unit)?,
     onPlayPlaylist: (String) -> Unit,
     onToggleLike: (String) -> Unit,
     onQueueNext: (String) -> Unit,
@@ -61,6 +63,10 @@ fun ArtistScreen(
     onOpenPlaylist: (String) -> Unit = {},
 ) {
     val trackIds = remember(tracks) { tracks.map { it.id } }
+    val firstPlayable = remember(tracks) {
+        tracks.firstOrNull { !it.isPreview && it.canStartPlayback() }
+            ?: tracks.firstOrNull { it.canStartPlayback() }
+    }
     val details = buildList {
         if (artist.handle.isNotBlank()) add(artist.handle)
         artist.city?.takeIf { it.isNotBlank() }?.let(::add)
@@ -132,7 +138,7 @@ fun ArtistScreen(
                         modifier = Modifier.padding(top = 4.dp),
                     )
                 }
-                if (!isOwnProfile || tracks.isNotEmpty()) {
+                if (!isOwnProfile || firstPlayable != null || onToggleArtistPlayback != null) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -143,8 +149,14 @@ fun ArtistScreen(
                                 FollowButton(artist.isFollowing, onToggleFollow)
                             }
                         }
-                        if (tracks.isNotEmpty()) {
-                            CollectionPlayButton { onPlayTrack(trackIds.first(), trackIds) }
+                        if (onToggleArtistPlayback != null) {
+                            CollectionPlayButton(
+                                contentDescription = if (isPlaying) "Приостановить трек артиста" else "Продолжить трек артиста",
+                                isPlaying = isPlaying,
+                                onClick = onToggleArtistPlayback,
+                            )
+                        } else if (firstPlayable != null) {
+                            CollectionPlayButton { onPlayTrack(firstPlayable.id, trackIds) }
                         }
                     }
                 }

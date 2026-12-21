@@ -233,6 +233,82 @@ class PlaybackAndCatalogTest {
         assertNull(player.media)
     }
 
+    @Test fun manualUnsupportedPlaybackOffersOnlyTheRequestedSoundCloudLink() {
+        val url = "https://soundcloud.com/test/track"
+        val vm = model(object : CatalogRepository by demo {
+            override suspend fun getAllTracks() = demo.getAllTracks().map {
+                it.copy(permalinkUrl = if (it.id == "t2") "https://soundcloud.com.example.org/test/track" else url)
+            }
+            override suspend fun getStreamUrl(trackId: String): String {
+                if (trackId == "t3") throw java.io.IOException()
+                throw StreamUnavailableException(TrackRestriction.UNSUPPORTED)
+            }
+        })
+        vm.playTrack("t1")
+        assertFalse(vm.uiState.value.isPlaying)
+        assertEquals(url, vm.uiState.value.snackbarTrackUrl)
+        vm.clearSnackbar()
+        assertNull(vm.uiState.value.snackbarTrackUrl)
+        vm.playTrack("t2")
+        assertNull(vm.uiState.value.snackbarTrackUrl)
+        vm.playTrack("t1")
+        vm.playTrack("t3")
+        assertNull(vm.uiState.value.snackbarTrackUrl)
+        assertNull(player.media)
+    }
+
+    @Test fun nextAndNaturalEndSkipOnlyConfirmedUnavailableTracksWithoutAddingThemToHistory() {
+        for (naturalEnd in listOf(false, true)) {
+            val vm = model(object : CatalogRepository by demo {
+                override suspend fun getStreamUrl(trackId: String): String = when (trackId) {
+                    "t2" -> throw StreamUnavailableException(TrackRestriction.UNSUPPORTED)
+                    "t3" -> throw StreamUnavailableException(TrackRestriction.REGION)
+                    else -> trackId
+                }
+            })
+            if (vm.uiState.value.autoplayRadio) vm.toggleAutoplayRadio()
+            vm.playTrack("t1", listOf("t1", "t2", "t3", "t4", "t5"))
+            if (naturalEnd) player.listener!!.onEnded() else vm.skipNext()
+            assertEquals("t4", player.media)
+            assertEquals("t4", vm.uiState.value.currentTrackId)
+            assertEquals(listOf("t4", "t1"), vm.uiState.value.historyTrackIds)
+            assertEquals(listOf("t5"), vm.uiState.value.queueTrackIds)
+            vm.skipPrevious()
+            assertEquals("t1", player.media)
+        }
+    }
+
+    @Test fun repeatAllDoesNotRecycleRejectedTracksOrLoopWhenEveryStreamFails() {
+        val attempts = mutableListOf<String>()
+        val vm = model(object : CatalogRepository by demo {
+            override suspend fun getStreamUrl(trackId: String): String {
+                attempts += trackId
+                if (attempts.size > 1) throw StreamUnavailableException(TrackRestriction.UNSUPPORTED)
+                return trackId
+            }
+        })
+        vm.cycleRepeatMode()
+        vm.playTrack("t1", listOf("t1", "t2", "t3"))
+        vm.skipNext()
+        assertEquals(listOf("t1", "t2", "t3", "t1"), attempts)
+        assertFalse(vm.uiState.value.isPlaying)
+        assertTrue(vm.uiState.value.queueTrackIds.isEmpty())
+        assertEquals(TrackRestriction.UNSUPPORTED.label, vm.uiState.value.snackbarMessage)
+    }
+
+    @Test fun transientFailuresDoNotConsumeTheRestOfTheQueue() {
+        for (error in listOf(java.io.IOException(), SoundCloudStatusException(401), SoundCloudStatusException(429))) {
+            val vm = model(object : CatalogRepository by demo {
+                override suspend fun getStreamUrl(trackId: String) = if (trackId == "t2") throw error else trackId
+            })
+            vm.playTrack("t1", listOf("t1", "t2", "t3"))
+            vm.skipNext()
+            assertEquals("t2", vm.uiState.value.currentTrackId)
+            assertEquals(listOf("t3"), vm.uiState.value.queueTrackIds)
+            assertFalse(vm.uiState.value.isPlaying)
+        }
+    }
+
     @Test fun historyKeepsFullTrackQueuesSeparateFromPreviews() {
         val vm = model(object : CatalogRepository by demo {
             override suspend fun getAllTracks() = demo.getAllTracks().map { it.copy(isPreview = it.id == "t2") }

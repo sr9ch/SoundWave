@@ -34,7 +34,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import uniffi.sc_ffi.FfiException
 import uniffi.sc_ffi.FfiComment
@@ -86,7 +85,7 @@ class RustCatalogRepository(
     @Volatile private var homeCachedAt = 0L
     @Volatile private var clientIdSeeded = false
     private var manifestCache: List<JSONObject>? = null
-    private val streamUrlCache = ConcurrentHashMap<String, Pair<String, Long>>()
+    @Volatile private var webStreams = PlaybackStreams()
     @Volatile private var sessionReady = false
     @Volatile private var loggedIn = oauthToken != null
     @Volatile private var myUserId: ULong? = null
@@ -226,7 +225,7 @@ class RustCatalogRepository(
         sessionReady = true
         loggedIn = true
         myUserId = user.id
-        streamUrlCache.clear()
+        webStreams = PlaybackStreams()
         invalidateHome()
         persistSessionLocked()
         return user.username
@@ -242,7 +241,7 @@ class RustCatalogRepository(
                 loggedIn = false
                 myUserId = null
                 sessionStoreLazy?.clear()
-                streamUrlCache.clear()
+                webStreams = PlaybackStreams()
                 invalidateHome()
                 appContext?.let { ctx ->
                     runCatching { File(ctx.filesDir, HOME_CACHE_FILE).delete() }
@@ -644,9 +643,11 @@ class RustCatalogRepository(
         val cached = homeCache
         if (cached != null && now - homeCachedAt < HOME_TTL_MS) return@withLock cached
         val revision = cacheRevision.get()
+        WebMutationClient.hydrateSession()
+        val paired = WebMutationClient.hasOfficialSession()
         val charts = try {
             val page = publicCatalog("mixed-selections", "limit" to "24", "linked_partitioning" to "1")
-            parseGenreCharts(page as? JSONObject ?: throw JSONException("Invalid selections"))
+            parseGenreCharts(page as? JSONObject ?: throw JSONException("Invalid selections"), paired = paired)
         } catch (e: SoundCloudStatusException) {
             if (e.status !in listOf(404, 405)) throw e
             emptyMap()
@@ -655,7 +656,7 @@ class RustCatalogRepository(
         }
         val captions = mutableMapOf<String, String?>()
         val allIds = charts.entries.firstOrNull { it.key.slug == ALL_GENRES }?.value.orEmpty()
-        val trending = chartTracks(allIds, captions)
+        val trending = chartTracks(allIds, captions, paired)
         // Retain the native personalized stream for web sessions and its discovery fallback
         // for regions without this shelf. Search results are not a genre ranking.
         val native = if (loggedIn || trending.isEmpty()) client.home(50u) else null
@@ -668,7 +669,7 @@ class RustCatalogRepository(
             if (cacheRevision.get() == revision) {
                 homeCache = fresh
                 homeCachedAt = now
-                saveHomeDiskCache(fresh.quickPicks, fresh.trending)
+                if (!paired) saveHomeDiskCache(fresh.quickPicks, fresh.trending)
                 if (loggedIn) persistSessionLocked()
             }
         }
@@ -711,24 +712,23 @@ class RustCatalogRepository(
     }
 
     override suspend fun getTrending(genre: ChartGenre): List<Track> = withContext(Dispatchers.IO) {
-        val ids = home().charts.entries.firstOrNull { it.key.slug == genre.slug }?.value.orEmpty()
-        chartTracks(ids)
+        val ids = home().charts.entries.firstOrNull { it.key.slug == genre.slug }?.value ?: return@withContext emptyList()
+        val ranking = if (WebMutationClient.hasOfficialSession()) pairedPlaylists.chartIds(genre.slug, ids.size) else null
+        chartTracks(ranking ?: ids)
     }
 
-    private suspend fun chartTracks(ids: List<Long>, captions: MutableMap<String, String?>? = null) =
-        loadChartTracks(ids) { batch ->
-            val response = publicCatalog("tracks", "ids" to batch.joinToString(","))
-            val rows = response as? JSONArray ?: (response as? JSONObject)?.getJSONArray("collection")
-                ?: throw JSONException("Invalid chart metadata")
-            if (captions != null) {
-                for (i in 0 until rows.length()) {
-                    val row = rows.optJSONObject(i) ?: continue
-                    val id = row.trackId() ?: continue
-                    if (!row.isNull("description")) captions[id.toString()] = row.optString("description").take(140)
-                }
-            }
-            rows
-        }
+    private suspend fun chartTracks(
+        ids: List<Long>,
+        captions: MutableMap<String, String?>? = null,
+        paired: Boolean = WebMutationClient.hasOfficialSession(),
+    ) = loadChartTracks(
+        ids, captions = captions,
+        mobilePost = if (paired) { path, body -> WebMutationClient.requestOfficial("POST", path, body) } else null,
+    ) { batch ->
+        val response = publicCatalog("tracks", "ids" to batch.joinToString(","))
+        response as? JSONArray ?: (response as? JSONObject)?.getJSONArray("collection")
+            ?: throw JSONException("Invalid chart metadata")
+    }
 
     // Discover and its track metadata are public. Do not attach account headers or cookies.
     private suspend fun publicCatalog(path: String, vararg query: Pair<String, String>): Any {
@@ -1148,6 +1148,21 @@ class RustCatalogRepository(
 
     override suspend fun search(query: String): SearchResults {
         if (query.isBlank()) return SearchResults(emptyList(), emptyList(), emptyList())
+        if (looksLikeLink(query)) {
+            WebMutationClient.hydrateSession()
+            val account = WebMutationClient.pairedStreams
+            val track = resolveTrackLink(
+                query,
+                resolve = { link ->
+                    ensureClientIdSeeded()
+                    ensureSession()
+                    client.resolve(link, null).also { persistClientId() }
+                },
+                accountTrack = if (account != null) pairedPlaylists::mobileTrack else null,
+            )
+            if (account !== WebMutationClient.pairedStreams) throw CancellationException("Search session changed")
+            return SearchResults(listOfNotNull(track), emptyList(), emptyList())
+        }
         ensureClientIdSeeded()
         ensureSession()
         val result = client.search(query.trim(), 30u)
@@ -1221,52 +1236,40 @@ class RustCatalogRepository(
                 return@withContext runCatching { Uri.fromFile(local).toString() }.getOrElse { local.toURI().toString() }
             }
         }
-        val now = System.currentTimeMillis()
-        streamUrlCache[trackId]?.let { (cachedUrl, cachedAt) ->
-            if (now - cachedAt < STREAM_URL_TTL_MS) return@withContext cachedUrl
-        }
-        ensureClientIdSeeded()
-        val id = trackId.toULongOrNull() ?: return@withContext null
-        val revision = cacheRevision.get()
-        val url = try {
-            client.streamUrl(id, "playback", null).url
-        } catch (e: FfiException) {
-            // Paired accounts use an anonymous web catalog. A missing public stream does
-            // not mean the signed-in user lacks access. Never retry auth or rate limits.
-            when (e) {
-                is FfiException.NoStream -> Unit
-                is FfiException.Api -> if (e.status.toInt() !in listOf(403, 404)) {
-                    throw SoundCloudStatusException(e.status.toInt())
-                }
-                is FfiException.Network -> throw IOException("SoundCloud unavailable", e)
-                is FfiException.Preview -> throw StreamUnavailableException(TrackRestriction.PREVIEW_ONLY)
-                is FfiException.Drm -> throw StreamUnavailableException(TrackRestriction.UNSUPPORTED)
-                else -> throw e
-            }
-            currentCoroutineContext().ensureActive()
-            WebMutationClient.hydrateSession()
-            if (!WebMutationClient.hasOfficialSession()) throw e
-            val paths = pairedPlaylists.fullStreamPaths(id.toLong())
-            // Do not put an account-only URL in the public stream cache.
-            return@withContext resolveMobileMediaUrl(paths, WebMutationClient::mediaUrl)
-        }
-        if (url.isNotBlank()) {
-            loginMutex.withLock {
-                if (cacheRevision.get() == revision) {
-                    streamUrlCache.entries.removeIf { now - it.value.second >= STREAM_URL_TTL_MS }
-                    streamUrlCache[trackId] = url to now
-                }
+        val id = trackId.toLongOrNull()?.takeIf { it > 0 } ?: return@withContext null
+        WebMutationClient.hydrateSession()
+        val account = WebMutationClient.pairedStreams
+        val streams = account ?: webStreams
+        fun checkSession() {
+            if (streams !== (WebMutationClient.pairedStreams ?: webStreams)) {
+                throw CancellationException("Playback session changed")
             }
         }
+        val url = streams.resolve(
+            id.toULong(),
+            web = {
+                ensureClientIdSeeded()
+                client.streamUrl(id.toULong(), "playback", null).url
+            },
+            account = if (account == null) null else suspend {
+                checkSession()
+                val paths = pairedPlaylists.fullStreamPaths(id)
+                checkSession()
+                resolveMobileMediaUrl(paths, WebMutationClient::mediaUrl)
+            },
+        )
+        checkSession()
         url
     }
 
     override suspend fun prefetchStreamUrl(trackId: String) {
-        val now = System.currentTimeMillis()
-        streamUrlCache[trackId]?.let { (_, cachedAt) ->
-            if (now - cachedAt < STREAM_URL_TTL_MS) return
+        try {
+            getStreamUrl(trackId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Foreground playback reports the error if it persists.
         }
-        runCatching { getStreamUrl(trackId) }
     }
 
     override fun close() {
@@ -1281,7 +1284,6 @@ class RustCatalogRepository(
         private const val CLIENT_ID_TTL_MS = 6L * 60L * 60L * 1000L
         private const val HOME_CACHE_FILE = "home_cache.json"
         private const val HOME_DISK_TTL_MS = 24L * 60L * 60L * 1000L
-        private const val STREAM_URL_TTL_MS = 10L * 60L * 1000L
         private const val STALE_PART_MS = 5L * 60L * 1000L
         private const val HOME_TTL_MS = 60_000L
         private const val LONG_SET_MS = 20 * 60_000L
@@ -1596,7 +1598,7 @@ internal fun parseCachedTracks(array: JSONArray?): List<Track> {
     }
 }
 
-private fun FfiTrack.toUi(): Track {
+internal fun FfiTrack.toUi(): Track {
     val seed = id.toLong()
     return Track(
         id = id.toString(),

@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -257,13 +258,17 @@ internal fun CollectionPage(
 }
 
 @Composable
-internal fun CollectionPlayButton(contentDescription: String = "Слушать", onClick: () -> Unit) {
+internal fun CollectionPlayButton(
+    contentDescription: String = "Слушать",
+    isPlaying: Boolean = false,
+    onClick: () -> Unit,
+) {
     IconButton(
         onClick = onClick,
         modifier = Modifier.size(52.dp).background(TextPrimary, CircleShape),
     ) {
         Icon(
-            imageVector = Icons.Rounded.PlayArrow,
+            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
             contentDescription = contentDescription,
             tint = Color.Black,
             modifier = Modifier.size(32.dp),

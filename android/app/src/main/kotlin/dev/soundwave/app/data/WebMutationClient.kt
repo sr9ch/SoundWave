@@ -20,6 +20,7 @@ import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.FormBody
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -116,6 +117,8 @@ object WebMutationClient {
     @Volatile private var cachedOfficialMeJson: String? = null
     @Volatile var officialAccountId: Long? = null
         private set
+    @Volatile internal var pairedStreams: PlaybackStreams? = null
+        private set
 
     fun http(): OkHttpClient? = client
 
@@ -176,6 +179,7 @@ object WebMutationClient {
                 if (loaded != null && officialToken == null) {
                     officialAccountId = loaded.userId
                     officialToken = loaded.token
+                    pairedStreams = PlaybackStreams()
                     if (officialDataDome == null) officialDataDome = loaded.datadome
                     setSessionHint(true)
                 } else if (officialToken == null) {
@@ -205,6 +209,7 @@ object WebMutationClient {
             officialAccountId = null
             officialDataDome = cleanCookie
             officialToken = token
+            pairedStreams = PlaybackStreams()
             hydrated = true
             setSessionHint(true)
         }
@@ -213,6 +218,7 @@ object WebMutationClient {
     suspend fun clearMobileToken() = hydrateMutex.withLock {
         withContext(Dispatchers.IO) {
             officialToken = null
+            pairedStreams = null
             officialDataDome = null
             officialAccountId = null
             cachedOfficialMeJson = null
@@ -438,11 +444,11 @@ object WebMutationClient {
         if (!response.isSuccessful) throw SoundCloudStatusException(response.code)
         val body = response.body
         val target = if (body?.contentType()?.subtype == "json") {
-            JSONObject(body.string()).optString("url").toHttpUrlOrNull()
+            JSONObject(body.string()).mediaTarget(preview = "/preview/" in path)
         } else {
             response.request.url
         }
-        target?.takeIf { it.isHttps && it.host.endsWith(".sndcdn.com") }?.toString()
+        target?.takeIf { it.isSoundCloudMedia() }?.toString()
     }
 
     private suspend fun <T> withOfficialResponse(
@@ -459,10 +465,7 @@ object WebMutationClient {
         // official app: it attaches its headers/cookie, shows the challenge
         // when required, and retries after it is solved.
         val http = dataDomeClient()
-        require(path.startsWith('/') && !path.startsWith("//"))
-        val base = BASE + path
-        val sep = if (base.contains('?')) '&' else '?'
-        val url = if (base.contains("client_id=")) base else "$base${sep}client_id=$CLIENT_ID"
+        val url = mobileRequestUrl(BASE, path, CLIENT_ID)
         val payload = body?.toRequestBody(json)
             ?: if (verb == "POST" || verb == "PUT" || verb == "PATCH") ByteArray(0).toRequestBody(null) else null
         val request = Request.Builder()
@@ -621,5 +624,25 @@ object WebMutationClient {
             cookies.forEach { manager.setCookie(url.toString(), it.toString()) }
             manager.flush()
         }
+    }
+}
+
+/** Keep server-supplied encoding intact. Only an actual query key can identify a client. */
+internal fun mobileRequestUrl(base: String, path: String, clientId: String): HttpUrl {
+    require(path.startsWith('/') && !path.startsWith("//"))
+    return (base + path).toHttpUrl().newBuilder()
+        .setQueryParameter("client_id", clientId)
+        .build()
+}
+
+private fun HttpUrl.isSoundCloudMedia(): Boolean =
+    isHttps && port == 443 && username.isEmpty() && password.isEmpty() &&
+        (host.endsWith(".sndcdn.com") || host == "playback.media-streaming.soundcloud.cloud")
+
+/** A single transcoding returns url. A collection can instead name the AAC HLS variants. */
+internal fun JSONObject.mediaTarget(preview: Boolean): HttpUrl? {
+    val fields = if (preview) listOf("url") else listOf("hls_aac_160_url", "hls_aac_96_url", "url")
+    return fields.firstNotNullOfOrNull { field ->
+        optString(field).toHttpUrlOrNull()?.takeIf { it.isSoundCloudMedia() }
     }
 }

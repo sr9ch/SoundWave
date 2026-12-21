@@ -1,6 +1,6 @@
 # Сборка SoundWave
 
-[О проекте](../README.md) · [Команды CLI](CLI.md) · [Проверки на Android](../ANDROID_CHECKS.md)
+[О проекте](../README.md) · [Команды CLI](CLI.md) · [Проверки на Android](#4-соберите-debug-apk-и-запустите-проверки)
 
 Команды рассчитаны на Linux и Bash. Выполняйте их из корня репозитория. Для сборки только консольного клиента достаточно Rust. Для Android сначала соберите нативные библиотеки, затем APK.
 
@@ -99,7 +99,7 @@ adb install -r android/app/build/outputs/apk/androidTest/debug/app-debug-android
 adb shell am instrument -w dev.soundwave.app.debug.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
-Дополнительные условия и ограничения проверок описаны в [ANDROID_CHECKS.md](../ANDROID_CHECKS.md).
+Инструментальные тесты используют отдельное приложение с суффиксом `.debug`. Проверки синхронизации с реальным аккаунтом и перехода в SoundCloud выполняются отдельно.
 
 ## Подпись и сборка релиза
 
@@ -140,6 +140,8 @@ Git игнорирует эти файлы. Не добавляйте их в к
 
 Номер версии и код сборки задаются в [build.gradle.kts](../android/app/build.gradle.kts). Для отдельной сборки их можно переопределить параметрами `-PversionName` и `-PversionCode`. Чтобы встроенное обновление сработало, увеличьте и версию в формате `X.Y.Z`, и целочисленный код сборки.
 
+Для сборки варианта с автоматическим возвратом из SoundCloud запустите `./gradlew :app:assembleRelease -PsoundwaveAutoReturn=true` из каталога `android`. Сохраните обычный APK перед повторной сборкой, так как выходной путь совпадает. Только отдельный вариант объявляет разрешение `SYSTEM_ALERT_WINDOW`.
+
 ## GitHub Actions
 
 [CI](../.github/workflows/ci.yml) проверяет Rust, собирает debug APK и тестовый APK, запускает JVM-тесты и Android Lint. Проверки на устройстве запускаются отдельно.
@@ -155,4 +157,4 @@ Git игнорирует эти файлы. Не добавляйте их в к
 
 Публикацию запускает отправка нового тега `vX.Y.Z`. Workflow берёт имя версии из тега без `v`, задаёт код сборки по формуле `GITHUB_RUN_NUMBER + 1`, собирает CLI и нативные библиотеки, проверяет Android-код и подписывает APK и AAB. Теги с суффиксом вида `-rc.1` создают предварительные выпуски.
 
-В стабильном выпуске должны быть файлы `SoundWave-vX.Y.Z.apk`, `SoundWave-vX.Y.Z.aab`, `sc-linux-x86_64-vX.Y.Z` и `SHA256SUMS.txt`. Сохраняйте точное имя APK. Встроенный клиент ищет его в последнем стабильном выпуске и сверяет размер и SHA-256 с полями `size` и `digest` в API GitHub. Перед установкой он также проверяет пакет, версию, код сборки и подпись. Перед выпуском из форка убедитесь, что код сборки больше предыдущего, и настройте адрес репозитория в [GitHubReleases.kt](../android/app/src/main/kotlin/dev/soundwave/app/update/GitHubReleases.kt).
+В стабильном выпуске должны быть файлы `SoundWave-vX.Y.Z.apk`, `SoundWave-vX.Y.Z-auto-return.apk`, `SoundWave-vX.Y.Z.aab`, `sc-linux-x86_64-vX.Y.Z` и `SHA256SUMS.txt`. Сохраняйте точное имя APK. Встроенный клиент ищет его в последнем стабильном выпуске и сверяет размер и SHA-256 с полями `size` и `digest` в API GitHub. Перед установкой он также проверяет пакет, версию, код сборки и подпись. Перед выпуском из форка убедитесь, что код сборки больше предыдущего, и настройте адрес репозитория в [GitHubReleases.kt](../android/app/src/main/kotlin/dev/soundwave/app/update/GitHubReleases.kt).

@@ -4,6 +4,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.soundwave.app.data.SoundCloudStatusException
 import dev.soundwave.app.data.WebMutationClient.Result
 import dev.soundwave.app.data.encodeCachedTracks
+import dev.soundwave.app.data.likedUrns
 import dev.soundwave.app.data.loadCloudLikes
 import dev.soundwave.app.data.parseCachedTracks
 import dev.soundwave.app.data.parseGenreCharts
@@ -91,6 +92,26 @@ class CloudLikesTest {
         assertEquals(TrackRestriction.BLOCKED, tracks[1].restriction)
         assertEquals(TrackRestriction.UNSUPPORTED, tracks[2].restriction)
         assertEquals(listOf("4", "2"), tracks.filter { it.isAvailable }.map { it.id })
+    }
+
+    @Test fun overlappingPagesKeepLatestActionsAndUndatedRowsKeepTheirSlots() = runBlocking {
+        val urns = likedUrns("tracks") { _, body ->
+            if (!JSONObject(body).has("cursor")) {
+                page("""
+                    {"target_urn":"soundcloud:tracks:1","action":"add","timestamp":1700000001000},
+                    {"target_urn":"soundcloud:tracks:2","action":"add"},
+                    {"target_urn":"soundcloud:tracks:3","action":"add","created_at":null,"timestamp":1700000003},
+                    {"target_urn":"soundcloud:tracks:4","action":"remove","timestamp":1700000004000}
+                """, """, "cursor":{"tracks":{"timestamp":123}}""")
+            } else {
+                page("""
+                    {"target_urn":"soundcloud:tracks:3","action":"remove","timestamp":1700000002000},
+                    {"target_urn":"soundcloud:tracks:4","action":"add","timestamp":1700000002000},
+                    {"target_urn":"soundcloud:tracks:5","action":"add","created_at":"2023-11-14T22:13:22Z"}
+                """)
+            }
+        }
+        assertEquals(listOf(3, 2, 5, 1).map { "soundcloud:tracks:$it" }, urns)
     }
 
     @Test fun personalizedPlaylistsUseServerMetadata() {

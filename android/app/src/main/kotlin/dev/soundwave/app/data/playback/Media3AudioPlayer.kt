@@ -16,6 +16,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
+import dev.soundwave.app.domain.Track
 import dev.soundwave.app.playback.PlaybackService
 import java.util.UUID
 
@@ -27,6 +28,7 @@ import java.util.UUID
 class Media3AudioPlayer(context: Context) : AudioPlayer {
 
     private val appContext = context.applicationContext
+    private val soundCloud = SoundCloudPlayback(appContext)
     private val mainHandler = Handler(Looper.getMainLooper())
     private var controller: MediaController? = null
     private var controllerFuture: ListenableFuture<MediaController>? = null
@@ -38,6 +40,11 @@ class Media3AudioPlayer(context: Context) : AudioPlayer {
     private var tickerScheduled = false
 
     override var listener: AudioPlayer.Listener? = null
+
+    override suspend fun playViaSoundCloud(track: Track, positionMs: Long): Boolean {
+        if (released) return false
+        return soundCloud.start(track, positionMs, listener ?: return false)
+    }
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -173,6 +180,7 @@ class Media3AudioPlayer(context: Context) : AudioPlayer {
         artworkUrl: String?,
     ) {
         if (released) return
+        soundCloud.stop()
         val highResArt = artworkUrl?.let { ARTWORK_UPGRADE_REGEX.replace(it, "-t500x500.$2") }
         val metadata = MediaMetadata.Builder()
             .setTitle(title)
@@ -196,11 +204,13 @@ class Media3AudioPlayer(context: Context) : AudioPlayer {
     }
 
     override fun pause() {
+        if (soundCloud.active) return soundCloud.pause()
         requests.pending?.playWhenReady = false
         if (requests.isActive) controller?.pause()
     }
 
     override fun resume() {
+        if (soundCloud.active) return soundCloud.resume()
         requests.pending?.playWhenReady = true
         val c = controller ?: return
         if (!isActive(c)) return
@@ -209,6 +219,7 @@ class Media3AudioPlayer(context: Context) : AudioPlayer {
     }
 
     override fun seekTo(positionMs: Long) {
+        if (soundCloud.active) return soundCloud.seekTo(positionMs)
         val target = positionMs.coerceAtLeast(0L)
         requests.pending?.positionMs = target
         if (requests.isActive) controller?.seekTo(target)
@@ -227,6 +238,7 @@ class Media3AudioPlayer(context: Context) : AudioPlayer {
     }
 
     override fun stop() {
+        soundCloud.stop()
         stopTicker()
         requests.clear()
         controller?.let {
@@ -237,6 +249,7 @@ class Media3AudioPlayer(context: Context) : AudioPlayer {
 
     override fun release() {
         if (released) return
+        soundCloud.stop()
         released = true
         stopTicker()
         listener = null

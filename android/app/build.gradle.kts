@@ -33,13 +33,18 @@ android {
   compileSdk = 36
   ndkVersion = "29.0.14206865"
 
+  // Only an explicitly requested build can declare the special Android access.
+  if (providers.gradleProperty("soundwaveAutoReturn").map { it.toBoolean() }.getOrElse(false)) {
+    sourceSets.getByName("release").manifest.srcFile("src/autoReturn/AndroidManifest.xml")
+  }
+
   defaultConfig {
     applicationId = "dev.soundwave.app"
     minSdk = 26
     targetSdk = 36
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-    versionCode = providers.gradleProperty("versionCode").map { it.toInt() }.getOrElse(9)
-    versionName = providers.gradleProperty("versionName").getOrElse("1.1.4")
+    versionCode = providers.gradleProperty("versionCode").map { it.toInt() }.getOrElse(10)
+    versionName = providers.gradleProperty("versionName").getOrElse("1.1.5")
     ndk {
       abiFilters += listOf("arm64-v8a", "x86_64")
     }
