@@ -517,7 +517,7 @@ fun SoundWaveContent(
                         )
                     }
                     miniPlayer(
-                        Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(12.dp).widthIn(max = 420.dp),
+                        Modifier.align(Alignment.BottomEnd).navigationBarsPadding().widthIn(max = 444.dp),
                     )
                 }
             }
@@ -535,7 +535,9 @@ fun SoundWaveContent(
                         ) {
                             miniPlayer(Modifier)
                         }
-                        HorizontalDivider(color = BorderSubtle, thickness = 0.5.dp)
+                        if (state.currentTrack == null) {
+                            HorizontalDivider(color = BorderSubtle, thickness = 0.5.dp)
+                        }
                         SoundWaveNavigation(state.activeTab, onSelectTab, onCreateClick)
                     }
                 },
@@ -773,9 +775,8 @@ fun SoundWaveContent(
             // Keep feedback above full-screen player and profile overlays, too.
             val bottomGap = when {
                 isPlayerOverlayVisible -> if (isExpandedWidth) 64.dp else 150.dp
-                isDetailOverlayVisible -> if (state.currentTrack != null) 68.dp else 12.dp
-                isExpandedWidth -> if (state.currentTrack != null) 88.dp else 12.dp
-                state.currentTrack != null -> 116.dp
+                isDetailOverlayVisible || isExpandedWidth -> if (state.currentTrack != null) 74.dp else 12.dp
+                state.currentTrack != null -> 130.dp
                 else -> 56.dp
             }
             SoundWaveSnackbarHost(
