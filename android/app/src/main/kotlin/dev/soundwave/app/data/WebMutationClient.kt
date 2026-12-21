@@ -259,6 +259,30 @@ object WebMutationClient {
         return user.optString("username").takeIf { it.isNotBlank() }
     }
 
+    internal suspend fun accountApi(legacyToken: String? = null): SoundCloudAccount {
+        hydrateSession()
+        val paired = officialToken
+        val owner = paired ?: legacyToken ?: throw SoundCloudStatusException(401)
+        return SoundCloudAccount { request ->
+            withContext(Dispatchers.IO) {
+                if (paired != officialToken) throw kotlinx.coroutines.CancellationException("Account changed")
+                require(request.url.isHttps && request.url.host == "api.soundcloud.com" && request.url.port == 443)
+                val authenticated = request.newBuilder()
+                    .header("Authorization", "OAuth $owner")
+                    .header("Accept", "application/json; charset=utf-8")
+                    .build()
+                sharedHttpClient().newCall(authenticated).execute().use { response ->
+                    if (paired != officialToken) throw kotlinx.coroutines.CancellationException("Account changed")
+                    if (!response.isSuccessful) {
+                        val challenge = response.code == 403 && response.peekBody(2048).string().contains("captcha", true)
+                        throw SoundCloudStatusException(response.code, challenge)
+                    }
+                    response.body?.string().orEmpty()
+                }
+            }
+        }
+    }
+
     suspend fun requestApiV2(
         method: String,
         path: String,
@@ -440,15 +464,17 @@ object WebMutationClient {
 
     // Let OkHttp follow the authorized media redirect, then pass only the CDN URL to Media3.
     // Never read a progressive audio response as text or pass account headers to the player.
-    internal suspend fun mediaUrl(path: String): String? = withOfficialResponse("GET", path, null) { response ->
+    internal suspend fun mediaUrl(path: String): String? = mediaUrl(path, null)
+
+    internal suspend fun mediaUrl(path: String, excludedUrl: String?): String? = withOfficialResponse("GET", path, null) { response ->
         if (!response.isSuccessful) throw SoundCloudStatusException(response.code)
         val body = response.body
         val target = if (body?.contentType()?.subtype == "json") {
-            JSONObject(body.string()).mediaTarget(preview = "/preview/" in path)
+            JSONObject(body.string()).mediaTarget(preview = "/preview/" in path, excludedUrl = excludedUrl)
         } else {
             response.request.url
         }
-        target?.takeIf { it.isSoundCloudMedia() }?.toString()
+        target?.takeIf { it.isSoundCloudMedia(excludedUrl) }?.toString()
     }
 
     private suspend fun <T> withOfficialResponse(
@@ -635,14 +661,15 @@ internal fun mobileRequestUrl(base: String, path: String, clientId: String): Htt
         .build()
 }
 
-private fun HttpUrl.isSoundCloudMedia(): Boolean =
+private fun HttpUrl.isSoundCloudMedia(excludedUrl: String?): Boolean =
     isHttps && port == 443 && username.isEmpty() && password.isEmpty() &&
+        toString().substringBefore('?') != excludedUrl?.substringBefore('?') &&
         (host.endsWith(".sndcdn.com") || host == "playback.media-streaming.soundcloud.cloud")
 
 /** A single transcoding returns url. A collection can instead name the AAC HLS variants. */
-internal fun JSONObject.mediaTarget(preview: Boolean): HttpUrl? {
+internal fun JSONObject.mediaTarget(preview: Boolean, excludedUrl: String? = null): HttpUrl? {
     val fields = if (preview) listOf("url") else listOf("hls_aac_160_url", "hls_aac_96_url", "url")
     return fields.firstNotNullOfOrNull { field ->
-        optString(field).toHttpUrlOrNull()?.takeIf { it.isSoundCloudMedia() }
+        optString(field).toHttpUrlOrNull()?.takeIf { it.isSoundCloudMedia(excludedUrl) }
     }
 }

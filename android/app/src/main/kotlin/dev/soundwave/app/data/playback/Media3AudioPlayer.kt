@@ -10,6 +10,7 @@ import androidx.core.net.toUri
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -85,13 +86,16 @@ class Media3AudioPlayer(context: Context) : AudioPlayer {
         if (!isActive(player)) return
         val error = player.playerError
         if (error != null) {
-            failPlayback(error.message ?: error.errorCodeName)
+            val status = PlaybackService.httpStatusFor(player.currentMediaItem?.mediaId)
+            failPlayback(error.message ?: error.errorCodeName, isUnavailableSource(error.errorCode, status))
             return
         }
+        if (!requests.acceptState(player.playbackState)) return
         if (player.playbackState == Player.STATE_ENDED) {
             requests.clear()
             stopTicker()
-            listener?.onIsPlayingChanged(false)
+            // End-of-item is a queue transition. Only an actual pause should stop autoplay.
+            if (!player.playWhenReady) listener?.onIsPlayingChanged(false)
             listener?.onEnded()
             return
         }
@@ -103,10 +107,10 @@ class Media3AudioPlayer(context: Context) : AudioPlayer {
         listener?.onIsPlayingChanged(player.playWhenReady && player.playbackState != Player.STATE_IDLE)
     }
 
-    private fun failPlayback(message: String) {
+    private fun failPlayback(message: String, unavailable: Boolean = false) {
         if (!requests.clear()) return
         stopTicker()
-        listener?.onError(message)
+        if (unavailable) listener?.onSourceUnavailable(message) else listener?.onError(message)
     }
 
     private val connectionListener = object : MediaController.Listener {
@@ -157,9 +161,10 @@ class Media3AudioPlayer(context: Context) : AudioPlayer {
         requests.prepare { start ->
             c.playbackParameters = parameters
             c.volume = volume
+            if (!start.playWhenReady) c.pause()
             c.setMediaItem(start.item, start.positionMs)
-            c.playWhenReady = start.playWhenReady
             c.prepare()
+            if (start.playWhenReady) c.play()
         }
         publishState(c)
     }
@@ -261,6 +266,7 @@ internal class PlaybackRequests {
     var pending: Start? = null
         private set
     private var activeMediaId: String? = null
+    private var awaitingPreparation = false
     val isActive: Boolean get() = activeMediaId != null
 
     fun matches(mediaId: String?): Boolean = isActive && mediaId == activeMediaId
@@ -276,7 +282,16 @@ internal class PlaybackRequests {
         // The controller can dispatch callbacks synchronously during prepare.
         if (pending !== request) return
         activeMediaId = request.item.mediaId
+        awaitingPreparation = true
         pending = null
+    }
+
+    fun acceptState(state: Int): Boolean {
+        if (!isActive) return false
+        // setMediaItem may publish IDLE for the new ID while prepare is still in flight.
+        if (awaitingPreparation && state == Player.STATE_IDLE) return false
+        awaitingPreparation = false
+        return true
     }
 
     fun clear(): Boolean {
@@ -285,6 +300,16 @@ internal class PlaybackRequests {
         activeMediaId = null
         return hadRequest
     }
+}
+
+internal fun isUnavailableSource(errorCode: Int, status: Int?): Boolean = when (errorCode) {
+    PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> status == 404 || status == 410
+    PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
+    PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+    PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED,
+    PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+    PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES -> true
+    else -> false
 }
 
 internal fun isHlsStream(url: String): Boolean {

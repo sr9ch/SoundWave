@@ -822,14 +822,12 @@ class RustCatalogRepository(
     }
 
     private suspend fun fetchOfficialStream(): List<FeedItem> {
-        val response = WebMutationClient.requestOfficial("GET", "/stream?limit=50&linked_partitioning=1", null)
-        if (!response.ok) return emptyList()
-        val collection = runCatching { JSONObject(response.body).optJSONArray("collection") }.getOrNull()
-            ?: return emptyList()
+        val collection = accountApi().feed().getJSONArray("collection")
         val items = buildList {
             for (i in 0 until collection.length()) {
                 val entry = collection.optJSONObject(i) ?: continue
                 val type = entry.optString("type").lowercase()
+                if (type.startsWith("playlist")) continue
                 val trackObj = entry.optJSONObject("track")
                     ?: entry.optJSONObject("origin")
                     ?: entry.optJSONObject("playable")
@@ -930,40 +928,9 @@ class RustCatalogRepository(
     ): Playlist? = withContext(Dispatchers.IO) {
         val clean = title.trim()
         if (clean.isEmpty()) return@withContext null
-        val numericIds = trackIds.map { it.toULongOrNull() ?: return@withContext null }
-        if (WebMutationClient.hasOfficialSession()) {
-            val tracksArr = JSONArray().apply {
-                numericIds.forEach { id -> put(JSONObject().put("id", id.toLong())) }
-            }
-            val payload = JSONObject().put(
-                "playlist",
-                JSONObject()
-                    .put("title", clean)
-                    .put("sharing", "private")
-                    .put("tracks", tracksArr),
-            ).toString()
-            val resp = runCatching {
-                WebMutationClient.requestApiV2("POST", "/playlists", webClientId(), payload)
-            }.getOrNull()
-            // Retry another endpoint only on a definitive "route unsupported" response.
-            // A timeout may already have created a playlist or posted the comment.
-            val result = if (resp?.status == 404 || resp?.status == 405) {
-                WebMutationClient.requestOfficial("POST", "/playlists", payload)
-            } else resp
-            if (result != null && result.ok) {
-                return@withContext runCatching { parseJsonPlaylist(JSONObject(result.body)) }.getOrNull()
-            }
-            return@withContext null
-        }
-        ensureSession()
-        runCatching {
-            val created = client.createPlaylist(clean)
-            var latest = created
-            for (tid in numericIds) {
-                latest = client.addTrackToPlaylist(created.id, tid)
-            }
-            latest.toUi()
-        }.getOrNull()
+        val numericIds = trackIds.map { it.toULongOrNull()?.takeIf { id -> id > 0uL } ?: return@withContext null }
+        val created = accountApi().createPlaylist(clean, numericIds)
+        parseJsonPlaylist(created.optJSONObject("playlist") ?: created, allowPreviews = true)
     }
 
     override suspend fun addTrackToPlaylist(playlistId: String, trackId: String): Boolean =
@@ -979,32 +946,14 @@ class RustCatalogRepository(
     ): Boolean = withContext(Dispatchers.IO) {
         val pid = playlistId.toULongOrNull() ?: return@withContext false
         val tid = trackId.toULongOrNull() ?: return@withContext false
-        // Each update replaces the complete ordered list. Serialize the entire read/modify/write.
-        playlistWriteMutex.withLock {
-            if (WebMutationClient.hasOfficialSession()) {
-                val path = "/playlists/$pid"
-                val clientId = webClientId()
-                val current = WebMutationClient.requestApiV2("GET", path, clientId)
-                if (!current.ok) return@withLock false
-                val ids = completePlaylistIds(JSONObject(current.body), pid) ?: return@withLock false
-                if ((tid in ids) == add) return@withLock true
-                val updated = if (add) ids + tid else ids.filterNot { it == tid }
-                val tracks = JSONArray().apply {
-                    updated.forEach { id -> put(JSONObject().put("id", id.toLong())) }
-                }
-                val payload = JSONObject().put("playlist", JSONObject().put("tracks", tracks))
-                WebMutationClient.requestApiV2("PUT", path, clientId, payload.toString()).ok
-            } else {
-                ensureSession()
-                if (add) client.addTrackToPlaylist(pid, tid) else client.removeTrackFromPlaylist(pid, tid)
-                true
-            }
-        }
+        // Bind the entire read/modify/write to the account that requested it, even while queued.
+        val account = accountApi()
+        playlistWriteMutex.withLock { account.changePlaylist(pid, tid, add) }
     }
 
     override suspend fun getArtists(): List<ArtistSummary> {
-        val fromCatalog = home()
-            .let { it.quickPicks + it.trending }
+        val fromCatalog = homeCache
+            ?.let { it.quickPicks + it.trending }.orEmpty()
             .mapNotNull { track ->
                 val id = track.artistId ?: return@mapNotNull null
                 ArtistSummary(
@@ -1019,37 +968,33 @@ class RustCatalogRepository(
             }
             .distinctBy { it.id }
 
-        if (loggedIn) {
-            ensureSession()
-            val following = runCatching {
-                val me = client.currentUser() ?: return@runCatching emptyList()
-                client.followings(me.id, 50u).map { it.toUiArtist(isFollowing = true) }
-            }.getOrDefault(emptyList())
-            return (following + fromCatalog)
-                .distinctBy { it.id }
-                .sortedBy { it.name.lowercase() }
+        WebMutationClient.hydrateSession()
+        if (!loggedIn && !WebMutationClient.hasOfficialSession()) return fromCatalog
+        val following = try {
+            fetchOfficialFollowings()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Older sessions can still display the public profile if the account read fails.
+            android.util.Log.w("SoundWave", "followings read failed: ${e.javaClass.simpleName}")
+            val uid = if (WebMutationClient.hasOfficialSession()) officialUserId()?.toULong() else myUserId
+            if (uid == null) return fromCatalog
+            ensureClientIdSeeded()
+            runCatching { client.followings(uid, 50u).map { it.toUiArtist(isFollowing = true) } }
+                .getOrDefault(emptyList())
         }
-
-        if (WebMutationClient.hasOfficialSession()) {
-            val following = runCatching { fetchOfficialFollowings() }.getOrDefault(emptyList())
-            if (following.isNotEmpty()) {
-                return (following + fromCatalog)
-                    .distinctBy { it.id }
-                    .sortedBy { it.name.lowercase() }
-            }
-        }
-
-        return fromCatalog
+        return (following + fromCatalog).distinctBy { it.id }.sortedBy { it.name.lowercase() }
     }
 
-    private suspend fun fetchOfficialFollowings(): List<ArtistSummary> {
-        val uid = officialUserId()?.toULong() ?: return emptyList()
-        ensureClientIdSeeded()
-        val list = runCatching {
-            client.followings(uid, 50u).map { it.toUiArtist(isFollowing = true) }
-        }.getOrDefault(emptyList())
-        android.util.Log.i("SoundWave", "official followings via api-v2: ${list.size}")
-        return list
+    private suspend fun fetchOfficialFollowings(): List<ArtistSummary> =
+        accountApi().followings().mapNotNull { parseJsonArtist(it, isFollowing = true) }
+
+    private suspend fun accountApi(): SoundCloudAccount {
+        WebMutationClient.hydrateSession()
+        if (WebMutationClient.hasOfficialSession()) return WebMutationClient.accountApi()
+        if (!loggedIn) throw SoundCloudStatusException(401)
+        ensureSession()
+        return WebMutationClient.accountApi(client.sessionInfo()?.accessToken)
     }
 
     override suspend fun getCurrentArtist(): ArtistSummary? = withContext(Dispatchers.IO) {
@@ -1069,6 +1014,10 @@ class RustCatalogRepository(
 
     override suspend fun getCommentsForTrack(trackId: String): List<TimedComment> = withContext(Dispatchers.IO) {
         val id = trackId.toULongOrNull() ?: return@withContext emptyList()
+        WebMutationClient.hydrateSession()
+        if (loggedIn || WebMutationClient.hasOfficialSession()) {
+            return@withContext accountApi().comments(id).mapNotNull { parseJsonComment(it, trackId) }
+        }
         ensureClientIdSeeded()
         client.comments(id, 200u).map { it.toUi(trackId) }
     }
@@ -1079,30 +1028,15 @@ class RustCatalogRepository(
         timestampMs: Long,
     ): TimedComment? = withContext(Dispatchers.IO) {
         val id = trackId.toULongOrNull() ?: return@withContext null
-        if (WebMutationClient.hasOfficialSession()) {
-            val payload = JSONObject().put(
-                "comment",
-                JSONObject()
-                    .put("body", body)
-                    .put("timestamp", timestampMs.coerceAtLeast(0L)),
-            ).toString()
-            val resp = runCatching {
-                WebMutationClient.requestApiV2("POST", "/tracks/$id/comments", webClientId(), payload)
-            }.getOrNull()
-            // Retry another endpoint only on a definitive "route unsupported" response.
-            // A timeout may already have created a playlist or posted the comment.
-            val result = if (resp?.status == 404 || resp?.status == 405) {
-                WebMutationClient.requestOfficial("POST", "/tracks/$id/comments", payload)
-            } else resp
-            if (result != null && result.ok) {
-                return@withContext runCatching { parseJsonComment(JSONObject(result.body), trackId) }.getOrNull()
-            }
-            return@withContext null
-        }
-        ensureSession()
-        runCatching {
-            client.postComment(id, body, timestampMs.toULong()).toUi(trackId)
-        }.getOrNull()
+        val clean = body.trim().takeIf { it.isNotEmpty() } ?: return@withContext null
+        val response = accountApi().comment(id, clean, timestampMs)
+        // The server accepted the write. Never issue a second POST just because metadata is missing.
+        val root = runCatching { JSONObject(response) }.getOrNull()
+        val comment = root?.optJSONObject("comment") ?: root
+        comment?.let { parseJsonComment(it, trackId) } ?: TimedComment(
+            id = "accepted_${System.nanoTime()}", trackId = trackId, author = "ты", body = clean,
+            timestampMs = timestampMs.coerceAtLeast(0L), postedAgo = "сейчас", avatarColor = accentFor(0L),
+        )
     }
 
     override suspend fun getArtistProfile(artistId: String): ArtistSummary? = withContext(Dispatchers.IO) {
@@ -1131,18 +1065,7 @@ class RustCatalogRepository(
     }
 
     override suspend fun setFollowing(artistId: String, following: Boolean): Boolean = withContext(Dispatchers.IO) {
-        val id = requireNotNull(artistId.toULongOrNull()) { "Некорректный ID артиста" }
-        if (WebMutationClient.hasOfficialSession()) {
-            val method = if (following) "PUT" else "DELETE"
-            val official = WebMutationClient.requestOfficial(method, "/me/followings/$id")
-            if (official.ok) return@withContext following
-            val fallbackMethod = if (following) "POST" else "DELETE"
-            val v2 = WebMutationClient.requestApiV2(fallbackMethod, "/me/followings/$id", webClientId())
-            if (!v2.ok) throw IllegalStateException("SoundCloud ${v2.status}")
-            return@withContext following
-        }
-        ensureSession()
-        if (following) client.follow(id) else client.unfollow(id)
+        accountApi().follow(artistId, following)
         following
     }
 
@@ -1188,12 +1111,15 @@ class RustCatalogRepository(
         liked
     }
 
+    override suspend fun getRepostedTrackIds(): Set<String>? = withContext(Dispatchers.IO) {
+        WebMutationClient.hydrateSession()
+        if (!loggedIn && !WebMutationClient.hasOfficialSession()) return@withContext null
+        accountApi().repostIds()
+    }
+
     override suspend fun setReposted(trackId: String, reposted: Boolean): Boolean = withContext(Dispatchers.IO) {
         val id = requireNotNull(trackId.toULongOrNull()) { "Некорректный ID трека" }
-        webMutation(
-            if (reposted) "POST" else "DELETE",
-            "/reposts/tracks/$id",
-        )
+        accountApi().repost(id, reposted)
         reposted
     }
 
@@ -1263,6 +1189,33 @@ class RustCatalogRepository(
             },
         )
         checkSession()
+        url
+    }
+
+    override suspend fun getAlternateStreamUrl(
+        trackId: String,
+        failedUrl: String,
+        isPreview: Boolean,
+    ): String? = withContext(Dispatchers.IO) {
+        val id = trackId.toLongOrNull()?.takeIf { it > 0 } ?: return@withContext null
+        WebMutationClient.hydrateSession()
+        val account = WebMutationClient.pairedStreams
+        if (!isPreview) (account ?: webStreams).invalidate(id.toULong(), failedUrl)
+        if (account == null) return@withContext null
+        fun checkSession() {
+            if (account !== WebMutationClient.pairedStreams) throw CancellationException("Playback session changed")
+        }
+        val fetch: suspend (String) -> String? = { path ->
+            checkSession()
+            WebMutationClient.mediaUrl(path, failedUrl)
+        }
+        val url = if (isPreview) {
+            resolveMobileMediaUrl(pairedPlaylists.previewPaths(id), fetch = fetch)
+        } else {
+            pairedPlaylists.fullStreamUrl(id, fetch)
+        }
+        checkSession()
+        if (!isPreview && url != null) account.rememberAlternate(id.toULong(), url)
         url
     }
 
@@ -1437,9 +1390,10 @@ internal fun parseJsonTrack(
         isPreview = preview,
         restriction = restriction,
         playsCount = stats.optLong("playback_count", 0L),
-        likesCount = stats.optLong("likes_count", 0L),
+        likesCount = stats.optLong("likes_count", stats.optLong("favoritings_count", 0L)),
         commentsCount = stats.optInt("comments_count", obj.optInt("comment_count", 0)),
         isLiked = forceLiked || obj.optBoolean("user_favorite", false),
+        isReposted = obj.optBoolean("user_reposted", false),
         artworkUrl = artworkUrl,
         artworkPalette = paletteFor(id, title),
         waveform = waveformFor(id),
@@ -1452,17 +1406,18 @@ internal fun parseJsonTrack(
 
 private fun parseJsonComment(obj: JSONObject, trackId: String): TimedComment? {
     val id = obj.optLong("id", 0L).takeIf { it > 0L }?.toString()
+        ?: obj.optString("urn").removePrefix("soundcloud:comments:").toULongOrNull()?.toString()
         ?: "srv_${System.currentTimeMillis()}"
     val body = obj.optString("body").trim()
     if (body.isEmpty()) return null
     val user = obj.optJSONObject("user")
-    val author = user?.optString("username")?.takeIf { it.isNotBlank() } ?: "ты"
+    val author = user?.optString("username")?.takeIf { it.isNotBlank() } ?: "SoundCloud"
     return TimedComment(
         id = id,
         trackId = trackId,
         author = author,
         body = body,
-        timestampMs = obj.optLong("timestamp", 0L),
+        timestampMs = if (obj.isNull("timestamp")) -1L else obj.optLong("timestamp", -1L),
         postedAgo = ageLabel(obj.optString("created_at")),
         avatarColor = accentFor(author.hashCode().toLong()),
         authorAvatarUrl = user?.imageUrl("avatar_url"),
@@ -1471,12 +1426,14 @@ private fun parseJsonComment(obj: JSONObject, trackId: String): TimedComment? {
 
 /** Never write back the filtered list of playable tracks. A stub with just an ID is still a member. */
 internal fun completePlaylistIds(obj: JSONObject, expectedId: ULong): List<ULong>? {
-    if (obj.optString("id").toULongOrNull() != expectedId) return null
+    if (obj.playlistId()?.toULongOrNull() != expectedId) return null
     val tracks = obj.optJSONArray("tracks") ?: return null
     if (tracks.length() != obj.optInt("track_count", -1)) return null
     return List(tracks.length()) { index ->
-        val id = tracks.optJSONObject(index)?.optString("id")?.toLongOrNull() ?: return null
-        if (id <= 0) return null
+        val item = tracks.optJSONObject(index) ?: return null
+        val urn = item.optString("urn").takeIf { !item.isNull("urn") }
+        val id = item.trackId() ?: return null
+        if (urn != null && urn != "soundcloud:tracks:$id") return null
         id.toULong()
     }
 }

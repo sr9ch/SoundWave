@@ -16,6 +16,5 @@ pub use models::{ChartEntry, ChartPage, Comment, Page, Playlist, Track, Transcod
 pub use session::Session;
 pub use stream::{Protocol, StreamInfo, StreamKind};
 
-/// Desktop Chrome UA. SoundCloud serves the web bundle (and a client_id inside it)
-/// only to something that looks like a browser.
+/// Android browser user agent for SoundCloud web requests.
 pub const USER_AGENT: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36";

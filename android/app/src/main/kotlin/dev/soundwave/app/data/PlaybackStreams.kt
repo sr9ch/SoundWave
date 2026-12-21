@@ -14,6 +14,14 @@ internal class PlaybackStreams(
     private data class Entry(val url: String, val expiresAt: Long)
     private val urls = ConcurrentHashMap<ULong, Entry>()
 
+    fun invalidate(id: ULong, failedUrl: String) {
+        urls[id]?.takeIf { it.url == failedUrl }?.let { urls.remove(id, it) }
+    }
+
+    fun rememberAlternate(id: ULong, url: String) {
+        urls[id] = Entry(url, now() + 120_000L)
+    }
+
     suspend fun resolve(
         id: ULong,
         web: suspend () -> String,

@@ -229,6 +229,8 @@ class PairedPlaylistsTest {
         val high = "$cdn/160/playlist.m3u8?x=3"
         val rows = JSONObject().put("hls_aac_160_url", high).put("hls_aac_96_url", low)
         assertEquals(high, rows.mediaTarget(false).toString())
+        assertEquals(low, rows.mediaTarget(false, high.substringBefore('?') + "?x=1").toString())
+        assertEquals(null, rows.mediaTarget(true, high))
         assertEquals(null, rows.mediaTarget(true))
         rows.put("hls_aac_160_url", "$cdn.example.org/path")
         assertEquals(low, rows.mediaTarget(false).toString())

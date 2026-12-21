@@ -22,10 +22,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.HowToReg
+import androidx.compose.material.icons.outlined.PersonAddAlt
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -44,6 +45,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
@@ -69,6 +73,8 @@ fun MiniPlayerBar(
     onToggleLike: () -> Unit,
     onSkipNext: () -> Unit,
     onSkipPrevious: () -> Unit,
+    isFollowingArtist: Boolean?,
+    onToggleArtistFollow: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val dragOffset = remember { Animatable(0f) }
@@ -81,6 +87,13 @@ fun MiniPlayerBar(
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 6.dp)
             .heightIn(min = 56.dp)
+            .testTag("mini_player")
+            .semantics {
+                customActions = listOf(
+                    CustomAccessibilityAction("Предыдущий трек") { onSkipPrevious(); true },
+                    CustomAccessibilityAction("Следующий трек") { onSkipNext(); true },
+                )
+            }
             .clip(CircleShape)
             .background(surface)
             .border(1.dp, TextPrimary.copy(alpha = 0.18f), CircleShape)
@@ -196,16 +209,19 @@ fun MiniPlayerBar(
             }
         }
 
-        IconButton(
-            onClick = onSkipNext,
-            modifier = Modifier.size(48.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.SkipNext,
-                contentDescription = "Следующий трек",
-                tint = TextPrimary,
-                modifier = Modifier.size(24.dp),
-            )
+        if (isFollowingArtist != null) {
+            IconButton(
+                onClick = onToggleArtistFollow,
+                modifier = Modifier.size(48.dp),
+            ) {
+                Icon(
+                    imageVector = if (isFollowingArtist) Icons.Outlined.HowToReg else Icons.Outlined.PersonAddAlt,
+                    contentDescription = if (isFollowingArtist) "Отписаться от ${track.artist}"
+                        else "Подписаться на ${track.artist}",
+                    tint = TextPrimary,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
         }
 
         IconButton(

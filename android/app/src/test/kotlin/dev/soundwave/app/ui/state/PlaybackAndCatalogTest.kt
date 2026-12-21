@@ -8,10 +8,12 @@ import dev.soundwave.app.data.playback.AudioPlayer
 import dev.soundwave.app.data.playback.NoopAudioPlayer
 import dev.soundwave.app.domain.CatalogRepository
 import dev.soundwave.app.domain.ChartGenre
+import dev.soundwave.app.domain.Playlist
 import dev.soundwave.app.domain.SearchResults
 import dev.soundwave.app.domain.TimedComment
 import dev.soundwave.app.domain.Track
 import dev.soundwave.app.domain.TrackRestriction
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -26,6 +28,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.io.IOException
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PlaybackAndCatalogTest {
@@ -63,6 +66,27 @@ class PlaybackAndCatalogTest {
 
     private fun model(repository: CatalogRepository) =
         SoundWaveViewModel(repository, player, ioDispatcher = dispatcher)
+
+    @Test fun accountRepostsApplyToNewSearchResultsAndRefreshDoesNotUndoUnrepost() {
+        val edits = mutableListOf<Boolean>()
+        val vm = model(object : CatalogRepository by demo {
+            override suspend fun getRepostedTrackIds() = setOf("external")
+            override suspend fun search(query: String) = SearchResults(
+                listOf(demo.getAllTracks().first().copy(id = "external", isReposted = false)),
+                emptyList(), emptyList(),
+            )
+            override suspend fun setReposted(trackId: String, reposted: Boolean): Boolean {
+                edits += reposted
+                return reposted
+            }
+        })
+        vm.submitSearch("external")
+        assertTrue(vm.uiState.value.tracksById.getValue("external").isReposted)
+        vm.toggleRepost("external")
+        vm.refreshCatalog()
+        assertEquals(listOf(false), edits)
+        assertFalse(vm.uiState.value.tracksById.getValue("external").isReposted)
+    }
 
     @Test fun genreChartUsesServerOrderAndLateResponsesCannotChangeTheSelection() {
         val hipHop = ChartGenre("hip-hop", "Hip Hop")
@@ -334,6 +358,86 @@ class PlaybackAndCatalogTest {
         assertEquals(TrackRestriction.UNSUPPORTED.label, vm.uiState.value.snackbarMessage)
     }
 
+    @Test fun missingSourceRetriesOneAlternateAtTheSamePositionThenContinuesTheQueue() {
+        val attempts = mutableListOf<String>()
+        val vm = model(object : CatalogRepository by demo {
+            override suspend fun getStreamUrl(trackId: String) = "https://cdn/$trackId"
+            override suspend fun getAlternateStreamUrl(trackId: String, failedUrl: String, isPreview: Boolean): String {
+                assertFalse(isPreview)
+                attempts += failedUrl
+                return "https://alternate/$trackId"
+            }
+        })
+        if (vm.uiState.value.autoplayRadio) vm.toggleAutoplayRadio()
+        vm.playTrack("t1", listOf("t1", "t2", "t3"))
+        vm.skipNext()
+        player.listener!!.onProgress(1_234L, 10_000L)
+        player.listener!!.onSourceUnavailable("404")
+        assertEquals("https://alternate/t2", player.media)
+        assertEquals(1_234L, player.startAt)
+        assertTrue(player.startedPlaying)
+        player.listener!!.onSourceUnavailable("410")
+        assertEquals(listOf("https://cdn/t2"), attempts)
+        assertEquals("https://cdn/t3", player.media)
+        assertEquals(0L, player.startAt)
+        assertEquals(listOf("t3", "t1"), vm.uiState.value.historyTrackIds)
+        assertTrue(vm.uiState.value.isPlaying)
+    }
+
+    @Test fun pausedOrReplacedTrackCannotRestartWhenItsAlternateArrives() {
+        for (pause in listOf(true, false)) {
+            val pending = CompletableDeferred<String>()
+            val vm = model(object : CatalogRepository by demo {
+                override suspend fun getStreamUrl(trackId: String) = "https://cdn/$trackId"
+                override suspend fun getAlternateStreamUrl(trackId: String, failedUrl: String, isPreview: Boolean) = pending.await()
+            })
+            vm.playTrack("t1", listOf("t1", "t2", "t3"))
+            vm.skipNext()
+            player.listener!!.onSourceUnavailable("404")
+            assertNull(player.media)
+            if (pause) vm.togglePlayPause() else vm.skipNext()
+            pending.complete("https://alternate/t2")
+            assertEquals(if (pause) null else "https://cdn/t3", player.media)
+            assertEquals(!pause, vm.uiState.value.isPlaying)
+            assertEquals(if (pause) "t2" else "t3", vm.uiState.value.currentTrackId)
+        }
+    }
+
+    @Test fun manualPauseHasPriorityOverDelayedEnd() {
+        val vm = model(object : CatalogRepository by demo {
+            override suspend fun getStreamUrl(trackId: String) = trackId
+        })
+        vm.playTrack("t1", listOf("t1", "t2", "t3"))
+        vm.togglePlayPause()
+        player.listener!!.onEnded()
+        assertFalse(vm.uiState.value.isPlaying)
+        assertEquals("t1", vm.uiState.value.currentTrackId)
+        assertEquals(listOf("t2", "t3"), vm.uiState.value.queueTrackIds)
+    }
+
+    @Test fun missingUrlsAdvanceOnlyInAnExistingQueueAndAccessFailuresStop() {
+        val vm = model(object : CatalogRepository by demo {
+            override suspend fun getStreamUrl(trackId: String): String? = when (trackId) {
+                "t2" -> throw SoundCloudStatusException(410)
+                "t3" -> throw SoundCloudStatusException(404)
+                else -> "https://cdn/$trackId"
+            }
+            override suspend fun getAlternateStreamUrl(trackId: String, failedUrl: String, isPreview: Boolean): String? =
+                throw SoundCloudStatusException(403)
+        })
+        if (vm.uiState.value.autoplayRadio) vm.toggleAutoplayRadio()
+        vm.playTrack("t2", listOf("t2", "t3", "t4"))
+        assertEquals("t2", vm.uiState.value.currentTrackId)
+        assertFalse(vm.uiState.value.isPlaying)
+        vm.playTrack("t1", listOf("t1", "t2", "t3", "t4", "t5"))
+        vm.skipNext()
+        assertEquals("https://cdn/t4", player.media)
+        player.listener!!.onSourceUnavailable("missing")
+        assertFalse(vm.uiState.value.isPlaying)
+        assertEquals("t4", vm.uiState.value.currentTrackId)
+        assertEquals(listOf("t5"), vm.uiState.value.queueTrackIds)
+    }
+
     @Test fun transientFailuresDoNotConsumeTheRestOfTheQueue() {
         for (error in listOf(java.io.IOException(), SoundCloudStatusException(401), SoundCloudStatusException(429))) {
             val vm = model(object : CatalogRepository by demo {
@@ -509,6 +613,152 @@ class PlaybackAndCatalogTest {
         vm.postTimedComment("rejected")
         assertEquals(before.currentComments, vm.uiState.value.currentComments)
         assertEquals(before.currentTrack!!.commentsCount, vm.uiState.value.currentTrack!!.commentsCount)
+        assertEquals("rejected", vm.uiState.value.commentDrafts["t1"])
+    }
+
+    @Test fun commentInFirstPageAndPostResponseCountsOnceAndKeepsNewDraft() = runBlocking {
+        val page = CompletableDeferred<List<TimedComment>>()
+        val posted = CompletableDeferred<TimedComment>()
+        var sends = 0
+        val vm = model(object : CatalogRepository by demo {
+            override suspend fun getAllTracks() = demo.getAllTracks().map { it.copy(commentsCount = 0) }
+            override suspend fun getCommentsForTrack(trackId: String) = page.await()
+            override suspend fun postComment(trackId: String, body: String, timestampMs: Long): TimedComment {
+                sends++
+                return posted.await()
+            }
+        })
+        val row = demo.postComment("t1", "first", 0L)
+        vm.postTimedComment("first")
+        vm.postTimedComment("first")
+        assertEquals(1, sends)
+        assertTrue("t1" in vm.uiState.value.sendingComments)
+        vm.editCommentDraft("second")
+        page.complete(listOf(row))
+        posted.complete(row)
+        assertEquals(listOf(row), vm.uiState.value.currentComments)
+        assertEquals(1, vm.uiState.value.currentTrack!!.commentsCount)
+        assertEquals("second", vm.uiState.value.commentDrafts["t1"])
+        assertTrue(vm.uiState.value.sendingComments.isEmpty())
+    }
+
+    @Test fun failedWritesKeepDraftRepostAndPlaylistWithoutReportingSuccess() {
+        val vm = model(object : CatalogRepository by demo {
+            override suspend fun postComment(trackId: String, body: String, timestampMs: Long): TimedComment =
+                throw SoundCloudStatusException(429)
+            override suspend fun setReposted(trackId: String, reposted: Boolean) = !reposted
+            override suspend fun createPlaylist(title: String): Playlist = throw SoundCloudStatusException(403)
+            override suspend fun addTrackToPlaylist(playlistId: String, trackId: String): Boolean =
+                throw IOException("private URL")
+        })
+        val before = vm.uiState.value
+        vm.postTimedComment("retry")
+        assertEquals("retry", vm.uiState.value.commentDrafts["t1"])
+        assertTrue(vm.uiState.value.sendingComments.isEmpty())
+        assertTrue(vm.uiState.value.snackbarMessage.orEmpty().contains("429"))
+        vm.toggleRepost("t1")
+        assertEquals(before.currentTrack!!.isReposted, vm.uiState.value.currentTrack!!.isReposted)
+        assertTrue(vm.uiState.value.snackbarMessage.orEmpty().contains("не подтвердил"))
+        vm.createPlaylist("title")
+        assertTrue(vm.uiState.value.snackbarMessage.orEmpty().contains("403"))
+        vm.addTrackToPlaylist(before.playlists.first { it.canEdit }.id, "t2")
+        assertEquals(before.playlists, vm.uiState.value.playlists)
+        assertTrue(vm.uiState.value.snackbarMessage.orEmpty().contains("Нет связи"))
+        assertFalse(vm.uiState.value.snackbarMessage.orEmpty().contains("private URL"))
+    }
+
+    @Test fun slowLibraryCannotRemoveNewPlaylistOrUndoTrackEdit() = runBlocking {
+        val gate = CompletableDeferred<List<Playlist>>()
+        val original = demo.getPlaylists().first().copy(trackIds = emptyList(), tracks = emptyList())
+        var refresh = false
+        val vm = model(object : CatalogRepository by demo {
+            override suspend fun getPlaylists() = if (refresh) gate.await() else listOf(original)
+            override suspend fun createPlaylist(title: String) = original.copy(id = "new", title = title)
+            override suspend fun addTrackToPlaylist(playlistId: String, trackId: String) = true
+        })
+        refresh = true
+        vm.refreshCatalog()
+        vm.createPlaylist("new")
+        vm.addTrackToPlaylist(original.id, "t2")
+        gate.complete(listOf(original))
+        assertEquals(listOf("new", original.id), vm.uiState.value.playlists.map { it.id })
+        assertEquals(listOf("t2"), vm.uiState.value.findPlaylist(original.id)!!.trackIds)
+    }
+
+    @Test fun emptyPlaylistResponseCannotPretendToHaveSavedQueue() {
+        var creates = 0
+        val vm = model(object : CatalogRepository by demo {
+            override suspend fun createPlaylistWithTracks(title: String, trackIds: List<String>): Playlist {
+                creates++
+                return demo.getPlaylists().first().copy(id = "incomplete", trackIds = emptyList(), tracks = emptyList())
+            }
+            override suspend fun getPlaylist(playlistId: String): Playlist = throw IOException()
+        })
+        vm.saveQueueAsPlaylist("new")
+        assertEquals(1, creates)
+        assertTrue(vm.uiState.value.findPlaylist("incomplete")!!.trackIds.isEmpty())
+        assertTrue(vm.uiState.value.snackbarMessage.orEmpty().contains("не подтвердил"))
+    }
+
+    @Test fun failedOrCancelledFollowDoesNotOverrideTheNextAccountRefresh() {
+        var serverFollowing = false
+        var failure: Exception? = null
+        val vm = model(object : CatalogRepository by demo {
+            override suspend fun getArtists() = listOf(demo.getArtists().first().copy(isFollowing = serverFollowing))
+            override suspend fun setFollowing(artistId: String, following: Boolean): Boolean {
+                failure?.let { throw it }
+                return !following
+            }
+        })
+        vm.openArtist("a1")
+        for ((error, expected) in listOf(
+            SoundCloudStatusException(401) to "401",
+            SoundCloudStatusException(403) to "403",
+            SoundCloudStatusException(403, captcha = true) to "CAPTCHA",
+            SoundCloudStatusException(429) to "429",
+            SoundCloudStatusException(503) to "503",
+            IOException() to "Нет связи",
+            null to "отклонил",
+        )) {
+            failure = error
+            vm.toggleFollowArtist()
+            assertTrue(vm.uiState.value.snackbarMessage.orEmpty().contains(expected))
+            assertFalse(vm.uiState.value.selectedArtist!!.isFollowing)
+        }
+        vm.clearSnackbar()
+        failure = CancellationException()
+        vm.toggleFollowArtist()
+        assertNull(vm.uiState.value.snackbarMessage)
+        serverFollowing = true
+        vm.refreshCatalog()
+        assertTrue(vm.uiState.value.artists.single().isFollowing)
+        assertTrue(vm.uiState.value.selectedArtist!!.isFollowing)
+    }
+
+    @Test fun confirmedFollowFromSearchSurvivesPartialRefreshAndStaleResults() {
+        val vm = model(object : CatalogRepository by demo {
+            override suspend fun search(query: String): SearchResults {
+                val artist = demo.getArtists().first().copy(id = "external", isFollowing = false)
+                return SearchResults(emptyList(), listOf(artist), emptyList())
+            }
+            override suspend fun setFollowing(artistId: String, following: Boolean): Boolean {
+                if (!following) throw SoundCloudStatusException(403)
+                return true
+            }
+        })
+        vm.submitSearch("external")
+        vm.openArtist("external")
+        vm.toggleFollowArtist()
+        vm.toggleFollowArtist()
+        assertTrue(vm.uiState.value.snackbarMessage.orEmpty().contains("403"))
+        assertTrue(vm.uiState.value.selectedArtist!!.isFollowing)
+        vm.closeArtist()
+        vm.refreshCatalog()
+        assertTrue(vm.uiState.value.artists.single { it.id == "external" }.isFollowing)
+        vm.submitSearch("external again")
+        assertTrue(vm.uiState.value.remoteSearchArtists.single().isFollowing)
+        vm.openArtist("external")
+        assertTrue(vm.uiState.value.selectedArtist!!.isFollowing)
     }
 
     @Test fun lateMutationResultsCannotRepopulateLoggedOutAccount() {

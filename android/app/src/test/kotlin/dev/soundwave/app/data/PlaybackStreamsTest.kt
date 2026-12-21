@@ -9,6 +9,16 @@ import uniffi.sc_ffi.FfiException
 import java.io.IOException
 
 class PlaybackStreamsTest {
+    @Test fun oldFailureNeverEvictsANewerSource() = runBlocking {
+        val streams = PlaybackStreams()
+        assertEquals("first", streams.resolve(7u, { "first" }, null))
+        streams.invalidate(7u, "first")
+        assertEquals("second", streams.resolve(7u, { "second" }, null))
+        streams.rememberAlternate(7u, "alternate")
+        streams.invalidate(7u, "second")
+        assertEquals("alternate", streams.resolve(7u, { "third" }, null))
+    }
+
     @Test fun pairedPlaybackChecksExplicitAccountFormatsWhenWebHasNoFullStream() = runBlocking {
         for (error in listOf(
             FfiException.Drm(7u), FfiException.Preview(7u), FfiException.NoStream(7u),

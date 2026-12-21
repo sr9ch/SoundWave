@@ -43,17 +43,14 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,x86_64-linux-android
+          targets: aarch64-linux-android
 
       - uses: Swatinem/rust-cache@v2
 
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
 
-      - name: Build Rust CLI (Linux x86_64)
-        run: cargo build --locked --release -p sc-cli
-
-      - name: Build 16 KB aligned Android native libs
+      - name: Build 16 KB aligned Android ARM64 library
         env:
           RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384"
         run: |
@@ -61,7 +58,6 @@ jobs:
           echo "Using NDK: $NDK_DIR"
           ANDROID_NDK_HOME="$NDK_DIR" cargo ndk \
             -t arm64-v8a \
-            -t x86_64 \
             -o android/app/src/main/jniLibs \
             build --locked -p sc-ffi --release
 
@@ -101,11 +97,8 @@ jobs:
 
       - name: Package release assets and checksums
         shell: bash
-        env:
-          TAG: ${{ steps.meta.outputs.tag }}
         run: |
-          cp target/release/sc "dist/sc-linux-x86_64-${TAG}"
-          (cd dist && sha256sum * > SHA256SUMS.txt)
+          (cd dist && sha256sum *.aab *.apk > SHA256SUMS.txt)
           ls -lh dist/
 
       - name: Publish GitHub Release

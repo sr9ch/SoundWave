@@ -10,10 +10,12 @@ import android.os.Handler
 import android.os.Looper
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSourceBitmapLoader
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
@@ -80,6 +82,16 @@ class PlaybackService : MediaSessionService() {
         // after changing the output device). Always follow the actual player.
         AudioDspController.attach(rawPlayer.audioSessionId, replayGainProcessor)
         rawPlayer.addListener(object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) {
+                // The controller can lose the typed HTTP cause when the error crosses the
+                // MediaSession boundary. Keep only the status and the unique playback ID.
+                val id = rawPlayer.currentMediaItem?.mediaId
+                val status = generateSequence<Throwable>(error) { it.cause }
+                    .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
+                    .firstOrNull()?.responseCode
+                lastHttpError = if (id != null && status != null) id to status else null
+            }
+
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
                 AudioDspController.attach(audioSessionId, replayGainProcessor)
             }
@@ -224,6 +236,11 @@ class PlaybackService : MediaSessionService() {
     }
 
     companion object {
+        @Volatile private var lastHttpError: Pair<String, Int>? = null
+
+        internal fun httpStatusFor(mediaId: String?): Int? =
+            lastHttpError?.takeIf { it.first == mediaId }?.second
+
         const val CHANNEL_ID = "soundwave_playback"
         const val NOTIFICATION_ID = 1001
     }

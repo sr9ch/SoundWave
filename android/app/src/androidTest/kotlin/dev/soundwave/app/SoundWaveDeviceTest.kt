@@ -12,6 +12,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -19,6 +20,8 @@ import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.soundwave.app.data.DemoCatalogRepository
@@ -70,6 +73,7 @@ class SoundWaveDeviceTest {
                     onPlayTrack = vm::playTrack,
                     onTogglePlayPause = vm::togglePlayPause,
                     onSkipNext = vm::skipNext,
+                    onSkipPrevious = vm::skipPrevious,
                     onSeekFraction = { fraction ->
                         seekFractions.add(fraction)
                         vm.seekToFraction(fraction)
@@ -86,10 +90,12 @@ class SoundWaveDeviceTest {
                     onCloseArtist = vm::closeArtist,
                     onClosePlaylist = vm::closePlaylist,
                     onToggleFollowArtist = vm::toggleFollowArtist,
+                    onToggleTrackArtistFollow = vm::toggleTrackArtistFollow,
                     onOpenNowPlaying = vm::openNowPlaying,
                     onCloseNowPlaying = vm::closeNowPlaying,
                     onOpenSheet = vm::openSheet,
                     onDismissSheet = vm::dismissSheet,
+                    onEditCommentDraft = vm::editCommentDraft,
                     onPostComment = vm::postTimedComment,
                     onSelectLibrarySection = vm::setLibrarySection,
                     onCloseLibrarySection = vm::closeLibrarySection,
@@ -109,6 +115,7 @@ class SoundWaveDeviceTest {
     }
 
     private fun tapText(text: String) = compose.onNodeWithText(text).performClick()
+    private fun miniPlayer() = compose.onNodeWithTag("mini_player").assertIsDisplayed()
     private fun tapIcon(label: String) {
         val button = if (state.activeTab == AppTab.FEED) {
             // Scrolling a short viewport may compose another card with the same actions.
@@ -168,6 +175,26 @@ class SoundWaveDeviceTest {
             assertEquals(12_000L, posted.timestampMs)
             assertEquals("t1", posted.trackId)
         }
+    }
+
+    @Test
+    fun rejectedCommentKeepsTextForExplicitRetry() {
+        compose.runOnIdle {
+            catalog.rejectComment = true
+            model.openSheet(ActiveModalSheet.COMMENTS)
+        }
+        val text = "Сохранить до отправки"
+        enter(text)
+        tapIcon("Отправить комментарий")
+        compose.onNodeWithText(text).assertIsDisplayed()
+        compose.runOnIdle {
+            assertTrue(state.snackbarMessage.orEmpty().contains("403"))
+            assertTrue(state.currentComments.none { it.body == text })
+            catalog.rejectComment = false
+        }
+        tapIcon("Отправить комментарий")
+        compose.onNodeWithContentDescription("Отправить комментарий").assertIsNotEnabled()
+        compose.runOnIdle { assertEquals(1, state.currentComments.count { it.body == text }) }
     }
 
     @Test
@@ -241,7 +268,7 @@ class SoundWaveDeviceTest {
         assertTrue(list.fetchSemanticsNode().boundsInRoot.bottom <= pause.fetchSemanticsNode().boundsInRoot.top)
         pause.performTouchInput { click() }
         compose.onNodeWithContentDescription("Играть").assertIsDisplayed().performTouchInput { click() }
-        compose.onNodeWithContentDescription("Следующий трек").assertIsDisplayed().performTouchInput { click() }
+        miniPlayer().performTouchInput { swipeLeft() }
         compose.runOnIdle {
             assertEquals("repeated", state.selectedPlaylistId)
             assertEquals("t2", state.currentTrackId)
@@ -257,7 +284,7 @@ class SoundWaveDeviceTest {
             model.playTrack("t1", listOf("t1", "t2", "t3", "t4"))
         }
         for (nextId in listOf("t2", "t4")) {
-            tapIcon("Следующий трек")
+            miniPlayer().performTouchInput { swipeLeft() }
             compose.waitUntil(5_000) { state.currentTrackId == nextId && state.isPlaying }
             compose.onNodeWithContentDescription("Пауза").assertIsDisplayed()
         }
@@ -278,10 +305,9 @@ class SoundWaveDeviceTest {
             model.openPlaylist("repeated")
             model.playTrack("t2")
         }
-        compose.onNodeWithContentDescription("Следующий трек").assertIsDisplayed()
-        compose.onAllNodesWithText(state.currentTrack!!.title).onLast().assertIsDisplayed().performClick()
+        miniPlayer().performClick()
         compose.onNodeWithContentDescription("Свернуть плеер").assertIsDisplayed().performClick()
-        compose.onNodeWithContentDescription("Следующий трек").assertIsDisplayed()
+        miniPlayer()
         compose.runOnIdle { assertEquals("repeated", state.selectedPlaylistId) }
     }
 
@@ -296,7 +322,7 @@ class SoundWaveDeviceTest {
         // The profile header and the tracks section title precede the three rows.
         list.performScrollToIndex(3)
         compose.onNodeWithText(state.artistTracks[1].title).assertIsDisplayed().performTouchInput { click() }
-        compose.onNodeWithContentDescription("Следующий трек").assertIsDisplayed()
+        miniPlayer()
         compose.onNodeWithContentDescription("Пауза").assertIsDisplayed()
         compose.runOnIdle {
             assertEquals("t3", state.currentTrackId)
@@ -321,6 +347,41 @@ class SoundWaveDeviceTest {
             assertEquals(12_000L, state.positionMs)
             assertEquals(listOf("t4"), state.queueTrackIds)
         }
+    }
+
+    @Test
+    fun miniPlayerFollowsTheCurrentArtistWithoutNavigatingAndReflectsProfileChanges() {
+        compose.onNodeWithContentDescription("Следующий трек").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Подписаться на KROWN").assertIsDisplayed().performTouchInput { click() }
+        compose.runOnIdle {
+            assertEquals(null, state.selectedArtist)
+            assertFalse(state.isNowPlayingOpen)
+            assertTrue(state.artists.single { it.id == "101" }.isFollowing)
+            model.openArtist("101")
+        }
+        compose.onNodeWithContentDescription("Отписаться от KROWN").assertIsDisplayed()
+        tapText("Вы подписаны")
+        compose.onNodeWithContentDescription("Подписаться на KROWN").assertIsDisplayed()
+        compose.runOnIdle {
+            assertFalse(state.artists.single { it.id == "101" }.isFollowing)
+            assertFalse(state.selectedArtist!!.isFollowing)
+        }
+    }
+
+    @Test
+    fun miniPlayerSwipesBackAndHidesFollowForSelfAndUnknownArtist() {
+        compose.runOnIdle {
+            if (state.autoplayRadio) model.toggleAutoplayRadio()
+            model.playTrack("t1", listOf("t1", "t2", "t3"))
+        }
+        miniPlayer().performTouchInput { swipeLeft() }
+        compose.runOnIdle { assertEquals("t2", state.currentTrackId) }
+        compose.onNodeWithContentDescription("Подписаться на ", substring = true).assertDoesNotExist()
+        miniPlayer().performTouchInput { swipeLeft() }
+        compose.runOnIdle { assertEquals("t3", state.currentTrackId) }
+        compose.onNodeWithContentDescription("Подписаться на ", substring = true).assertDoesNotExist()
+        miniPlayer().performTouchInput { swipeRight() }
+        compose.runOnIdle { assertEquals("t2", state.currentTrackId) }
     }
 
     @Test
@@ -387,6 +448,11 @@ class SoundWaveDeviceTest {
 
         override suspend fun getAllTracks() = demo.getAllTracks().map {
             it.copy(
+                artistId = when (it.id) {
+                    "t1" -> "101"
+                    "t2" -> accountId
+                    else -> it.artistId
+                },
                 isLiked = false,
                 isReposted = false,
                 durationMs = if (it.id == "t10") 0L else it.durationMs,
@@ -427,8 +493,11 @@ class SoundWaveDeviceTest {
             saved = tracks
         }
 
-        override suspend fun postComment(trackId: String, body: String, timestampMs: Long): TimedComment =
-            demo.postComment(trackId, body, timestampMs).copy(id = "confirmed")
+        var rejectComment = false
+        override suspend fun postComment(trackId: String, body: String, timestampMs: Long): TimedComment {
+            if (rejectComment) throw SoundCloudStatusException(403)
+            return demo.postComment(trackId, body, timestampMs).copy(id = "confirmed")
+        }
 
         override suspend fun createPlaylist(title: String): Playlist =
             demo.getPlaylists().first().copy(

@@ -11,9 +11,8 @@ static RE_BUNDLE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r#"https://a-v2\.sndcdn\.com/assets/[^"'\s]+\.js"#).expect("bundle regex")
 });
 
-/// Pages that still ship the client id to a plain HTTP client. The mobile
-/// Next.js app carries the id in its `__NEXT_DATA__` payload and stays
-/// reachable when the desktop edge blocks; desktop pages are the fallback.
+/// The mobile web app carries the id in its `__NEXT_DATA__` payload.
+/// The main site and Discover are fallback sources.
 const PAGES: &[&str] = &[
     "https://m.soundcloud.com/",
     "https://soundcloud.com/",
@@ -164,7 +163,7 @@ impl ClientIdSource {
         }
 
         Err(ScError::NoClientId(format!(
-            "no client_id in the web bundles; pass one manually (SC_CLIENT_ID); {}",
+            "no client_id in the SoundCloud web bundles; {}",
             notes.join("; ")
         )))
     }

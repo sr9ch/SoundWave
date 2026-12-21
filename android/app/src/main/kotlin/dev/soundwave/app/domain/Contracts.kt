@@ -30,6 +30,8 @@ interface CatalogRepository {
     suspend fun getHomeFeed(): HomeFeedData
     suspend fun getTrending(genre: ChartGenre): List<Track> = emptyList()
     suspend fun getFollowingFeed(): List<FeedItem>
+    /** Null leaves the existing state intact if no authenticated snapshot is available. */
+    suspend fun getRepostedTrackIds(): Set<String>? = null
     suspend fun getPlaylists(): List<Playlist>
     suspend fun getArtists(): List<ArtistSummary>
     suspend fun getGenreTiles(): List<GenreTile>
@@ -78,6 +80,7 @@ interface CatalogRepository {
 
     /** Signed CDN url for Media3. Null when the track cannot be played. */
     suspend fun getStreamUrl(trackId: String): String? = null
+    suspend fun getAlternateStreamUrl(trackId: String, failedUrl: String, isPreview: Boolean): String? = null
 
     /** Verifies a SoundCloud `oauth_token` and returns the account name. */
     suspend fun login(token: String, refreshToken: String? = null): String? = null

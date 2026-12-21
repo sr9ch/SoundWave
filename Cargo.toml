@@ -1,5 +1,5 @@
 [workspace]
-members = ["sc-core", "sc-cli", "sc-ffi"]
+members = ["sc-core", "sc-ffi"]
 resolver = "2"
 
 [workspace.package]

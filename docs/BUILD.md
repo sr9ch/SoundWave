@@ -1,30 +1,26 @@
 # Сборка SoundWave
 
-[О проекте](../README.md) · [Команды CLI](CLI.md) · [Проверки на Android](#4-соберите-debug-apk-и-запустите-проверки)
+[О проекте](../README.md) · [Проверки на Android](#4-соберите-debug-apk-и-запустите-проверки)
 
-Команды рассчитаны на Linux и Bash. Выполняйте их из корня репозитория. Для сборки только консольного клиента достаточно Rust. Для Android сначала соберите нативные библиотеки, затем APK.
+Выполняйте команды в Bash из корня репозитория. Сначала соберите нативную библиотеку для Android, затем APK.
 
 ## Структура проекта
 
 | Каталог | Назначение |
 | --- | --- |
 | [sc-core](../sc-core/) | Rust-ядро для работы с каталогом, сессиями, аудиопотоками и загрузками |
-| [sc-cli](../sc-cli/) | Консольный клиент `sc` |
 | [sc-ffi](../sc-ffi/) | Библиотека `libsc_ffi.so` и генератор Kotlin-кода UniFFI |
 | [android](../android/) | Приложение на Jetpack Compose, плеер Media3 и загрузка нативной библиотеки через JNA |
 | [assets](../assets/) | Исходники логотипа |
 
-## Rust и CLI
+## Rust
 
 Установите стабильную версию Rust через [rustup](https://rustup.rs/). В репозитории есть `Cargo.lock`, поэтому команды сборки используют `--locked`.
 
 ```bash
 rustup toolchain install stable
 rustup component add rustfmt clippy
-cargo build --locked --release -p sc-cli
 ```
-
-Готовый клиент находится в `target/release/sc`. Примеры поиска и скачивания приведены в [руководстве по CLI](CLI.md).
 
 Для проверки всех модулей Rust выполните следующие команды.
 
@@ -38,7 +34,7 @@ cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
 Установите JDK 17, Android SDK Platform 36, Build Tools, Platform Tools и NDK через SDK Manager в Android Studio. Версия NDK в [конфигурации приложения](../android/app/build.gradle.kts) — `29.0.14206865`. Для Gradle используйте обёртку `android/gradlew` из репозитория.
 
-Приложение поддерживает Android 8.0 и новее (API 26+). Целевой API — 36. APK включает две архитектуры — `arm64-v8a` и `x86_64`.
+Приложение поддерживает Android 8.0 и новее (API 26+). Целевой API — 36. APK и AAB собираются для `arm64-v8a`.
 
 ### 1. Подготовьте инструменты
 
@@ -48,22 +44,22 @@ cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
 export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865"
 export PATH="$ANDROID_HOME/platform-tools:$PATH"
-rustup target add aarch64-linux-android x86_64-linux-android
+rustup target add "$(rustc --print target-list | awk '/^aarch64-[^-]+-android$/')"
 cargo install cargo-ndk --locked
 ```
 
-### 2. Соберите нативные библиотеки
+### 2. Соберите нативную библиотеку
 
-**Этот шаг нужен после клонирования проекта и при изменениях в Rust-ядре.** Git игнорирует каталог `jniLibs`, а Gradle не вызывает Cargo автоматически. Без этих файлов APK может собраться, но клиент не сможет загрузить Rust-ядро.
+**Этот шаг нужен после клонирования проекта и при изменениях в Rust-ядре.** Git игнорирует каталог `jniLibs`, а Gradle не вызывает Cargo автоматически. Без `libsc_ffi.so` приложение не сможет загрузить Rust-ядро.
 
 ```bash
 RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384" \
-  cargo ndk -t arm64-v8a -t x86_64 \
+  cargo ndk -t arm64-v8a \
   -o android/app/src/main/jniLibs \
   build --locked --release -p sc-ffi
 ```
 
-Параметр компоновщика задаёт выравнивание сегментов ELF для устройств со страницами памяти 16 КБ. Проверьте, что в `android/app/src/main/jniLibs/` появились файлы `arm64-v8a/libsc_ffi.so` и `x86_64/libsc_ffi.so`.
+Параметр компоновщика задаёт выравнивание сегментов ELF для устройств со страницами памяти 16 КБ. Проверьте, что появился файл `android/app/src/main/jniLibs/arm64-v8a/libsc_ffi.so`.
 
 ### 3. Обновите Kotlin-код при изменении интерфейса UniFFI
 
@@ -71,7 +67,7 @@ RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384" \
 
 ```bash
 cargo build --locked -p sc-ffi
-cargo run --locked -p sc-ffi --features cli --bin uniffi-bindgen -- generate \
+cargo run --locked -p sc-ffi --all-features --bin uniffi-bindgen -- generate \
   --library target/debug/libsc_ffi.so \
   --language kotlin \
   --config sc-ffi/uniffi.toml \
@@ -153,6 +149,6 @@ Git игнорирует эти файлы. Не добавляйте их в к
 | `SOUNDWAVE_KEY_ALIAS` | Имя ключа |
 | `SOUNDWAVE_KEY_PASSWORD` | Пароль ключа |
 
-Публикацию запускает отправка нового тега `vX.Y.Z`. Workflow берёт имя версии из тега без `v`, задаёт код сборки по формуле `GITHUB_RUN_NUMBER + 1`, собирает CLI и нативные библиотеки, проверяет Android-код и подписывает APK и AAB. Теги с суффиксом вида `-rc.1` создают предварительные выпуски.
+Публикацию запускает отправка нового тега `vX.Y.Z`. Workflow берёт имя версии из тега без `v`, задаёт код сборки по формуле `GITHUB_RUN_NUMBER + 1`, собирает нативную библиотеку, проверяет Android-код и подписывает APK и AAB. Теги с суффиксом вида `-rc.1` создают предварительные выпуски.
 
-В стабильном выпуске должны быть файлы `SoundWave-vX.Y.Z.apk`, `SoundWave-vX.Y.Z.aab`, `sc-linux-x86_64-vX.Y.Z` и `SHA256SUMS.txt`. Сохраняйте точное имя APK. Встроенный клиент ищет его в последнем стабильном выпуске и сверяет размер и SHA-256 с полями `size` и `digest` в API GitHub. Перед установкой он также проверяет пакет, версию, код сборки и подпись. Перед выпуском из форка убедитесь, что код сборки больше предыдущего, и настройте адрес репозитория в [GitHubReleases.kt](../android/app/src/main/kotlin/dev/soundwave/app/update/GitHubReleases.kt).
+В стабильном выпуске должны быть файлы `SoundWave-vX.Y.Z.apk`, `SoundWave-vX.Y.Z.aab` и `SHA256SUMS.txt`. Сохраняйте точное имя APK. Встроенный клиент ищет его в последнем стабильном выпуске и сверяет размер и SHA-256 с полями `size` и `digest` в API GitHub. Перед установкой он также проверяет пакет, версию, код сборки и подпись. Перед выпуском из форка убедитесь, что код сборки больше предыдущего, и настройте адрес репозитория в [GitHubReleases.kt](../android/app/src/main/kotlin/dev/soundwave/app/update/GitHubReleases.kt).

@@ -505,6 +505,9 @@ private fun TrackSummary(
 @Composable
 fun CommentsSheet(
     comments: List<TimedComment>,
+    draft: String,
+    sending: Boolean,
+    onEditDraft: (String) -> Unit,
     total: Int,
     loaded: Boolean,
     failed: Boolean,
@@ -515,7 +518,6 @@ fun CommentsSheet(
     onSeekToComment: (Long) -> Unit,
     onPostComment: (String) -> Unit,
 ) {
-    var draft by rememberSaveable { mutableStateOf("") }
     val title = when {
         !loaded -> "Комментарии"
         total > comments.size -> "Комментарии · ${comments.size} из $total"
@@ -608,7 +610,7 @@ fun CommentsSheet(
         ) {
             BasicTextField(
                 value = draft,
-                onValueChange = { draft = it },
+                onValueChange = onEditDraft,
                 modifier = Modifier.weight(1f).semantics { contentDescription = "Комментарий" },
                 textStyle = MaterialTheme.typography.bodyMedium.copy(color = TextPrimary),
                 cursorBrush = SolidColor(AccentOrange),
@@ -622,12 +624,9 @@ fun CommentsSheet(
             )
             IconActionButton(
                 icon = Icons.AutoMirrored.Rounded.Send,
-                contentDescription = "Отправить комментарий",
-                onClick = {
-                    onPostComment(draft)
-                    draft = ""
-                },
-                enabled = draft.isNotBlank(),
+                contentDescription = if (sending) "Отправка комментария" else "Отправить комментарий",
+                onClick = { onPostComment(draft) },
+                enabled = !sending && draft.isNotBlank(),
                 iconSize = 22.dp,
                 tint = AccentOrange,
             )

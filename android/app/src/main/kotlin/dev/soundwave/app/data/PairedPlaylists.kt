@@ -218,7 +218,10 @@ internal class PairedPlaylists(
                 val entries = page.getJSONArray("collection")
                 for (i in 0 until entries.length()) tracks.put(entries.get(i))
                 val next = page.nextMobilePath("$path/tracks") ?: break
-                if (!visited.add(next)) break
+                if (!visited.add(next)) {
+                    if (obj.optInt("track_count", -1) != tracks.length()) throw JSONException("Repeated track cursor")
+                    break
+                }
                 currentCoroutineContext().ensureActive()
                 page = mobile(next).jsonObject()
             }
@@ -232,7 +235,9 @@ internal class PairedPlaylists(
             return partial.copy(isPartial = true)
         }
         val playlist = parseJsonPlaylist(obj, allowPreviews = true) ?: return null
-        return playlist.copy(isPartial = false, unavailableTrackCount = tracks.length() - playlist.tracks.size)
+        val shortPage = obj.optInt("track_count", tracks.length()) > tracks.length()
+        if (shortPage && tracks.length() == 0) throw JSONException("Missing playlist tracks")
+        return playlist.copy(isPartial = shortPage, unavailableTrackCount = tracks.length() - playlist.tracks.size)
     }
 
     private suspend fun fetchTracks(ids: List<Long>) = fetchMobileTracks(ids, mobilePost)

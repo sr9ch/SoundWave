@@ -31,6 +31,8 @@ interface AudioPlayer {
         fun onIsPlayingChanged(isPlaying: Boolean) {}
         fun onEnded()
         fun onError(message: String)
+        /** The selected rendition is missing or unsupported. Connection failures stay on onError. */
+        fun onSourceUnavailable(message: String) = onError(message)
     }
 }
 

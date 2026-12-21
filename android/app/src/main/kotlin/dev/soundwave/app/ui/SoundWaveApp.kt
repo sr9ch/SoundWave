@@ -246,6 +246,7 @@ fun SoundWaveApp(
             onToggleReplayGain = viewModel::toggleReplayGain,
             onUpdateCrossfade = viewModel::updateCrossfade,
             onSelectSleepTimer = viewModel::setSleepTimer,
+            onEditCommentDraft = viewModel::editCommentDraft,
             onPostComment = viewModel::postTimedComment,
             exportJsonProvider = viewModel::exportLibraryJsonPreview,
             onRefreshHome = { viewModel.refreshCatalog(force = true) },
@@ -263,6 +264,7 @@ fun SoundWaveApp(
             onOpenArtist = { id, name, handle -> viewModel.openArtist(id, name, handle) },
             onCloseArtist = viewModel::closeArtist,
             onToggleFollowArtist = viewModel::toggleFollowArtist,
+            onToggleTrackArtistFollow = viewModel::toggleTrackArtistFollow,
             onOpenPlaylist = viewModel::openPlaylist,
             onClosePlaylist = viewModel::closePlaylist,
         )
@@ -338,6 +340,7 @@ fun SoundWaveContent(
     onToggleReplayGain: () -> Unit = {},
     onUpdateCrossfade: (Int) -> Unit = {},
     onSelectSleepTimer: (dev.soundwave.app.domain.SleepTimerOption) -> Unit = {},
+    onEditCommentDraft: (String) -> Unit = {},
     onPostComment: (String) -> Unit = {},
     exportJsonProvider: () -> String = { "{}" },
     onRefreshHome: () -> Unit = {},
@@ -355,6 +358,7 @@ fun SoundWaveContent(
     onOpenArtist: (String, String?, String?) -> Unit = { _, _, _ -> },
     onCloseArtist: () -> Unit = {},
     onToggleFollowArtist: () -> Unit = {},
+    onToggleTrackArtistFollow: (String) -> Unit = {},
     onOpenPlaylist: (String) -> Unit = {},
     onClosePlaylist: () -> Unit = {},
 ) {
@@ -386,6 +390,8 @@ fun SoundWaveContent(
                     onExpand = onOpenNowPlaying,
                     onTogglePlayPause = onTogglePlayPause,
                     onToggleLike = { onToggleLike(track.id) },
+                    isFollowingArtist = state.currentTrackFollowTarget?.isFollowing,
+                    onToggleArtistFollow = { onToggleTrackArtistFollow(track.id) },
                     onSkipNext = onSkipNext,
                     onSkipPrevious = onSkipPrevious,
                     modifier = barModifier,
@@ -724,6 +730,9 @@ fun SoundWaveContent(
                     ActiveModalSheet.COMMENTS -> key(state.currentTrackId) {
                         CommentsSheet(
                             comments = state.currentComments,
+                            draft = state.commentDrafts[state.currentTrackId].orEmpty(),
+                            sending = state.currentTrackId in state.sendingComments,
+                            onEditDraft = onEditCommentDraft,
                             total = state.currentTrack?.commentsCount ?: 0,
                             loaded = state.currentTrackId in state.commentsByTrack,
                             failed = state.currentTrackId in state.failedCommentLoads,
