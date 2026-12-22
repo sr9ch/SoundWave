@@ -231,6 +231,15 @@ class Media3AudioPlayer(context: Context) : AudioPlayer {
         if (requests.isActive) controller?.volume = this.volume
     }
 
+    override fun beginTrackChange() {
+        stopTicker()
+        val active = requests.isActive
+        requests.clear()
+        // stop + clearMediaItems publishes STATE_NONE, drops audio focus and removes
+        // the media notification. Keep the session until setMediaItem replaces the song.
+        if (active) controller?.pause()
+    }
+
     override fun stop() {
         stopTicker()
         requests.clear()

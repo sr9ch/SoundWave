@@ -51,7 +51,7 @@ class SessionStore(context: Context) {
         if (BuildConfig.DEBUG) {
             Log.i(
                 TAG,
-                "session store: hasToken=true hasRefresh=${stored.refreshToken != null} user=${stored.userId}",
+                "session store: hasToken=true hasRefresh=${stored.refreshToken != null}",
             )
         }
         return stored

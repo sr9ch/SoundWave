@@ -81,9 +81,7 @@ internal fun JSONObject.playlistId(): String? {
     return when {
         systemId.matches(urn) -> urn
         systemId.matches(id) -> id
-        else -> (id.removePrefix("soundcloud:playlists:").toLongOrNull()
-            ?: urn.removePrefix("soundcloud:playlists:").toLongOrNull())
-            ?.takeIf { it > 0 }?.toString()
+        else -> entityId("playlists")?.toString()
     }
 }
 

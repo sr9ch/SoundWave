@@ -22,6 +22,8 @@ import dev.soundwave.app.data.StreamUnavailableException
 import dev.soundwave.app.data.WebMutationClient
 import dev.soundwave.app.data.playback.AudioDspController
 import dev.soundwave.app.data.playback.AudioPlayer
+import dev.soundwave.app.data.entityId
+import dev.soundwave.app.data.text
 import dev.soundwave.app.data.looksLikeLink
 import dev.soundwave.app.data.publicTrackLink
 import dev.soundwave.app.data.playback.Media3AudioPlayer
@@ -69,9 +71,22 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
+import uniffi.sc_ffi.FfiException
 import java.io.File
 import java.io.IOException
 import kotlin.math.abs
+
+// API exceptions can include a server response, signed URL or account data.
+private fun Throwable.catalogMessage(): String = when (this) {
+    is FfiException.Api -> "SoundCloud HTTP $status"
+    is SoundCloudStatusException -> "SoundCloud HTTP $status"
+    is FfiException.Auth -> "Войдите снова в SoundCloud"
+    is FfiException.Preview -> TrackRestriction.PREVIEW_ONLY.label
+    is FfiException.Drm, is FfiException.NoStream -> TrackRestriction.UNSUPPORTED.label
+    is IOException, is FfiException.Network -> "Нет связи с SoundCloud"
+    is FfiException.Io -> "Не удалось сохранить файл"
+    else -> "Повторите попытку позже"
+}
 
 enum class ActiveModalSheet {
     NONE,
@@ -574,7 +589,7 @@ class SoundWaveViewModel(
                 refreshLikes()
                 val user = runCatching { WebMutationClient.officialUserJson() }.getOrNull()
                 if (epoch != accountEpoch) return
-                val name = user?.optString("username")
+                val name = user?.text("username")
                 if (!name.isNullOrBlank()) {
                     _uiState.update { it.copy(accountName = name) }
                     if (knownOwner == null) {
@@ -596,9 +611,7 @@ class SoundWaveViewModel(
         loadFavorites(GUEST, epoch)
     }
 
-    private fun JSONObject.profileId(): String? =
-        optLong("id").takeIf { it > 0 }?.toString()
-            ?: optString("urn").substringAfterLast(':').toULongOrNull()?.toString()
+    private fun JSONObject.profileId(): String? = entityId("users")?.toString()
 
     private fun switchAccount() {
         accountEpoch++
@@ -945,7 +958,7 @@ class SoundWaveViewModel(
                 if (epoch != accountEpoch || favoritesOwner != null) return@launch
                 loadFavorites(user.profileId(), epoch)
                 if (epoch != accountEpoch) return@launch
-                _uiState.update { it.copy(accountName = user.optString("username").ifBlank { "SoundCloud" }) }
+                _uiState.update { it.copy(accountName = user.text("username") ?: "SoundCloud") }
                 refreshLikes()
             }
         } else refreshLikes()
@@ -974,14 +987,14 @@ class SoundWaveViewModel(
         }.getOrElse { error ->
             if (error is CancellationException) throw error
             if (epoch != accountEpoch) return@coroutineScope
-            android.util.Log.e("SoundWave", "catalog refresh failed", error)
+            android.util.Log.e("SoundWave", "catalog refresh failed: ${error.javaClass.simpleName}")
             scheduleAccountSections()
             _uiState.update {
                 it.copy(
                     isLoading = false,
                     isRefreshing = false,
                     snackbarMessage = if (it.tracksById.isEmpty()) {
-                        "Каталог не загрузился: ${error.message ?: "сеть"}"
+                        "Каталог не загрузился: ${error.catalogMessage()}"
                     } else {
                         "Не удалось обновить каталог"
                     },
@@ -1128,8 +1141,12 @@ class SoundWaveViewModel(
         val artistsDef = async(ioDispatcher) { runCatching { repository.getArtists() }.getOrDefault(emptyList()) }
         val genresDef = async(ioDispatcher) { runCatching { repository.getGenreTiles() }.getOrDefault(emptyList()) }
 
-        val feed = feedDef.await()
         val artists = artistsDef.await()
+        val artistNames = artists.associate { it.id to it.name }
+        val feed = feedDef.await().map { item ->
+            val name = item.reposterId?.let(artistNames::get)
+            if (name == null) item else item.copy(repostedBy = name)
+        }
         val genres = genresDef.await()
         if (epoch != accountEpoch) return@coroutineScope
         android.util.Log.i(
@@ -1197,7 +1214,7 @@ class SoundWaveViewModel(
             switchAccount()
             val user = runCatching { WebMutationClient.officialUserJson() }.getOrNull()
             currentCoroutineContext().ensureActive()
-            val name = user?.optString("username")?.takeIf { it.isNotBlank() }
+            val name = user?.text("username")
             if (BuildConfig.DEBUG) {
                 android.util.Log.i("SoundWave", "official login: hasName=${!name.isNullOrBlank()}")
             }
@@ -1274,9 +1291,11 @@ class SoundWaveViewModel(
                     )
                 }
                 refreshDownloads()
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Exception) {
-                android.util.Log.e("SoundWave", "download failed", error)
-                val detail = error.message?.take(80) ?: "проверь сеть"
+                android.util.Log.e("SoundWave", "download failed: ${error.javaClass.simpleName}")
+                val detail = error.catalogMessage()
                 _uiState.update {
                     it.copy(snackbarMessage = "Скачать не удалось: $detail")
                 }
@@ -1573,12 +1592,12 @@ class SoundWaveViewModel(
         prefetchJob?.cancel()
     }
 
-    private fun resetPlayback() {
+    private fun resetPlayback(replacing: Boolean) {
         cancelPendingPlayback()
         val wasPrepared = hasPreparedMedia
         hasPreparedMedia = false
         playingSource = null
-        if (wasPrepared) player.stop()
+        if (!replacing) player.stop() else if (wasPrepared) player.beginTrackChange()
         _playbackPositionMs.value = 0L
     }
 
@@ -1598,7 +1617,7 @@ class SoundWaveViewModel(
         historyBeforeNext: List<String>? = null,
         failedSource: PlayingSource? = null,
     ) {
-        resetPlayback()
+        resetPlayback(replacing = true)
         queueEdited = true
         _playbackPositionMs.value = positionMs
         _uiState.update { it.copy(isPlaying = true, positionMs = positionMs) }
@@ -1658,6 +1677,7 @@ class SoundWaveViewModel(
                     else -> null
                 }
                 val fallback = if (requested.isPreview) "Не удалось загрузить фрагмент" else "Поток недоступен для этого трека"
+                player.stop()
                 _uiState.update { it.copy(isPlaying = false, snackbarMessage = reason ?: fallback, trackNotice = null) }
                 return@launch
             }
@@ -2050,12 +2070,16 @@ class SoundWaveViewModel(
         _uiState.update { it.copy(selectedPlaylistId = null, isPlaylistLoading = false) }
     }
 
+    private fun pausePlayback() {
+        cancelPendingPlayback()
+        // During resolution the session still holds the previous item, not the selection.
+        if (hasPreparedMedia) player.pause() else player.stop()
+    }
+
     fun togglePlayPause() {
         val state = _uiState.value
         if (state.isPlaying) {
-            // Cancel any in-flight stream resolution so playback cannot start after Pause.
-            cancelPendingPlayback()
-            player.pause()
+            pausePlayback()
             _uiState.update { it.copy(isPlaying = false, positionMs = _playbackPositionMs.value) }
         } else {
             val currentId = state.currentTrackId ?: return
@@ -2087,7 +2111,6 @@ class SoundWaveViewModel(
 
     fun skipNext() {
         queueEdited = true
-        resetPlayback()
         var nextId: String? = null
         var needRelatedRadioSeed: String? = null
         var updatedHistory: List<String>? = null
@@ -2111,9 +2134,9 @@ class SoundWaveViewModel(
             next
         }
         updatedHistory?.let(::persistHistory)
-        _playbackPositionMs.value = 0L
         val seed = needRelatedRadioSeed
         if (seed != null) {
+            resetPlayback(replacing = true)
             // Queue is empty with Autoplay Radio enabled: fetch real related tracks first,
             // falling back to local catalog tracks if offline or empty.
             waitingForRadio = true
@@ -2146,12 +2169,15 @@ class SoundWaveViewModel(
                     if (fallback != null) {
                         selectTrack(fallback, emptyList(), historyBeforeNext)
                     } else {
+                        player.stop()
                         _uiState.update { it.copy(isPlaying = false, positionMs = 0L) }
                     }
                 }
             }
+        } else if (nextId != null) {
+            startPlayback(nextId, historyBeforeNext = historyBeforeNext)
         } else {
-            nextId?.let { startPlayback(it, historyBeforeNext = historyBeforeNext) }
+            resetPlayback(replacing = false)
         }
     }
 
@@ -2431,6 +2457,7 @@ class SoundWaveViewModel(
         radioJob?.cancel()
         if (waitingForRadio) {
             waitingForRadio = false
+            player.stop()
             _uiState.update { it.copy(isPlaying = false) }
         }
     }
@@ -2525,7 +2552,7 @@ class SoundWaveViewModel(
                 .onFailure { error ->
                     if (error is kotlinx.coroutines.CancellationException) throw error
                     android.util.Log.e("SoundWave", "search failed: ${error.javaClass.simpleName}")
-                    val message = error.message ?: "сеть"
+                    val message = error.catalogMessage()
                     _uiState.update { state ->
                         if (state.searchQuery.trim() != clean) return@update state
                         state.copy(
@@ -2690,8 +2717,7 @@ class SoundWaveViewModel(
                     val remainingSec = ((deadline - SystemClock.elapsedRealtime() + 999L) / 1000L).toInt()
                     if (remainingSec <= 0) {
                         sleepTimerDeadlineMs = null
-                        cancelPendingPlayback()
-                        player.pause()
+                        pausePlayback()
                         _uiState.update {
                             it.copy(
                                 isPlaying = false,

@@ -2,24 +2,38 @@ package dev.soundwave.app
 
 import android.app.Notification
 import android.app.NotificationManager
+import android.media.AudioManager
 import android.media.session.MediaController
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.media3.common.Player
 import androidx.media3.session.MediaSession.ConnectionResult
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import dev.soundwave.app.data.DemoCatalogRepository
 import dev.soundwave.app.data.playback.Media3AudioPlayer
+import dev.soundwave.app.domain.CatalogRepository
 import dev.soundwave.app.playback.PlaybackCommandBridge
 import dev.soundwave.app.playback.widgetPlayerCommands
+import dev.soundwave.app.ui.state.SoundWaveViewModel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
@@ -92,8 +106,56 @@ class PlaybackSessionTest {
         }
     }
 
+    @Test fun consecutiveSkipsKeepTheSessionAndStartAudioWithoutAnotherPlayCommand() {
+        assumeFalse("Avoid interrupting other music", context.getSystemService(AudioManager::class.java).isMusicActive)
+        val audio = File.createTempFile("skip", ".aac", context.cacheDir)
+        try {
+            // Silent AAC-LC (ADTS, 44.1 kHz stereo) exercises the platform decoder without the network.
+            val frame = intArrayOf(0xff, 0xf1, 0x50, 0x80, 1, 0xbf, 0xfc, 0x21, 0x10, 4, 0x60, 0x8c, 0x1c)
+            audio.writeBytes(ByteArray(frame.size * 220) { frame[it % frame.size].toByte() })
+            val catalog = object : CatalogRepository by DemoCatalogRepository() {
+                override suspend fun getStreamUrl(trackId: String) = Uri.fromFile(audio).toString()
+            }
+            ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
+                lateinit var model: SoundWaveViewModel
+                val player = Media3AudioPlayer(context)
+                scenario.onActivity { activity ->
+                    model = ViewModelProvider(activity, viewModelFactory {
+                        initializer { SoundWaveViewModel(catalog, player) }
+                    })[SoundWaveViewModel::class.java]
+                }
+                val states = LinkedBlockingQueue<Int>()
+                val callback = object : MediaController.Callback() {
+                    override fun onPlaybackStateChanged(state: PlaybackState?) {
+                        state?.let { states.add(it.state) }
+                    }
+                }
+                var controller: MediaController? = null
+                try {
+                    runBlocking { withTimeout(5_000) { model.uiState.first { "t2" in it.tracksById } } }
+                    scenario.onActivity { model.playTrack("t1", listOf("t1", "t2", "t3", "t4")) }
+                    controller = awaitOwnSession(model.uiState.value.currentTrack!!.title, PlaybackState.STATE_PLAYING)
+                    controller.registerCallback(callback, Handler(Looper.getMainLooper()))
+                    repeat(4) { index ->
+                        scenario.onActivity { if (index % 2 == 0) model.skipNext() else model.skipPrevious() }
+                        runBlocking { withTimeout(5_000) { model.playbackPositionMs.first { it > 200 } } }
+                        assertEquals(if (index % 2 == 0) "t2" else "t1", model.uiState.value.currentTrackId)
+                        assertTrue(model.uiState.value.isPlaying)
+                    }
+                    assertTrue("System session never played", PlaybackState.STATE_PLAYING in states)
+                    assertFalse("Lost playback session while switching: $states", PlaybackState.STATE_NONE in states)
+                } finally {
+                    controller?.unregisterCallback(callback)
+                    instrumentation.runOnMainSync { player.stop() }
+                }
+            }
+        } finally {
+            audio.delete()
+        }
+    }
+
     @Suppress("DEPRECATION")
-    private fun awaitOwnSession(title: String): MediaController {
+    private fun awaitOwnSession(title: String, expectedState: Int = PlaybackState.STATE_PAUSED): MediaController {
         // Only this application's MediaStyle notification. No notification listener or session scan.
         val notifications = context.getSystemService(NotificationManager::class.java)
         val deadline = SystemClock.elapsedRealtime() + 10_000L
@@ -105,12 +167,12 @@ class PlaybackSessionTest {
                 val controller = MediaController(context, token)
                 if (controller.packageName == context.packageName &&
                     controller.metadata?.description?.title?.toString() == title &&
-                    controller.playbackState?.state == PlaybackState.STATE_PAUSED
+                    controller.playbackState?.state == expectedState
                 ) return controller
             }
             SystemClock.sleep(50L)
         }
-        throw AssertionError("PlaybackService did not publish the paused test track")
+        throw AssertionError("PlaybackService did not publish the test track in state $expectedState")
     }
 
     private fun expectOne(expected: Int) {

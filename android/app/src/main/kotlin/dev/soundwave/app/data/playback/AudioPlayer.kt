@@ -23,6 +23,9 @@ interface AudioPlayer {
     fun seekTo(positionMs: Long)
     fun setSpeed(speed: Float, pitch: Float = 1f)
     fun setVolume(volume: Float)
+
+    /** Silence and retire the old request while resolving its replacement. */
+    fun beginTrackChange() = stop()
     fun stop()
     fun release()
 

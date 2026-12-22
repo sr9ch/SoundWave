@@ -53,6 +53,8 @@ import java.io.IOException
 import java.time.Duration
 import java.time.Instant
 import java.time.OffsetDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.sin
 
@@ -663,7 +665,8 @@ class RustCatalogRepository(
         val picks = if (native != null && (native.personalized || trending.isEmpty())) {
             native.quickPicks.map(FfiTrack::toUi)
         } else trending.filter { it.isAvailable }.take(8)
-        val fresh = HomeCatalog(picks, trending, charts, captions)
+        val ranking = trending.ifEmpty { native?.trending.orEmpty().map(FfiTrack::toUi) }
+        val fresh = HomeCatalog(picks, ranking, charts, captions)
         persistClientId()
         loginMutex.withLock {
             if (cacheRevision.get() == revision) {
@@ -681,12 +684,7 @@ class RustCatalogRepository(
         return runCatching { client.clientId() }.getOrDefault(WebMutationClient.CLIENT_ID)
     }
 
-    private suspend fun officialUserId(): Long? {
-        val user = WebMutationClient.officialUserJson() ?: return null
-        val direct = user.optLong("id", 0L)
-        if (direct > 0L) return direct
-        return user.optString("urn").substringAfterLast(':').toLongOrNull()
-    }
+    private suspend fun officialUserId(): Long? = WebMutationClient.officialUserJson()?.entityId("users")
 
     override suspend fun getAllTracks(): List<Track> = withContext(Dispatchers.IO) {
         ensureSession()
@@ -772,7 +770,7 @@ class RustCatalogRepository(
         }
 
         if (WebMutationClient.hasOfficialSession()) {
-            val officialItems = runCatching { fetchOfficialStream() }.getOrDefault(emptyList())
+            val officialItems = runCatching { parseAccountFeed(accountApi().feed()) }.getOrDefault(emptyList())
             if (officialItems.isNotEmpty()) return@withContext officialItems
 
             val followingsFeed = runCatching { buildFollowingsFeed() }.getOrDefault(emptyList())
@@ -819,49 +817,6 @@ class RustCatalogRepository(
                 track = uiTrack,
             )
         }
-    }
-
-    private suspend fun fetchOfficialStream(): List<FeedItem> {
-        val collection = accountApi().feed().getJSONArray("collection")
-        val items = buildList {
-            for (i in 0 until collection.length()) {
-                val entry = collection.optJSONObject(i) ?: continue
-                val type = entry.optString("type").lowercase()
-                if (type.startsWith("playlist")) continue
-                val trackObj = entry.optJSONObject("track")
-                    ?: entry.optJSONObject("origin")
-                    ?: entry.optJSONObject("playable")
-                    ?: if (entry.optString("kind") == "track") entry else null
-                if (trackObj == null) continue
-                val uiTrack = parseJsonTrack(trackObj) ?: continue
-                val isRepost = type.contains("repost")
-                val reposter = if (isRepost) {
-                    entry.optJSONObject("user")?.optString("username")?.takeIf { it.isNotBlank() }
-                        ?: entry.optJSONObject("reposter")?.optString("username")?.takeIf { it.isNotBlank() }
-                } else {
-                    null
-                }
-                val createdAt = entry.optString("created_at").ifBlank { trackObj.optString("created_at") }
-                val caption = trackObj.optString("description")
-                    .replace(Regex("\\s+"), " ")
-                    .trim()
-                    .take(140)
-                    .takeIf { it.isNotBlank() }
-                add(
-                    FeedItem(
-                        id = "stream_${uiTrack.id}_$i",
-                        trackId = uiTrack.id,
-                        repostedBy = reposter,
-                        postedAgo = ageLabel(createdAt),
-                        caption = caption,
-                        isLongSet = uiTrack.durationMs >= LONG_SET_MS,
-                        track = uiTrack,
-                    ),
-                )
-            }
-        }
-        android.util.Log.i("SoundWave", "official stream parsed: ${items.size} items")
-        return items
     }
 
     private suspend fun buildDiscoveryFeed(): List<FeedItem> {
@@ -1243,7 +1198,6 @@ class RustCatalogRepository(
         private const val HOME_DISK_TTL_MS = 24L * 60L * 60L * 1000L
         private const val STALE_PART_MS = 5L * 60L * 1000L
         private const val HOME_TTL_MS = 60_000L
-        private const val LONG_SET_MS = 20 * 60_000L
 
         private val GENRES = listOf(
             GenreTile("g1", "Electronic", "Electronic", "UKG · House · Bass", Color(0xFFFF5500)),
@@ -1259,6 +1213,48 @@ class RustCatalogRepository(
 }
 
 // ------------------------------------------------------------------ mapping
+
+private const val LONG_SET_MS = 20 * 60_000L
+
+internal fun parseAccountFeed(page: JSONObject): List<FeedItem> {
+    val collection = page.getJSONArray("collection")
+    return buildList {
+        for (i in 0 until collection.length()) {
+            val entry = collection.optJSONObject(i) ?: continue
+            val type = entry.optString("type").lowercase()
+            if (type.startsWith("playlist")) continue
+            val trackObj = entry.optJSONObject("track")
+                ?: entry.optJSONObject("origin")
+                ?: entry.optJSONObject("playable")
+                ?: if (entry.optString("kind") == "track") entry else null
+            if (trackObj == null) continue
+            val uiTrack = parseJsonTrack(trackObj) ?: continue
+            // /me/feed returns reposter as a user URN, not a nested user. Keep
+            // the repost even if the corresponding following hasn't loaded yet.
+            val isRepost = type.contains("repost")
+            val reposter = if (isRepost) {
+                entry.optJSONObject("reposter")?.text("username")
+                    ?: entry.optJSONObject("user")?.text("username")
+                    ?: "Репост"
+            } else null
+            val reposterId = if (isRepost) entry.text("reposter")?.userUrnId() else null
+            val createdAt = entry.text("created_at") ?: trackObj.text("created_at")
+            val caption = trackObj.text("description")?.replace(Regex("\\s+"), " ")?.take(140)
+            add(
+                FeedItem(
+                    id = "stream_${uiTrack.id}_$i",
+                    trackId = uiTrack.id,
+                    repostedBy = reposter,
+                    reposterId = reposterId,
+                    postedAgo = ageLabel(createdAt),
+                    caption = caption,
+                    isLongSet = uiTrack.durationMs >= LONG_SET_MS,
+                    track = uiTrack,
+                ),
+            )
+        }
+    }
+}
 
 private val BITRATE_REGEX = Regex("(\\d{2,3})k")
 private val SLUG_REGEX = Regex("[^a-z0-9]+")
@@ -1295,9 +1291,6 @@ internal suspend fun resolveMobileMediaUrl(
     return null
 }
 
-internal fun JSONObject.trackId(): Long? = optLong("id", 0L).takeIf { it > 0L }
-    ?: optString("urn").substringAfterLast(':').toLongOrNull()?.takeIf { it > 0L }
-
 private fun JSONObject.soundCloudUser(): JSONObject? =
     optJSONObject("user") ?: optJSONObject("_embedded")?.optJSONObject("user")
 
@@ -1325,9 +1318,7 @@ internal fun parseJsonTrack(
     keepUnavailable: Boolean = false,
 ): Track? {
     val id = obj.trackId() ?: return null
-    if (obj.isNull("title")) return null
-    val title = obj.optString("title").trim()
-    if (title.isEmpty()) return null
+    val title = obj.text("title") ?: return null
     var restriction = obj.trackRestriction()
     val preview = restriction == TrackRestriction.PREVIEW_ONLY && allowPreviews && obj.previewPaths().isNotEmpty()
     if (preview) restriction = null
@@ -1364,15 +1355,14 @@ internal fun parseJsonTrack(
     }
     val user = obj.soundCloudUser()
     val stats = obj.optJSONObject("_embedded")?.optJSONObject("stats") ?: obj
-    val artist = user?.optString("username")?.ifBlank { null } ?: "Unknown"
-    val artistId = user?.optLong("id", 0L)?.takeIf { it > 0L }?.toString()
-        ?: user?.optString("urn")?.substringAfterLast(':')?.takeIf { it.all(Char::isDigit) && it.isNotEmpty() }
-    val handleSlug = user?.optString("permalink")?.takeIf { it.isNotBlank() }
-        ?: user?.optString("permalink_url")?.trimEnd('/')?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+    val artist = user?.text("username") ?: "Unknown"
+    val artistId = user?.entityId("users")?.toString()
+    val handleSlug = user?.text("permalink")
+        ?: user?.text("permalink_url")?.trimEnd('/')?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
         ?: slug(artist)
     val avatarUrl = user?.imageUrl("avatar_url")
     val artworkUrl = obj.imageUrl("artwork_url") ?: avatarUrl
-    val tags = obj.optString("tag_list")
+    val tags = obj.text("tag_list").orEmpty()
         .split(' ')
         .map { it.trim().trim('"') }
         .filter { it.isNotEmpty() }
@@ -1384,7 +1374,7 @@ internal fun parseJsonTrack(
         artistId = artistId,
         artistAvatarUrl = avatarUrl,
         isVerifiedArtist = user?.optBoolean("verified", false) ?: false,
-        genre = obj.optString("genre").ifBlank { "SoundCloud" },
+        genre = obj.text("genre") ?: "SoundCloud",
         durationMs = if (preview) obj.optLong("snip_duration", obj.optLong("duration")).coerceAtLeast(0L)
             else obj.optLong("duration", obj.optLong("full_duration", 0L)).coerceAtLeast(0L),
         isPreview = preview,
@@ -1400,18 +1390,16 @@ internal fun parseJsonTrack(
         audioFormat = AudioFormatInfo(codec = codec, bitrateKbps = bitrate),
         uploadedAgo = ageLabel(obj.optString("created_at")),
         tags = tags,
-        permalinkUrl = obj.optString("permalink_url").takeIf { it.isNotBlank() },
+        permalinkUrl = obj.text("permalink_url"),
     )
 }
 
-private fun parseJsonComment(obj: JSONObject, trackId: String): TimedComment? {
-    val id = obj.optLong("id", 0L).takeIf { it > 0L }?.toString()
-        ?: obj.optString("urn").removePrefix("soundcloud:comments:").toULongOrNull()?.toString()
-        ?: "srv_${System.currentTimeMillis()}"
-    val body = obj.optString("body").trim()
-    if (body.isEmpty()) return null
-    val user = obj.optJSONObject("user")
-    val author = user?.optString("username")?.takeIf { it.isNotBlank() } ?: "SoundCloud"
+internal fun parseJsonComment(obj: JSONObject, trackId: String): TimedComment? {
+    if (!obj.isNull("track_urn") && obj.optString("track_urn") != "soundcloud:tracks:$trackId") return null
+    val id = obj.entityId("comments")?.toString() ?: "srv_${System.nanoTime()}"
+    val body = obj.text("body") ?: return null
+    val user = obj.soundCloudUser()
+    val author = user?.text("username") ?: "SoundCloud"
     return TimedComment(
         id = id,
         trackId = trackId,
@@ -1428,20 +1416,17 @@ private fun parseJsonComment(obj: JSONObject, trackId: String): TimedComment? {
 internal fun completePlaylistIds(obj: JSONObject, expectedId: ULong): List<ULong>? {
     if (obj.playlistId()?.toULongOrNull() != expectedId) return null
     val tracks = obj.optJSONArray("tracks") ?: return null
-    if (tracks.length() != obj.optInt("track_count", -1)) return null
+    if (tracks.length() != obj.optString("track_count").toIntOrNull()) return null
     return List(tracks.length()) { index ->
         val item = tracks.optJSONObject(index) ?: return null
-        val urn = item.optString("urn").takeIf { !item.isNull("urn") }
-        val id = item.trackId() ?: return null
-        if (urn != null && urn != "soundcloud:tracks:$id") return null
-        id.toULong()
+        item.trackId()?.toULong() ?: return null
     }
 }
 
 internal fun parseJsonPlaylist(obj: JSONObject, allowPreviews: Boolean = false): Playlist? {
     val id = obj.playlistId() ?: return null
-    val title = obj.optString("title").ifBlank { "Untitled playlist" }
-    val curator = obj.soundCloudUser()?.optString("username")?.takeIf { it.isNotBlank() } ?: "SoundCloud"
+    val title = obj.text("title") ?: "Untitled playlist"
+    val curator = obj.soundCloudUser()?.text("username") ?: "SoundCloud"
     val tracksArray = obj.optJSONArray("tracks")
     val tracks = buildList {
         if (tracksArray != null) {
@@ -1474,13 +1459,11 @@ internal fun parseJsonPlaylist(obj: JSONObject, allowPreviews: Boolean = false):
 }
 
 private fun parseJsonArtist(obj: JSONObject, isFollowing: Boolean): ArtistSummary? {
-    val id = obj.optLong("id", 0L).takeIf { it > 0L }
-        ?: obj.optString("urn").substringAfterLast(':').toLongOrNull()
-        ?: return null
-    val username = obj.optString("username").ifBlank { "SoundCloud" }
-    val name = obj.optString("full_name").ifBlank { username }
-    val handleSlug = obj.optString("permalink").takeIf { it.isNotBlank() }
-        ?: obj.optString("permalink_url").trimEnd('/').substringAfterLast('/').takeIf { it.isNotBlank() }
+    val id = obj.entityId("users") ?: return null
+    val username = obj.text("username") ?: "SoundCloud"
+    val name = obj.text("full_name") ?: username
+    val handleSlug = obj.text("permalink")
+        ?: obj.text("permalink_url")?.trimEnd('/')?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
         ?: slug(username)
     return ArtistSummary(
         id = id.toString(),
@@ -1490,7 +1473,7 @@ private fun parseJsonArtist(obj: JSONObject, isFollowing: Boolean): ArtistSummar
         isVerified = obj.optBoolean("verified", false),
         accent = accentFor(id),
         isFollowing = isFollowing,
-        city = obj.optString("city").takeIf { it.isNotBlank() },
+        city = obj.text("city"),
         trackCount = obj.optInt("track_count", 0),
         avatarUrl = obj.imageUrl("avatar_url"),
     )
@@ -1552,7 +1535,7 @@ internal fun parseCachedTracks(array: JSONArray?): List<Track> {
                     artistId = obj.optString("artistId").takeIf { it.isNotBlank() },
                     artistAvatarUrl = obj.imageUrl("artistAvatarUrl"),
                     isVerifiedArtist = obj.optBoolean("verified", false),
-                    genre = obj.optString("genre").ifBlank { "SoundCloud" },
+                    genre = obj.text("genre") ?: "SoundCloud",
                     durationMs = obj.optLong("durationMs", 0L),
                     isPreview = obj.optBoolean("isPreview"),
                     restriction = TrackRestriction.entries.firstOrNull { it.name == obj.optString("restriction") },
@@ -1709,8 +1692,13 @@ private fun ageLabel(raw: String?): String {
     }
 }
 
+private val accountDateFormat = DateTimeFormatter.ofPattern("uuuu/MM/dd HH:mm:ss Z", Locale.ROOT)
+
 private fun parseInstant(raw: String?): Instant? {
     if (raw.isNullOrBlank()) return null
+    if (raw.getOrNull(4) == '/') {
+        return runCatching { OffsetDateTime.parse(raw, accountDateFormat).toInstant() }.getOrNull()
+    }
     return runCatching { Instant.parse(raw) }
         .recoverCatching { OffsetDateTime.parse(raw).toInstant() }
         .getOrNull()

@@ -273,7 +273,7 @@ fn tags(raw: &Option<String>) -> Vec<String> {
 /// preview-only (`SNIP`) tracks. Keep them out of collections the user can play.
 fn playable(track: &Track) -> bool {
     let policy_ok = matches!(
-        track.policy.as_deref(),
+        track.playback_policy(),
         None | Some("ALLOW") | Some("MONETIZE") | Some("AD_SUPPORTED")
     );
     !track.title.is_empty()
@@ -513,7 +513,7 @@ impl ScClient {
         );
 
         let mut chart_err: Option<ScError> = None;
-        let mut trending: Vec<Track> = match chart_res {
+        let trending: Vec<Track> = match chart_res {
             Ok(chart_page) => {
                 let page: ChartPage = chart_page;
                 page.collection
@@ -529,12 +529,18 @@ impl ScClient {
         };
 
         // Region-blocked or unavailable charts can arrive empty or return an error.
-        // Fall back to search so a fresh account still gets a usable home screen.
+        // Search can populate quick picks but must never masquerade as a chart.
+        let mut suggestions = Vec::new();
         if trending.is_empty() && !matches!(chart_err, Some(ScError::Api { status: 429, .. })) {
             for query in ["lofi", "house", "music"] {
                 if let Ok(page) = self.core.search_tracks(query, limit).await {
-                    trending = page.collection.into_iter().filter(playable).collect();
-                    if !trending.is_empty() {
+                    suggestions = page
+                        .collection
+                        .into_iter()
+                        .filter(playable)
+                        .take(8)
+                        .collect();
+                    if !suggestions.is_empty() {
                         break;
                     }
                 }
@@ -555,19 +561,21 @@ impl ScClient {
             }
         }
 
-        if trending.is_empty() && !personalized {
+        if trending.is_empty() && suggestions.is_empty() && !personalized {
             if let Some(err) = chart_err {
                 return Err(err.into());
             }
         }
 
-        let quick_source: Vec<&Track> = if personalized {
-            feed.iter().collect()
+        let quick_source = if personalized {
+            &feed
+        } else if trending.is_empty() {
+            &suggestions
         } else {
-            trending.iter().take(8).collect()
+            &trending
         };
-        let quick_picks: Vec<FfiTrack> = quick_source
-            .into_iter()
+        let quick_picks = quick_source
+            .iter()
             .take(8)
             .map(|t| self.map_track(t))
             .collect();
@@ -913,6 +921,7 @@ impl ScClient {
     fn map_track(&self, track: &Track) -> FfiTrack {
         self.cache_track(track);
         let artist = track.user.as_ref();
+        let policy = track.playback_policy();
         FfiTrack {
             id: track.id,
             title: track.title.clone(),
@@ -941,8 +950,9 @@ impl ScClient {
             permalink_url: track.permalink_url.clone(),
             created_at: track.created_at.clone(),
             tags: tags(&track.tag_list),
-            policy: track.policy.clone(),
-            streamable: track.streamable.unwrap_or(false),
+            policy: policy.map(str::to_owned),
+            streamable: track.streamable.unwrap_or(false)
+                && !matches!(policy, Some("BLOCK" | "GEO_BLOCKED")),
             downloadable: track.downloadable.unwrap_or(false),
             is_snippet: track.is_snippet(),
             has_drm: track.has_drm(),
@@ -1042,6 +1052,32 @@ mod tests {
             tags(&Some(r#"pop "deep house" "indie rock" jazz"#.into())),
             ["pop", "deep house", "indie rock", "jazz"]
         );
+    }
+
+    #[test]
+    fn nested_tracks_respect_access_even_when_policy_says_allow() {
+        let page: sc_core::Page<Track> = serde_json::from_str(
+            r#"{"collection":[
+            {"id":1,"title":"One","streamable":true,"policy":"ALLOW","access":"blocked"},
+            {"id":2,"title":"Two","streamable":true,"policy":"ALLOW","access":"preview"},
+            {"id":3,"title":"Three","streamable":true,"policy":"ALLOW","blocked_reason":"COUNTRY"},
+            {"id":4,"title":"Four","streamable":true,"policy":"ALLOW","access":"playable"}
+        ]}"#,
+        )
+        .unwrap();
+        let client = ScClient::new().unwrap();
+        for (track, policy) in page
+            .collection
+            .iter()
+            .zip(["BLOCK", "SNIP", "GEO_BLOCKED", "ALLOW"])
+        {
+            assert_eq!(playable(track), track.id == 4);
+            assert_eq!(track.has_full_stream(), track.id == 4);
+            let mapped = client.map_track(track);
+            assert_eq!(mapped.policy.as_deref(), Some(policy));
+            assert_eq!(mapped.is_snippet, track.id == 2);
+            assert_eq!(mapped.streamable, matches!(track.id, 2 | 4));
+        }
     }
 
     #[test]

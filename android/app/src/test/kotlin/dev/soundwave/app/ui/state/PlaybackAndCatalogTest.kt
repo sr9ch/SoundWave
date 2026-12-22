@@ -28,6 +28,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import uniffi.sc_ffi.FfiException
 import java.io.IOException
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -45,6 +46,7 @@ class PlaybackAndCatalogTest {
         var startAt = 0L
         var startedPlaying = false
         var resumes = 0
+        var stops = 0
         override fun play(
             url: String,
             positionMs: Long,
@@ -58,14 +60,40 @@ class PlaybackAndCatalogTest {
             startedPlaying = playWhenReady
         }
         override fun resume() { resumes++ }
-        override fun stop() {
+        override fun beginTrackChange() {
             media = null
             listener?.onIsPlayingChanged(false)
+        }
+        override fun stop() {
+            stops++
+            beginTrackChange()
         }
     }
 
     private fun model(repository: CatalogRepository) =
         SoundWaveViewModel(repository, player, ioDispatcher = dispatcher)
+
+    @Test fun feedMatchesReposterToAnAlreadyLoadedArtist() {
+        val vm = model(object : CatalogRepository by demo {
+            override suspend fun getFollowingFeed() = listOf(
+                demo.getFollowingFeed().first().copy(repostedBy = "Репост", reposterId = "33"),
+            )
+            override suspend fun getArtists() = listOf(demo.getArtists().first().copy(id = "33", name = "Artist"))
+        })
+        assertEquals("Artist", vm.uiState.value.feedItems.single().repostedBy)
+    }
+
+    @Test fun searchAndDownloadErrorsDoNotExposeResponsesOrSignedUrls() {
+        val vm = model(object : CatalogRepository by demo {
+            override suspend fun search(query: String): SearchResults = throw FfiException.Api(429u, "private response")
+            override suspend fun downloadTrack(trackId: String): String = throw IOException("private URL")
+        })
+        vm.submitSearch("example")
+        assertEquals("SoundCloud HTTP 429", vm.uiState.value.searchError)
+        assertFalse(vm.uiState.value.snackbarMessage.orEmpty().contains("private"))
+        vm.downloadTrack("t1")
+        assertFalse(vm.uiState.value.snackbarMessage.orEmpty().contains("private"))
+    }
 
     @Test fun accountRepostsApplyToNewSearchResultsAndRefreshDoesNotUndoUnrepost() {
         val edits = mutableListOf<Boolean>()
@@ -496,6 +524,25 @@ class PlaybackAndCatalogTest {
         assertEquals(12_000L, vm.playbackPositionMs.value)
     }
 
+    @Test fun pauseDuringSkipDiscardsTheOldItemAndCancelsTheNewOne() {
+        val gate = CompletableDeferred<String>()
+        val vm = model(object : CatalogRepository by demo {
+            override suspend fun getStreamUrl(trackId: String) = if (trackId == "t2") gate.await() else trackId
+        })
+        vm.playTrack("t1", listOf("t1", "t2", "t3"))
+        vm.skipNext()
+        assertEquals(0, player.stops)
+        assertTrue(vm.uiState.value.isPlaying)
+        vm.togglePlayPause()
+        gate.complete("t2")
+        assertEquals(1, player.stops)
+        assertFalse(vm.uiState.value.isPlaying)
+        assertNull(player.media)
+        vm.togglePlayPause()
+        assertEquals("t2", player.media)
+        assertTrue(player.startedPlaying)
+    }
+
     @Test fun failedSwitchAndPlaybackErrorNeverResumePreviousMedia() {
         var attempts = 0
         val vm = model(object : CatalogRepository by demo {
@@ -504,6 +551,7 @@ class PlaybackAndCatalogTest {
         })
         vm.playTrack("t1")
         vm.playTrack("t2")
+        assertEquals(1, player.stops)
         assertNull(player.media)
         assertFalse(vm.uiState.value.isPlaying)
         vm.togglePlayPause()

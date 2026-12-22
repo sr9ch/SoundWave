@@ -114,6 +114,7 @@ data class FeedItem(
     val caption: String? = null,
     val isLongSet: Boolean = false,
     val track: Track? = null,
+    val reposterId: String? = null,
 )
 
 @Immutable

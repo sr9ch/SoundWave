@@ -49,6 +49,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.soundwave.app.data.WebMutationClient
+import dev.soundwave.app.data.sessionValue
 import dev.soundwave.app.ui.components.PrimaryButton
 import dev.soundwave.app.ui.components.SecondaryButton
 import dev.soundwave.app.ui.theme.AccentOrange
@@ -57,6 +58,7 @@ import dev.soundwave.app.ui.theme.StatusError
 import dev.soundwave.app.ui.theme.TextMuted
 import dev.soundwave.app.ui.theme.TextPrimary
 import dev.soundwave.app.ui.theme.TextSecondary
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import org.json.JSONObject
@@ -88,7 +90,8 @@ fun PairingLoginScreen(
         busy = true
         status = "Создаём код…"
         val created = runCatching { WebMutationClient.createPairingCode() }.getOrElse { failure ->
-            error = failure.message ?: "нет связи с SoundCloud"
+            if (failure is CancellationException) throw failure
+            error = "Нет связи с SoundCloud"
             busy = false
             return@LaunchedEffect
         }
@@ -98,8 +101,8 @@ fun PairingLoginScreen(
             return@LaunchedEffect
         }
         val json = runCatching { JSONObject(created.body) }.getOrNull()
-        val pairCode = json?.optString("code")?.takeIf { it.isNotBlank() }
-        val pollToken = json?.optString("poll_token")?.takeIf { it.isNotBlank() }
+        val pairCode = json?.sessionValue("code")
+        val pollToken = json?.sessionValue("poll_token")
         val interval = json?.optString("poll_interval_seconds")?.toLongOrNull() ?: 3L
         if (pairCode == null || pollToken == null) {
             error = "Не удалось разобрать ответ SoundCloud"
@@ -138,7 +141,7 @@ fun PairingLoginScreen(
                         return@LaunchedEffect
                     }
                     val token = runCatching {
-                        JSONObject(exchanged.body).getJSONObject("session").getString("access_token")
+                        JSONObject(exchanged.body).getJSONObject("session").sessionValue("access_token")
                     }.getOrNull()
                     if (token.isNullOrBlank()) {
                         error = "SoundCloud не вернул токен"

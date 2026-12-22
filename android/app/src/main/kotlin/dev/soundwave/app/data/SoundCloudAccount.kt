@@ -14,6 +14,26 @@ private const val API = "https://api.soundcloud.com"
 private const val FOLLOWINGS = "$API/me/followings"
 private val accountJson = "application/json; charset=utf-8".toMediaType()
 
+// optString turns a JSON null into the literal text "null" on Android.
+internal fun JSONObject.text(key: String) = (opt(key) as? String)?.trim()?.takeIf { it.isNotEmpty() }
+
+internal fun JSONObject.sessionValue(key: String) = text(key)?.takeUnless { it.equals("null", ignoreCase = true) }
+
+internal fun String.userUrnId(): String? = takeIf { it.startsWith("soundcloud:users:") }
+    ?.removePrefix("soundcloud:users:")?.toLongOrNull()?.takeIf { it > 0 }?.toString()
+
+// A numeric ID and a typed URN must identify the same object. Avoid optLong:
+// it truncates fractional IDs and can round numeric strings via Double.
+internal fun JSONObject.entityId(kind: String): Long? {
+    val prefix = "soundcloud:$kind:"
+    val id = if (isNull("id")) null else optString("id").removePrefix(prefix).toLongOrNull() ?: return null
+    val urn = if (isNull("urn")) null else optString("urn")
+    val number = (id ?: urn?.removePrefix(prefix)?.toLongOrNull()) ?: return null
+    return number.takeIf { it > 0 && (urn == null || urn == "$prefix$it") }
+}
+
+internal fun JSONObject.trackId(): Long? = entityId("tracks")
+
 private fun trackUrn(id: ULong): String {
     require(id > 0uL)
     return "soundcloud:tracks:$id"
@@ -74,12 +94,18 @@ internal class SoundCloudAccount(private val send: suspend (Request) -> String) 
             currentCoroutineContext().ensureActive()
             if (!visited.add(request.url.toString())) throw JSONException("Repeated collection cursor")
             val page = JSONTokener(send(request)).nextValue()
-            val items = if (page is JSONArray) page else (page as JSONObject).getJSONArray("collection")
+            val items = when (page) {
+                is JSONArray -> page
+                is JSONObject -> page.getJSONArray("collection")
+                else -> throw JSONException("Invalid collection")
+            }
             for (i in 0 until minOf(items.length(), limit - entries.size)) entries.add(items.getJSONObject(i))
-            if (entries.size >= limit || page !is JSONObject || page.isNull("next_href") || items.length() == 0) break
-            val next = first.url.resolve(page.getString("next_href")) ?: throw JSONException("Invalid collection cursor")
+            // Filtering can leave an empty page with a valid continuation.
+            if (entries.size >= limit || page !is JSONObject || page.isNull("next_href")) break
+            val href = page.getString("next_href").takeIf { it.isNotBlank() } ?: break
+            val next = first.url.resolve(href) ?: throw JSONException("Invalid collection cursor")
             // Only reuse pagination parameters. Never forward a server-supplied host or credentials.
-            if (next.encodedPath != first.url.encodedPath) throw JSONException("Unexpected collection path")
+            if (next.pathSegments != first.url.pathSegments) throw JSONException("Unexpected collection path")
             val url = first.url.newBuilder()
             val key = listOf("cursor", "offset").firstOrNull { !next.queryParameter(it).isNullOrBlank() }
                 ?: throw JSONException("Missing collection cursor")

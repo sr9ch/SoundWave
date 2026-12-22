@@ -201,7 +201,7 @@ object WebMutationClient {
     }
 
     suspend fun acceptOfficialSession(token: String, datadome: String?) = hydrateMutex.withLock {
-        require(token.isNotBlank())
+        require(token.isNotBlank() && !token.equals("null", ignoreCase = true))
         val cleanCookie = datadome?.takeIf { it.isNotBlank() }?.removePrefix("datadome=")
         withContext(Dispatchers.IO) {
             checkNotNull(store()).saveOfficial(token, cleanCookie)
@@ -240,9 +240,7 @@ object WebMutationClient {
             if (!result.ok) return@withLock null
             val root = runCatching { JSONObject(result.body) }.getOrNull() ?: return@withLock null
             val user = root.optJSONObject("user") ?: root
-            val id = user.optLong("id").takeIf { it > 0L }
-                ?: user.optString("urn").substringAfterLast(':').toLongOrNull()?.takeIf { it > 0L }
-                ?: return@withLock null
+            val id = user.entityId("users") ?: return@withLock null
             // A profile request may finish after logout or a new pairing.
             hydrateMutex.withLock publish@{
                 if (owner != officialToken) return@publish null
@@ -256,7 +254,7 @@ object WebMutationClient {
 
     suspend fun officialAccountName(): String? {
         val user = officialUserJson() ?: return null
-        return user.optString("username").takeIf { it.isNotBlank() }
+        return user.text("username")
     }
 
     internal suspend fun accountApi(legacyToken: String? = null): SoundCloudAccount {
@@ -315,7 +313,7 @@ object WebMutationClient {
         http.newCall(request).execute().use { response ->
             val text = response.body?.string().orEmpty()
             if (BuildConfig.DEBUG) {
-                Log.i(TAG, "api-v2 official: $verb $path -> ${response.code} (${text.length} bytes)")
+                Log.i(TAG, "api-v2 official: $verb -> ${response.code} (${text.length} bytes)")
             }
             Result(response.code, text)
         }
@@ -443,7 +441,7 @@ object WebMutationClient {
         http.newCall(request).execute().use { response ->
             val text = response.body?.string().orEmpty()
             if (BuildConfig.DEBUG) {
-                Log.i(TAG, "public result: $verb ${path.substringBefore('?')} -> ${response.code}")
+                Log.i(TAG, "public result: $verb -> ${response.code}")
             }
             Result(response.code, text)
         }
@@ -457,7 +455,7 @@ object WebMutationClient {
         val text = response.body?.string().orEmpty()
         if (BuildConfig.DEBUG) {
             val challenge = response.header("X-DD-B") != null
-            Log.i(TAG, "official result: $method ${path.substringBefore('?')} -> ${response.code}${if (challenge) " (background challenge)" else ""}")
+            Log.i(TAG, "official result: $method -> ${response.code}${if (challenge) " (background challenge)" else ""}")
         }
         Result(response.code, text)
     }
@@ -555,7 +553,7 @@ object WebMutationClient {
         http.newCall(request).execute().use { response ->
             val text = response.body?.string().orEmpty()
             if (BuildConfig.DEBUG) {
-                Log.i(TAG, "mutation result: $verb ${path.substringBefore('?')} -> ${response.code}")
+                Log.i(TAG, "mutation result: $verb -> ${response.code}")
             }
             Result(response.code, text)
         }
@@ -620,8 +618,7 @@ object WebMutationClient {
                 Log.i(TAG, "token $label: ${response.code}")
             }
             if (response.isSuccessful) {
-                runCatching { JSONObject(text).optString("access_token") }
-                    .getOrNull()?.takeIf { it.isNotBlank() }
+                runCatching { JSONObject(text).sessionValue("access_token") }.getOrNull()
             } else {
                 null
             }

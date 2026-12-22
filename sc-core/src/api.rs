@@ -38,26 +38,10 @@ impl Resolved {
 
 // Keep explicit access limits when the catalog supplies them separately from policy.
 fn track_record(value: Value) -> Result<Track> {
-    let access = value.get("access").and_then(Value::as_str);
-    let regional = value["geo_blocked"] == true
-        || value["blocked_reason"].as_str().is_some_and(|reason| {
-            matches!(
-                reason.trim().to_ascii_uppercase().as_str(),
-                "GEO_BLOCKED" | "COUNTRY" | "REGION"
-            )
-        });
-    let blocked = access == Some("blocked") || value["blocked"] == true;
-    let preview = access == Some("preview") || value["snipped"] == true;
     let mut track: Track = serde_json::from_value(value)?;
-    if regional {
-        track.policy = Some("GEO_BLOCKED".into());
-    } else if blocked && !track.blocked_by_policy() {
-        track.policy = Some("BLOCK".into());
-    }
+    track.policy = track.playback_policy().map(str::to_owned);
     if track.blocked_by_policy() {
         track.streamable = Some(false);
-    } else if preview {
-        track.policy = Some("SNIP".into());
     }
     Ok(track)
 }
@@ -432,6 +416,9 @@ impl SoundCloud {
     pub async fn track_with_secret(&self, id: u64, secret: Option<&str>) -> Result<Track> {
         let value = self.media_info(&format!("/tracks/{id}"), secret).await?;
         let mut track = track_record(value)?;
+        if track.id != id {
+            return Err(ScError::Other("track ID mismatch".into()));
+        }
         if let Some(secret) = secret {
             track.secret_token = Some(secret.to_owned());
         }
@@ -497,13 +484,9 @@ impl SoundCloud {
                 && (allowed || track.policy.is_none())
                 && (track.transcodings().is_empty() || missing_flag)
             {
-                let full = self
+                **track = self
                     .track_with_secret(track.id, track.secret_token.as_deref())
                     .await?;
-                if full.id != track.id {
-                    return Err(ScError::Other("resolved track ID mismatch".into()));
-                }
-                **track = full;
             }
         }
 
@@ -927,6 +910,17 @@ mod tests {
             .await?
             .into_track()
             .unwrap())
+    }
+
+    #[tokio::test]
+    async fn track_detail_rejects_a_different_record() {
+        let (http, base) = crate::test_http::serve(1, |_| {
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"id\":43,\"streamable\":true}"
+        });
+        let sc =
+            SoundCloud::with_transport(http.clone(), Arc::new(ClientIdSource::new(http)), base);
+        sc.seed_client_id("test").await;
+        assert!(matches!(sc.track(42).await, Err(ScError::Other(_))));
     }
 
     #[tokio::test]

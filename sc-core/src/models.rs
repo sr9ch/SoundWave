@@ -185,9 +185,19 @@ pub struct Track {
     pub reposts_count: Option<u64>,
     #[serde(default)]
     pub comment_count: Option<u64>,
-    /// Includes GEO_BLOCKED when the catalog explicitly identifies a regional restriction.
     #[serde(default)]
     pub policy: Option<String>,
+    // Lists and compact API records can supply restrictions separately from policy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub geo_blocked: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snipped: Option<bool>,
     #[serde(default)]
     pub monetization_model: Option<String>,
     #[serde(default)]
@@ -234,9 +244,33 @@ impl Track {
         self.transcodings().iter().any(Transcoding::is_drm)
     }
 
+    /// Match the single-track and collection paths, including nested playlist entries.
+    pub fn playback_policy(&self) -> Option<&str> {
+        let policy = self.policy.as_deref();
+        let access = self.access.as_deref().unwrap_or_default();
+        let regional = self.geo_blocked == Some(true)
+            || self.blocked_reason.as_deref().is_some_and(|reason| {
+                ["GEO_BLOCKED", "COUNTRY", "REGION"]
+                    .iter()
+                    .any(|value| reason.trim().eq_ignore_ascii_case(value))
+            });
+        if regional || policy == Some("GEO_BLOCKED") {
+            Some("GEO_BLOCKED")
+        } else if policy == Some("BLOCK")
+            || self.blocked == Some(true)
+            || access.eq_ignore_ascii_case("blocked")
+        {
+            Some("BLOCK")
+        } else if self.snipped == Some(true) || access.eq_ignore_ascii_case("preview") {
+            Some("SNIP")
+        } else {
+            policy
+        }
+    }
+
     /// 30s preview: policy SNIP or every transcoding is snipped.
     pub fn is_snippet(&self) -> bool {
-        if self.policy.as_deref() == Some("SNIP") {
+        if self.playback_policy() == Some("SNIP") {
             return true;
         }
         let t = self.transcodings();
@@ -244,7 +278,7 @@ impl Track {
     }
 
     pub(crate) fn blocked_by_policy(&self) -> bool {
-        matches!(self.policy.as_deref(), Some("BLOCK" | "GEO_BLOCKED"))
+        matches!(self.playback_policy(), Some("BLOCK" | "GEO_BLOCKED"))
     }
 
     pub fn has_full_stream(&self) -> bool {
