@@ -97,7 +97,13 @@ jobs:
 
       - name: Package release assets and checksums
         shell: bash
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
         run: |
+          # Keep the versioned APK for in-app updates and a stable name for the README.
+          if [[ "$TAG" != *-* ]]; then
+            cp "dist/SoundWave-$TAG.apk" dist/SoundWave.apk
+          fi
           (cd dist && sha256sum *.aab *.apk > SHA256SUMS.txt)
           ls -lh dist/
 

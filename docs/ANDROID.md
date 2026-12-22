@@ -1,21 +1,21 @@
 # SoundWave на Android
 
-[Скачать APK 1.1.7](https://github.com/sr9ch/SoundWave/releases/download/v1.1.7/SoundWave-v1.1.7.apk) · [Что нового](../CHANGELOG.md) · [К проекту](../README.md)
+[Скачать последний APK](https://github.com/sr9ch/SoundWave/releases/latest/download/SoundWave.apk) · [Что нового](../CHANGELOG.md) · [К проекту](../README.md)
 
 ## Какой файл скачать
 
-Для установки выберите **SoundWave-v1.1.7.apk**. Нужен телефон или планшет с Android 8.0 или новее и поддержкой ARM64 (`arm64-v8a`).
+Кнопка «Скачать последний APK» загружает **SoundWave.apk** из последнего стабильного выпуска. Это тот же файл, что и APK с номером версии в этом выпуске. Нужен телефон или планшет с Android 8.0 или новее и поддержкой ARM64 (`arm64-v8a`).
 
-| Файл в [релизе](https://github.com/sr9ch/SoundWave/releases/tag/v1.1.7) | Для чего он нужен |
+| Файл в [последнем релизе](https://github.com/sr9ch/SoundWave/releases/latest) | Для чего он нужен |
 | --- | --- |
-| `SoundWave-v1.1.7.apk` | Установка и обновление на устройстве |
-| `SoundWave-v1.1.7.aab` | Android App Bundle для распространения через магазины приложений |
+| `SoundWave.apk` или `SoundWave-vX.Y.Z.apk` | Установка и обновление на устройстве. Скачайте один из двух файлов. |
+| `SoundWave-vX.Y.Z.aab` | Android App Bundle для распространения через магазины приложений |
 | `SHA256SUMS.txt` | Контрольные суммы файлов выпуска |
 
-Если хотите сверить APK вручную, скачайте в одну папку APK и `SHA256SUMS.txt` из одного выпуска. Выполните в этой папке команду ниже. При совпадении она выведет `SoundWave-v1.1.7.apk: OK`.
+Чтобы сверить APK вручную, скачайте в одну папку APK с номером версии и `SHA256SUMS.txt` из одного выпуска. Выполните в этой папке команду ниже. При совпадении она выведет имя файла и `OK`.
 
 ```bash
-awk '$2 == "SoundWave-v1.1.7.apk"' SHA256SUMS.txt | sha256sum --check -
+awk '$2 ~ /^SoundWave-v[0-9]+\.[0-9]+\.[0-9]+\.apk$/' SHA256SUMS.txt | sha256sum --check -
 ```
 
 ## Первый запуск и вход
