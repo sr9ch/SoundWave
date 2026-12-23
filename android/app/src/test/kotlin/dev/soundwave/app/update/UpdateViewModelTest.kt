@@ -28,10 +28,14 @@ class UpdateViewModelTest {
     private val apk get() = folder.root.resolve("SoundWave.apk")
     private val preferences = object : UpdatePreferences {
         override var ignoredVersion: String? = null
-        override var lastSuccess = 0L
+        override var lastSuccess: UpdateTime? = null
+        override var lastAttempt: UpdateTime? = null
     }
     private val sixHours = TimeUnit.HOURS.toMillis(6)
     private var now = 1_800_000_000_000L
+    private var wallOffset = 0L
+    private var boot = 1
+    private var elapsedBase = now - 60_000
     private var release = AppRelease("1.2.0", "https://example.invalid/app.apk", 3, "a".repeat(64))
     private var checks = 0
     private var downloads = 0
@@ -54,7 +58,9 @@ class UpdateViewModelTest {
     @After fun teardown() = Dispatchers.resetMain()
 
     private fun model(verify: suspend (File, AppRelease) -> Unit = { _, _ -> }) =
-        UpdateViewModel(source, preferences, "1.1.0", apk, verify) { now }
+        UpdateViewModel(source, preferences, "1.1.0", apk, verify) {
+            UpdateTime(now + wallOffset, now - elapsedBase, boot)
+        }
 
     @Test fun ignoreSurvivesRestartButAllowsManualCheckAndNextRelease() {
         val first = model()
@@ -88,7 +94,7 @@ class UpdateViewModelTest {
         first.checkAutomatically()
         first.dismiss()
         assertNull(preferences.ignoredVersion)
-        assertEquals(now, preferences.lastSuccess)
+        assertEquals(now, preferences.lastSuccess?.wallMs)
         val reopened = model()
         now += sixHours - 1
         reopened.checkAutomatically()
@@ -99,6 +105,69 @@ class UpdateViewModelTest {
         assertTrue(reopened.state.value.visible)
         now += sixHours
         reopened.checkAutomatically()
+        assertEquals(2, checks)
+    }
+
+    @Test fun clockJumpsCannotBypassOrExtendTheSuccessWindow() {
+        model().checkAutomatically()
+        wallOffset--
+        model().checkAutomatically()
+        assertEquals(1, checks)
+        wallOffset = sixHours * 2
+        now += sixHours - 1
+        model().checkAutomatically()
+        assertEquals(1, checks)
+        wallOffset = -sixHours
+        now++
+        model().checkAutomatically()
+        assertEquals(2, checks)
+    }
+
+    @Test fun failedCheckWaitsFromCompletionAcrossRecreationAndClockChanges() {
+        val delay = TimeUnit.MINUTES.toMillis(15)
+        checkRelease = {
+            now += delay
+            throw IOException("offline")
+        }
+        model().checkAutomatically()
+        wallOffset--
+        model().checkAutomatically()
+        assertEquals(1, checks)
+        now += delay - 1
+        wallOffset = sixHours
+        model().checkAutomatically()
+        assertEquals(1, checks)
+        now++
+        model().checkAutomatically()
+        assertEquals(2, checks)
+        model().checkManually()
+        assertEquals(3, checks)
+    }
+
+    @Test fun rebootRecoversOnlyRemainingTimeAndThenIgnoresClockChanges() {
+        model().checkAutomatically()
+        now += sixHours - 100
+        boot++
+        elapsedBase = now
+        model().checkAutomatically()
+        assertEquals(1, checks)
+        wallOffset = -sixHours
+        now += 100
+        model().checkAutomatically()
+        assertEquals(2, checks)
+    }
+
+    @Test fun futureTimestampAfterRebootDoesNotBlockChecksForever() {
+        model().checkAutomatically()
+        boot++
+        elapsedBase = now
+        wallOffset = -TimeUnit.DAYS.toMillis(7)
+        model().checkAutomatically()
+        now += sixHours - 1
+        model().checkAutomatically()
+        assertEquals(1, checks)
+        now++
+        model().checkAutomatically()
         assertEquals(2, checks)
     }
 
@@ -119,7 +188,7 @@ class UpdateViewModelTest {
         vm.checkAutomatically()
         assertFalse(vm.state.value.visible)
         assertNull(vm.state.value.message)
-        assertEquals(0L, preferences.lastSuccess)
+        assertNull(preferences.lastSuccess)
         now += TimeUnit.MINUTES.toMillis(15) - 1
         vm.checkAutomatically()
         assertEquals(1, checks)
@@ -128,7 +197,7 @@ class UpdateViewModelTest {
         vm.checkAutomatically()
         assertEquals(2, checks)
         assertEquals(UpdateStage.AVAILABLE, vm.state.value.stage)
-        assertEquals(now, preferences.lastSuccess)
+        assertEquals(now, preferences.lastSuccess?.wallMs)
     }
 
     @Test fun manualCheckJoinsPendingAutomaticRequestAndOverridesIgnoredVersion() {

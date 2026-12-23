@@ -71,29 +71,34 @@ impl Account {
     }
 }
 
+fn playlist_entity_id(value: &Value, kind: &str) -> Result<u64> {
+    let id = value["id"]
+        .as_u64()
+        .filter(|id| *id != 0)
+        .ok_or_else(|| ScError::Other("invalid playlist or track identifier".into()))?;
+    if let Some(urn) = value.get("urn") {
+        if urn != &format!("soundcloud:{kind}:{id}") {
+            return Err(ScError::Other("inconsistent playlist or track URN".into()));
+        }
+    }
+    Ok(id)
+}
+
 // Editing requires the complete raw list of IDs, including unplayable tracks
 // and duplicate entries. The display model intentionally drops unavailable slots.
-fn playlist_ids(value: Value, expected_id: u64) -> Result<Vec<u64>> {
-    #[derive(serde::Deserialize)]
-    struct Entry {
-        id: u64,
-    }
-    #[derive(serde::Deserialize)]
-    struct List {
-        id: u64,
-        track_count: u64,
-        tracks: Vec<Entry>,
-    }
-    let list: List = serde_json::from_value(value)?;
-    if list.id != expected_id
-        || list.track_count != list.tracks.len() as u64
-        || list.tracks.iter().any(|entry| entry.id == 0)
+fn playlist_ids(value: &Value, expected_id: u64) -> Result<Vec<u64>> {
+    let tracks = value["tracks"]
+        .as_array()
+        .ok_or_else(|| ScError::Other("missing playlist tracks".into()))?;
+    if playlist_entity_id(value, "playlists")? != expected_id
+        || value["track_count"].as_u64() != Some(tracks.len() as u64)
     {
-        return Err(ScError::Other(
-            "incomplete playlist, refusing to replace tracks".into(),
-        ));
+        return Err(ScError::Other("incomplete or unexpected playlist".into()));
     }
-    Ok(list.tracks.into_iter().map(|t| t.id).collect())
+    tracks
+        .iter()
+        .map(|t| playlist_entity_id(t, "tracks"))
+        .collect()
 }
 
 /// Thin client over api-v2.
@@ -833,20 +838,42 @@ impl SoundCloud {
         playlist_id: u64,
         track_ids: &[u64],
     ) -> Result<Playlist> {
+        if playlist_id == 0 || track_ids.contains(&0) {
+            return Err(ScError::Other(
+                "invalid playlist or track identifier".into(),
+            ));
+        }
         let tracks: Vec<Value> = track_ids
             .iter()
             .map(|id| serde_json::json!({ "id": id }))
             .collect();
         let body = serde_json::json!({ "playlist": { "tracks": tracks } });
-        let value = self
-            .call(
-                Method::PUT,
-                &format!("/playlists/{playlist_id}"),
-                &[],
-                Some(&body),
-            )
-            .await?
-            .ok_or_else(|| ScError::Other("empty playlist response".into()))?;
+        let path = format!("/playlists/{playlist_id}");
+        let generation = self.account.read().await.generation;
+        let reply = self.call(Method::PUT, &path, &[], Some(&body)).await?;
+        // A bare acknowledgement does not confirm the stored order. Read it
+        // back once, but never mask a contradictory response with a second GET.
+        let value = match reply {
+            Some(value) if value.get("tracks").is_some() => value,
+            ack => {
+                if let Some(value) = ack {
+                    if playlist_entity_id(&value, "playlists")? != playlist_id
+                        || value
+                            .get("track_count")
+                            .is_some_and(|n| n.as_u64() != Some(track_ids.len() as u64))
+                    {
+                        return Err(ScError::Other("unexpected playlist acknowledgement".into()));
+                    }
+                }
+                self.account.read().await.check(generation)?;
+                let stored = self.get(&path, &[]).await?;
+                self.account.read().await.check(generation)?;
+                stored
+            }
+        };
+        if playlist_ids(&value, playlist_id)? != track_ids {
+            return Err(ScError::Other("playlist write not confirmed".into()));
+        }
         Ok(serde_json::from_value(value)?)
     }
 
@@ -863,10 +890,15 @@ impl SoundCloud {
     }
 
     async fn edit_playlist(&self, playlist_id: u64, track_id: u64, add: bool) -> Result<Playlist> {
+        if playlist_id == 0 || track_id == 0 {
+            return Err(ScError::Other(
+                "invalid playlist or track identifier".into(),
+            ));
+        }
         let generation = self.account.read().await.generation;
         let _guard = self.playlist_lock.lock().await;
         let raw = self.get(&format!("/playlists/{playlist_id}"), &[]).await?;
-        let mut ids = playlist_ids(raw, playlist_id)?;
+        let mut ids = playlist_ids(&raw, playlist_id)?;
         if add {
             if !ids.contains(&track_id) {
                 ids.push(track_id);
@@ -1002,7 +1034,7 @@ mod tests {
     #[test]
     fn edits_preserve_stub_ids_and_duplicates_and_require_a_complete_list() {
         let value = json!({"id": 8, "track_count": 3, "tracks": [{"id": 2}, {"id": 3}, {"id": 2}]});
-        assert_eq!(playlist_ids(value, 8).unwrap(), [2, 3, 2]);
+        assert_eq!(playlist_ids(&value, 8).unwrap(), [2, 3, 2]);
         for value in [
             json!({"id": 8, "track_count": 2, "tracks": [{"id": 1}]}),
             json!({"id": 8, "tracks": [{"id": 1}]}),
@@ -1010,8 +1042,83 @@ mod tests {
             json!({"id": 8}),
             json!({"id": 9, "track_count": 0, "tracks": []}),
         ] {
-            assert!(playlist_ids(value, 8).is_err());
+            assert!(playlist_ids(&value, 8).is_err());
         }
+    }
+
+    #[test]
+    fn playlist_urns_must_match_their_kind_and_numeric_id() {
+        let mut raw = json!({
+            "id": 8, "urn": "soundcloud:playlists:8", "track_count": 1,
+            "tracks": [{"id": 2, "urn": "soundcloud:tracks:2"}]
+        });
+        assert_eq!(playlist_ids(&raw, 8).unwrap(), [2]);
+        raw["urn"] = json!("soundcloud:playlists:9");
+        assert!(playlist_ids(&raw, 8).is_err());
+        raw["urn"] = json!("soundcloud:playlists:8");
+        for urn in [
+            json!("soundcloud:tracks:3"),
+            json!("soundcloud:users:2"),
+            json!(2),
+            Value::Null,
+        ] {
+            raw["tracks"][0]["urn"] = urn;
+            assert!(playlist_ids(&raw, 8).is_err());
+        }
+    }
+
+    async fn playlist_write_fixture(
+        put: &'static str,
+        readback: Option<&'static str>,
+    ) -> SoundCloud {
+        let (http, base) =
+            crate::test_http::serve(1 + usize::from(readback.is_some()), move |req| {
+                if req.starts_with("PUT /playlists/8?") {
+                    return put;
+                }
+                assert!(req.starts_with("GET /playlists/8?"));
+                readback.expect("unexpected readback")
+            });
+        let sc =
+            SoundCloud::with_transport(http.clone(), Arc::new(ClientIdSource::new(http)), base);
+        sc.seed_client_id("test").await;
+        sc
+    }
+
+    #[tokio::test]
+    async fn playlist_edits_reject_zero_ids_without_sending_requests() {
+        let (http, base) = crate::test_http::serve(0, |_| unreachable!());
+        let sc =
+            SoundCloud::with_transport(http.clone(), Arc::new(ClientIdSource::new(http)), base);
+        sc.seed_client_id("test").await;
+        for result in [
+            sc.add_track_to_playlist(8, 0).await,
+            sc.remove_track_from_playlist(8, 0).await,
+            sc.set_playlist_tracks(8, &[2, 0]).await,
+            sc.set_playlist_tracks(0, &[2]).await,
+        ] {
+            assert!(matches!(result, Err(ScError::Other(_))));
+        }
+    }
+
+    #[tokio::test]
+    async fn playlist_write_requires_the_same_playlist_and_exact_track_order() {
+        const SAVED: &str = concat!(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
+            r#"{"id":8,"track_count":3,"tracks":[{"id":2},{"id":3},{"id":2}]}"#
+        );
+        const ACK: &str = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"id\":8}";
+        const WRONG_ID: &str = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"id\":9,\"track_count\":0,\"tracks\":[]}";
+        let sc = playlist_write_fixture(SAVED, None).await;
+        assert!(sc.set_playlist_tracks(8, &[2, 3, 2]).await.is_ok());
+        let sc = playlist_write_fixture(WRONG_ID, None).await;
+        assert!(sc.set_playlist_tracks(8, &[]).await.is_err());
+        let sc = playlist_write_fixture(SAVED, None).await;
+        assert!(sc.set_playlist_tracks(8, &[2, 2, 3]).await.is_err());
+        let sc = playlist_write_fixture(ACK, Some(SAVED)).await;
+        assert!(sc.set_playlist_tracks(8, &[2, 3, 2]).await.is_ok());
+        let sc = playlist_write_fixture(ACK, Some(SAVED)).await;
+        assert!(sc.set_playlist_tracks(8, &[2, 3]).await.is_err());
     }
 
     #[test]

@@ -89,10 +89,12 @@ internal class SoundCloudAccount(private val send: suspend (Request) -> String) 
     private suspend fun collection(first: Request, limit: Int = Int.MAX_VALUE): List<JSONObject> {
         val entries = mutableListOf<JSONObject>()
         var request = first
-        val visited = mutableSetOf<String>()
+        val visited = mutableSetOf<Pair<String?, String?>>()
         while (true) {
             currentCoroutineContext().ensureActive()
-            if (!visited.add(request.url.toString())) throw JSONException("Repeated collection cursor")
+            // Rebuilding a link can move offset behind linked_partitioning.
+            val pageKey = request.url.queryParameter("cursor") to request.url.queryParameter("offset")
+            if (!visited.add(pageKey)) throw JSONException("Repeated collection cursor")
             val page = JSONTokener(send(request)).nextValue()
             val items = when (page) {
                 is JSONArray -> page

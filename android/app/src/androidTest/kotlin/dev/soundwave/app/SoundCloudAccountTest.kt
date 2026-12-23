@@ -75,6 +75,27 @@ class SoundCloudAccountTest {
         assertEquals(setOf("42"), account.repostIds())
     }
 
+    @Test fun followingsRejectsARepeatedFirstOffsetBeforeRequestingItAgain() = runBlocking {
+        var reads = 0
+        val account = SoundCloudAccount {
+            reads++
+            """{"collection":[{"id":1}],"next_href":"?offset=0"}"""
+        }
+        val failure = runCatching { account.followings() }.exceptionOrNull()
+        assertTrue(failure is JSONException)
+        assertEquals(1, reads)
+    }
+
+    @Test fun followingsCanChangeFromOffsetToCursorWithTheSameValue() = runBlocking {
+        val pages = ArrayDeque(listOf(
+            """{"collection":[{"id":1}],"next_href":"?offset=1"}""",
+            """{"collection":[],"next_href":"?cursor=1"}""",
+            """{"collection":[{"id":2}],"next_href":null}""",
+        ))
+        val account = SoundCloudAccount { pages.removeFirst() }
+        assertEquals(listOf(1, 2), account.followings().map { it.getInt("id") })
+    }
+
     @Test fun repeatedCursorsAndWrongEntityTypesDoNotReplaceAccountState() = runBlocking {
         for (page in listOf(
             """{"collection":[{"id":1}],"next_href":"?cursor=x"}""",
