@@ -475,6 +475,10 @@ object WebMutationClient {
         target?.takeIf { it.isSoundCloudMedia(excludedUrl) }?.toString()
     }
 
+    // Home uses SoundCloud's GraphQL service, not the REST media host. Keep both origins
+    // fixed: a server-provided filter or cursor may only be sent inside the JSON body.
+    private fun mobileApiBase(path: String) = if (path == HOME_QUERY_PATH) "https://graph.soundcloud.com" else BASE
+
     private suspend fun <T> withOfficialResponse(
         method: String,
         path: String,
@@ -489,7 +493,7 @@ object WebMutationClient {
         // official app: it attaches its headers/cookie, shows the challenge
         // when required, and retries after it is solved.
         val http = dataDomeClient()
-        val url = mobileRequestUrl(BASE, path, CLIENT_ID)
+        val url = mobileRequestUrl(mobileApiBase(path), path, CLIENT_ID)
         val payload = body?.toRequestBody(json)
             ?: if (verb == "POST" || verb == "PUT" || verb == "PATCH") ByteArray(0).toRequestBody(null) else null
         val request = Request.Builder()
@@ -522,7 +526,7 @@ object WebMutationClient {
         val apiToken = ensureMobileToken(token, refreshToken, http)
 
         require(path.startsWith('/') && !path.startsWith("//"))
-        val base = BASE + path
+        val base = mobileApiBase(path) + path
         val url = clientId?.let {
             val sep = if (base.contains('?')) '&' else '?'
             "$base${sep}client_id=$it"

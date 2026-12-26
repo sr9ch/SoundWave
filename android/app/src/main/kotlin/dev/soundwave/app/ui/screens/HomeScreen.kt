@@ -15,6 +15,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.QueueMusic
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.*
@@ -56,18 +58,19 @@ fun HomeScreen(
     modifier: Modifier = Modifier,
     onRefresh: () -> Unit = {},
     onChartGenre: (ChartGenre?) -> Unit = {},
+    onOpenPlaylist: (String) -> Unit = onPlayPlaylist,
+    onOpenLikes: () -> Unit = {},
 ) {
     val home = state.homeFeed
+    val signedIn = home.sections.isNotEmpty() || state.accountId != null || state.accountName != null
     val picks = remember(home.quickPickTrackIds, state.tracksById) {
         home.quickPickTrackIds.distinct().mapNotNull(state.tracksById::get).filter { it.isAvailable && !it.isPreview }
     }
     val pickIds = remember(picks) { picks.map(Track::id) }
-    val personalized = remember(state.playlists) { state.playlists.filter { it.isPersonalized } }
-    val stations = remember(home.stations, state.playlists) {
-        (home.stations + state.playlists.filter { it.isStation }).distinctBy { it.id }
-    }
     val chart = state.genreChart
-    val chartFilters = remember(home.chartGenres) { listOf<ChartGenre?>(null) + home.chartGenres }
+    val chartFilters = remember(home.chartGenres, signedIn) {
+        if (signedIn) home.chartGenres else listOf<ChartGenre?>(null) + home.chartGenres
+    }
     // Don't show the all-music chart under a selected genre while its request is in flight.
     val chartIds = if (chart == null) home.trendingTrackIds else chart.trackIds.orEmpty()
     val tracks = remember(chartIds, state.tracksById) {
@@ -75,8 +78,8 @@ fun HomeScreen(
     }
     val ids = remember(tracks) { tracks.filter { it.isAvailable && !it.isPreview }.map(Track::id) }
     val day = LocalDate.now().toEpochDay()
-    val mix = remember(personalized, pickIds, home.trendingTrackIds, state.tracksById, day) {
-        if (personalized.isNotEmpty()) emptyList() else (pickIds + home.trendingTrackIds).distinct()
+    val mix = remember(signedIn, pickIds, home.trendingTrackIds, state.tracksById, day) {
+        if (signedIn) emptyList() else (pickIds + home.trendingTrackIds).distinct()
             .filter { id -> state.tracksById[id]?.let { it.isAvailable && !it.isPreview } == true }
             .shuffled(Random(day)).take(20)
     }
@@ -104,24 +107,27 @@ fun HomeScreen(
                     IconButton(onOpenQueue) { Icon(Icons.AutoMirrored.Outlined.QueueMusic, "Очередь", tint = TextSecondary) }
                 }
             }
-            if (mix.isEmpty() && personalized.isEmpty() && stations.isEmpty() && chart == null) {
+            if (signedIn) {
+                item("likes") { LikesShortcut(state, onOpenLikes, onPlayTrack) }
+                if (home.sections.isEmpty()) {
+                    val saved = state.playlists.filter { it.isPersonalized || it.isStation || it.id.startsWith("soundcloud:system-playlists:") }
+                    if (saved.isNotEmpty()) item("saved") { PlaylistRow("Сохранённые подборки", saved, onOpenPlaylist) }
+                }
+            }
+            if (home.sections.isEmpty() && (signedIn || (picks.isEmpty() && tracks.isEmpty() && home.stations.isEmpty() && chart == null))) {
                 item("empty") {
                     Column(Modifier.fillMaxWidth().padding(vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         if (state.isLoading || state.isRefreshing) {
                             CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp)
                         } else {
-                            Text("Не удалось загрузить музыку", style = MaterialTheme.typography.titleLarge)
+                            Text(if (signedIn) "Рекомендации не загрузились" else "Не удалось загрузить музыку",
+                                style = MaterialTheme.typography.titleLarge)
                             TextButton(onClick = onRefresh) { Text("Загрузить ещё раз") }
                         }
                     }
                 }
             }
-            if (personalized.isNotEmpty()) {
-                item("personalized") {
-                    PlaylistRow("Для вас в SoundCloud", personalized, onPlayPlaylist)
-                }
-            }
-            if (picks.isNotEmpty()) {
+            if (!signedIn && picks.isNotEmpty()) {
                 item("quick") {
                     HomeTitle("Быстрый выбор")
                     LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -133,16 +139,18 @@ fun HomeScreen(
                     }
                 }
             }
-            if (mix.size > 1) {
-                item("mix") {
-                    DailyMix { onPlayTrack(mix.first(), mix) }
-                }
+            if (mix.size > 1) item("mix") { DailyMix { onPlayTrack(mix.first(), mix) } }
+            if (!signedIn && home.stations.isNotEmpty()) {
+                item("stations") { PlaylistRow("Миксы и станции", home.stations, onPlayPlaylist) }
             }
-            if (stations.isNotEmpty()) {
-                item("stations") { PlaylistRow("Миксы и станции", stations, onPlayPlaylist) }
-            }
-            if (home.trendingTrackIds.isNotEmpty() || chart != null || home.chartGenres.isNotEmpty()) {
-                item("trending") {
+            val showGuestChart = !signedIn && (home.trendingTrackIds.isNotEmpty() || chart != null || home.chartGenres.isNotEmpty())
+            val shelves = if (showGuestChart) listOf(HomeSection("guest", "", HomeLayout.TRENDING, emptyList())) else home.sections
+            for (section in shelves) {
+                item("section:${section.urn}") {
+                    if (section.layout != HomeLayout.TRENDING) {
+                        HomeShelf(section, state, onPlayTrack, onOpenPlaylist, onToggleLike, onQueueNext)
+                        return@item
+                    }
                     Row(
                         Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 17.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -160,11 +168,11 @@ fun HomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         items(chartFilters) { genre ->
-                            val selected = chart?.genre?.slug == genre?.slug
+                            val selected = (chart?.genre ?: home.selectedGenre) == genre
                             val tint = if (selected) AccentOrangeBright else TextSecondary
                             Box(
                                 Modifier.heightIn(min = 48.dp).selectable(selected) {
-                                    if (!selected) onChartGenre(genre)
+                                    if (!selected) onChartGenre(genre.takeUnless { it == home.selectedGenre })
                                 },
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -179,14 +187,20 @@ fun HomeScreen(
                     }
                     if (chart != null && chart.trackIds == null) {
                         LinearProgressIndicator(Modifier.fillMaxWidth())
-                        // Keep the genre selector in place while replacing the previous list.
-                        Spacer(Modifier.fillParentMaxHeight())
+                        Spacer(Modifier.height(160.dp))
                     } else if (tracks.isEmpty()) {
                         TextButton(onClick = { if (chart == null) onRefresh() else onChartGenre(chart.genre) }) {
                             Text("Чарт недоступен. Повторить")
                         }
                     }
+                    if (signedIn && tracks.isNotEmpty()) {
+                        key(chart?.genre) {
+                            TrackWall(tracks, state, onPlayTrack, onToggleLike, onQueueNext)
+                        }
+                    }
                 }
+            }
+            if (showGuestChart) {
                 items(tracks, key = { "trend-${it.id}" }, contentType = { "track" }) { track ->
                     TrackRow(
                         track = track,
@@ -200,6 +214,139 @@ fun HomeScreen(
             }
         }
     }
+}
+
+@Composable
+private fun LikesShortcut(state: SoundWaveUiState, open: () -> Unit, play: (String, List<String>?) -> Unit) {
+    val likes = remember(state.tracksById) {
+        state.tracksById.values.filter { it.isLiked && it.isAvailable && !it.isPreview }.map { it.id }
+    }
+    Row(
+        Modifier.padding(horizontal = 16.dp, vertical = 10.dp).fillMaxWidth().clip(RoundedCornerShape(8.dp))
+            .background(Brush.horizontalGradient(listOf(AccentOrangeSoft, SurfaceElevated)))
+            .clickable(onClick = open).padding(horizontal = 8.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Rounded.Favorite, null, Modifier.size(32.dp), tint = AccentOrange)
+        Text("Ваши лайки", Modifier.weight(1f).padding(start = 10.dp), style = MaterialTheme.typography.titleLarge)
+        IconButton(onClick = {
+            val queue = likes.shuffled()
+            queue.firstOrNull()?.let { play(it, queue) }
+        }, enabled = likes.isNotEmpty()) {
+            Icon(Icons.Rounded.Shuffle, "Перемешать лайки")
+        }
+    }
+}
+
+@Composable
+private fun TrackWall(
+    tracks: List<Track>,
+    state: SoundWaveUiState,
+    play: (String, List<String>?) -> Unit,
+    like: (String) -> Unit,
+    queueNext: (String) -> Unit,
+) {
+    val queue = remember(tracks) { tracks.map { it.id } }
+    LazyRow {
+        items(tracks.chunked(3)) { column ->
+            Column(Modifier.fillParentMaxWidth(if (tracks.size <= 3) 1f else .94f)) {
+                for (track in column) TrackRow(
+                    track = track,
+                    isCurrentTrack = state.currentTrackId == track.id,
+                    isPlaying = state.isPlaying && state.currentTrackId == track.id,
+                    onClick = { play(track.id, queue) },
+                    onToggleLike = { like(track.id) },
+                    onQueueNext = { queueNext(track.id) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeShelf(
+    section: HomeSection,
+    state: SoundWaveUiState,
+    play: (String, List<String>?) -> Unit,
+    openPlaylist: (String) -> Unit,
+    like: (String) -> Unit,
+    queueNext: (String) -> Unit,
+) {
+    val layout = section.layout
+    if (layout != HomeLayout.SHORTCUTS && section.title.isNotBlank()) HomeTitle(localTitle(section.title))
+    if (layout == HomeLayout.TRACKS && section.cards.all { it is HomeCard.Song }) {
+        TrackWall(section.trackIds.mapNotNull(state.tracksById::get), state, play, like, queueNext)
+        return
+    }
+    val playlists = state.homeFeed.recommendedPlaylists
+    @Composable fun card(item: HomeCard, modifier: Modifier = Modifier) {
+        when (item) {
+            is HomeCard.Song -> state.tracksById[item.id]?.let { track ->
+                HomeTile(layout, track.artworkPalette, track.artworkUrl, track.title, track.artist, modifier) {
+                    play(track.id, section.trackIds)
+                }
+            }
+            is HomeCard.Collection -> playlists[item.id]?.let { playlist ->
+                HomeTile(layout, playlist.artworkPalette, playlist.artworkUrl, playlist.title,
+                    item.caption ?: playlist.curator, modifier) { openPlaylist(item.id) }
+            }
+        }
+    }
+    if (layout == HomeLayout.SHORTCUTS || layout == HomeLayout.PAIR) {
+        Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            for (row in section.cards.chunked(2)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    row.forEach { card(it, Modifier.weight(1f)) }
+                    if (row.size == 1) Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    } else {
+        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            items(section.cards) { card(it) }
+        }
+    }
+}
+
+@Composable
+private fun HomeTile(
+    layout: HomeLayout, palette: ArtworkPalette, url: String?, title: String, subtitle: String,
+    modifier: Modifier, onClick: () -> Unit,
+) {
+    val tile = modifier.clip(RoundedCornerShape(6.dp)).clickable(onClick = onClick)
+    when (layout) {
+        HomeLayout.SHORTCUTS -> Row(
+            tile.background(SurfaceElevated).padding(5.dp), verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ArtworkTile(palette, Modifier.size(44.dp), artworkUrl = url, cornerRadius = 2.dp)
+            Column(Modifier.padding(start = 8.dp)) {
+                Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        HomeLayout.PAIR -> Column(
+            tile.background(Brush.verticalGradient(listOf(palette.primary, SurfaceBase))).padding(14.dp),
+        ) {
+            ArtworkTile(palette, Modifier.fillMaxWidth().aspectRatio(1f), artworkUrl = url, highRes = true, cornerRadius = 2.dp)
+            Text(title, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = TextSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        else -> Cover(palette, url, title, subtitle, onClick)
+    }
+}
+
+private fun localTitle(title: String) = when (title.lowercase()) {
+    "liked by people you follow" -> "Лайки ваших подписок"
+    "more of what you like" -> "Больше того, что нравится"
+    "albums for you" -> "Альбомы для вас"
+    "your favorites" -> "Ваше избранное"
+    "liked by" -> "Выбор артистов"
+    "made for you" -> "Создано для вас"
+    "discover with stations" -> "Станции для вас"
+    "curated by soundcloud" -> "Выбор SoundCloud"
+    "latest from artists you follow" -> "Новинки ваших подписок"
+    "artists to watch out for" -> "Артисты на заметку"
+    else -> if (title.startsWith("Mixed for ")) "Миксы для ${title.removePrefix("Mixed for ")}" else title
 }
 
 @Composable

@@ -135,8 +135,13 @@ class RustCatalogRepository(
         val ctx = appContext ?: return@withContext null
         val file = File(ctx.filesDir, HOME_CACHE_FILE)
         if (!file.isFile) return@withContext null
+        // Never install a guest queue while restoring a paired or web account.
+        if (loggedIn || WebMutationClient.hasOfficialSessionHint() || sessionStoreLazy?.load() != null) {
+            return@withContext null
+        }
         runCatching {
             val root = JSONObject(file.readText())
+            if (!root.optBoolean("guest")) return@runCatching null
             val savedAt = root.optLong("savedAt", 0L)
             if (System.currentTimeMillis() - savedAt > HOME_DISK_TTL_MS) return@runCatching null
             val quick = parseCachedTracks(root.optJSONArray("quickPicks"))
@@ -157,6 +162,7 @@ class RustCatalogRepository(
         runCatching {
             val root = JSONObject()
                 .put("savedAt", System.currentTimeMillis())
+                .put("guest", true)
                 .put("quickPicks", encodeCachedTracks(quickPicks.take(8)))
                 .put("trending", encodeCachedTracks(trending.take(40)))
             val target = File(ctx.filesDir, HOME_CACHE_FILE)
@@ -633,23 +639,59 @@ class RustCatalogRepository(
     }
 
     private data class HomeCatalog(
-        val quickPicks: List<Track>,
-        val trending: List<Track>,
-        val charts: Map<ChartGenre, List<Long>>,
-        val captions: Map<String, String?>,
+        val session: PlaybackStreams,
+        val tracks: List<Track>,
+        val feed: HomeFeedData,
+        val genreActions: Map<ChartGenre, String> = emptyMap(),
+        val charts: Map<ChartGenre, List<Long>> = emptyMap(),
+        val captions: Map<String, String?> = emptyMap(),
     )
 
+    private val currentSession get() = WebMutationClient.pairedStreams ?: webStreams
+
+    private suspend fun accountHome(session: PlaybackStreams, action: String? = null) =
+        loadAccountHome(post = { path, body ->
+            if (session !== currentSession) throw CancellationException("Home session changed")
+            val result = mobileRequest("POST", path, body)
+            if (session !== currentSession) throw CancellationException("Home session changed")
+            result
+        }, action = action)
+
     private suspend fun home(): HomeCatalog = homeMutex.withLock {
-        ensureClientIdSeeded()
+        WebMutationClient.hydrateSession()
+        val session = currentSession
         val now = System.currentTimeMillis()
         val cached = homeCache
-        if (cached != null && now - homeCachedAt < HOME_TTL_MS) return@withLock cached
+        if (cached?.session === session && now - homeCachedAt < HOME_TTL_MS) return@withLock cached
         val revision = cacheRevision.get()
-        WebMutationClient.hydrateSession()
-        val paired = WebMutationClient.hasOfficialSession()
+        val signedIn = WebMutationClient.hasOfficialSession() || loggedIn
+        val fresh = if (signedIn) {
+            val page = accountHome(session)
+            HomeCatalog(session, page.tracks, page.feed, page.genreActions)
+        } else {
+            // A failed session restore is not a request for anonymous recommendations.
+            if (WebMutationClient.hasOfficialSessionHint()) throw SoundCloudStatusException(401)
+            guestHome(session)
+        }
+        loginMutex.withLock {
+            if (session !== currentSession || cacheRevision.get() != revision) {
+                throw CancellationException("Home session changed")
+            }
+            homeCache = fresh
+            homeCachedAt = now
+            if (!signedIn) {
+                val byId = fresh.tracks.associateBy { it.id }
+                saveHomeDiskCache(fresh.feed.quickPickTrackIds.mapNotNull(byId::get), fresh.feed.trendingTrackIds.mapNotNull(byId::get))
+            }
+        }
+        fresh
+    }
+
+    private suspend fun guestHome(session: PlaybackStreams): HomeCatalog {
+        ensureClientIdSeeded()
         val charts = try {
             val page = publicCatalog("mixed-selections", "limit" to "24", "linked_partitioning" to "1")
-            parseGenreCharts(page as? JSONObject ?: throw JSONException("Invalid selections"), paired = paired)
+            parseGenreCharts(page as? JSONObject ?: throw JSONException("Invalid selections"))
         } catch (e: SoundCloudStatusException) {
             if (e.status !in listOf(404, 405)) throw e
             emptyMap()
@@ -658,25 +700,18 @@ class RustCatalogRepository(
         }
         val captions = mutableMapOf<String, String?>()
         val allIds = charts.entries.firstOrNull { it.key.slug == ALL_GENRES }?.value.orEmpty()
-        val trending = chartTracks(allIds, captions, paired)
-        // Retain the native personalized stream for web sessions and its discovery fallback
-        // for regions without this shelf. Search results are not a genre ranking.
-        val native = if (loggedIn || trending.isEmpty()) client.home(50u) else null
-        val picks = if (native != null && (native.personalized || trending.isEmpty())) {
-            native.quickPicks.map(FfiTrack::toUi)
-        } else trending.filter { it.isAvailable }.take(8)
+        val trending = chartTracks(allIds, captions)
+        val native = if (trending.isEmpty()) client.home(50u) else null
+        val picks = native?.quickPicks?.map(FfiTrack::toUi) ?: trending.filter { it.isAvailable }.take(8)
         val ranking = trending.ifEmpty { native?.trending.orEmpty().map(FfiTrack::toUi) }
-        val fresh = HomeCatalog(picks, ranking, charts, captions)
+        val feed = HomeFeedData(
+            quickPickTrackIds = picks.map { it.id },
+            stations = emptyList(),
+            trendingTrackIds = ranking.map { it.id },
+            chartGenres = charts.keys.filterNot { it.slug == ALL_GENRES },
+        )
         persistClientId()
-        loginMutex.withLock {
-            if (cacheRevision.get() == revision) {
-                homeCache = fresh
-                homeCachedAt = now
-                if (!paired) saveHomeDiskCache(fresh.quickPicks, fresh.trending)
-                if (loggedIn) persistSessionLocked()
-            }
-        }
-        fresh
+        return HomeCatalog(session, (picks + ranking).distinctBy { it.id }, feed, charts = charts, captions = captions)
     }
 
     private suspend fun webClientId(): String {
@@ -688,8 +723,7 @@ class RustCatalogRepository(
 
     override suspend fun getAllTracks(): List<Track> = withContext(Dispatchers.IO) {
         ensureSession()
-        val home = home()
-        (home.quickPicks + home.trending).distinctBy { it.id }
+        home().tracks
     }
 
     override suspend fun getLikedTracks(): List<Track> = withContext(Dispatchers.IO) {
@@ -700,29 +734,27 @@ class RustCatalogRepository(
 
     override suspend fun getHomeFeed(): HomeFeedData = withContext(Dispatchers.IO) {
         ensureSession()
-        val home = home()
-        HomeFeedData(
-            quickPickTrackIds = home.quickPicks.map { it.id },
-            stations = emptyList(),
-            trendingTrackIds = home.trending.map { it.id },
-            chartGenres = home.charts.keys.filterNot { it.slug == ALL_GENRES },
-        )
+        home().feed
     }
 
     override suspend fun getTrending(genre: ChartGenre): List<Track> = withContext(Dispatchers.IO) {
-        val ids = home().charts.entries.firstOrNull { it.key.slug == genre.slug }?.value ?: return@withContext emptyList()
-        val ranking = if (WebMutationClient.hasOfficialSession()) pairedPlaylists.chartIds(genre.slug, ids.size) else null
-        chartTracks(ranking ?: ids)
+        // Filter actions belong to the displayed page. Expiry of the one-minute cache is
+        // not a reason to fetch a different Home before applying the user's selection.
+        val catalog = homeCache?.takeIf { it.session === currentSession && it.feed.sections.isNotEmpty() } ?: home()
+        if (catalog.feed.sections.isNotEmpty()) {
+            val params = catalog.genreActions[genre]?.takeIf { it.isNotBlank() } ?: return@withContext emptyList()
+            val page = accountHome(catalog.session, params)
+            if (page.feed.selectedGenre?.let { it != genre } == true) return@withContext emptyList()
+            val byId = page.tracks.associateBy { it.id }
+            return@withContext page.feed.trendingTrackIds.mapNotNull(byId::get)
+        }
+        chartTracks(catalog.charts[genre].orEmpty())
     }
 
     private suspend fun chartTracks(
         ids: List<Long>,
         captions: MutableMap<String, String?>? = null,
-        paired: Boolean = WebMutationClient.hasOfficialSession(),
-    ) = loadChartTracks(
-        ids, captions = captions,
-        mobilePost = if (paired) { path, body -> WebMutationClient.requestOfficial("POST", path, body) } else null,
-    ) { batch ->
+    ) = loadChartTracks(ids, captions = captions) { batch ->
         val response = publicCatalog("tracks", "ids" to batch.joinToString(","))
         response as? JSONArray ?: (response as? JSONObject)?.getJSONArray("collection")
             ?: throw JSONException("Invalid chart metadata")
@@ -820,8 +852,9 @@ class RustCatalogRepository(
     }
 
     private suspend fun buildDiscoveryFeed(): List<FeedItem> {
-        val h = runCatching { home() }.getOrNull() ?: return emptyList()
-        val combined = (h.trending + h.quickPicks).distinctBy { it.id }.filter { it.isAvailable }
+        val h = homeCache?.takeIf { it.session === currentSession } ?: return emptyList()
+        val byId = h.tracks.associateBy { it.id }
+        val combined = (h.feed.trendingTrackIds + h.feed.quickPickTrackIds).distinct().mapNotNull(byId::get).filter { it.isAvailable }
         return combined.mapIndexed { index, uiTrack ->
             FeedItem(
                 id = "discover_${uiTrack.id}_$index",
@@ -842,8 +875,8 @@ class RustCatalogRepository(
     // Pairing stores the mobile session separately; ScClient is anonymous in that mode.
     private val pairedPlaylists = PairedPlaylists(
         apiV2 = { path -> WebMutationClient.requestApiV2("GET", path, webClientId()) },
-        mobile = { path -> WebMutationClient.requestOfficial("GET", path) },
-        mobilePost = { path, body -> WebMutationClient.requestOfficial("POST", path, body) },
+        mobile = { path -> mobileRequest("GET", path, null) },
+        mobilePost = { path, body -> mobileRequest("POST", path, body) },
     )
 
     override suspend fun getPlaylists(): List<Playlist> = withContext(Dispatchers.IO) {
@@ -858,7 +891,7 @@ class RustCatalogRepository(
 
     override suspend fun getPlaylist(playlistId: String): Playlist? = withContext(Dispatchers.IO) {
         WebMutationClient.hydrateSession()
-        if (WebMutationClient.hasOfficialSession()) {
+        if (WebMutationClient.hasOfficialSession() || (loggedIn && playlistId.startsWith("soundcloud:system-playlists:"))) {
             return@withContext pairedPlaylists.playlist(playlistId)
         }
         val pid = playlistId.toULongOrNull() ?: return@withContext null
@@ -908,7 +941,7 @@ class RustCatalogRepository(
 
     override suspend fun getArtists(): List<ArtistSummary> {
         val fromCatalog = homeCache
-            ?.let { it.quickPicks + it.trending }.orEmpty()
+            ?.takeIf { it.session === currentSession }?.tracks.orEmpty()
             .mapNotNull { track ->
                 val id = track.artistId ?: return@mapNotNull null
                 ArtistSummary(

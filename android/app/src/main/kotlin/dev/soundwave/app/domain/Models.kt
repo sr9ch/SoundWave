@@ -221,12 +221,33 @@ data class AudioLabConfig(
             sleepTimer != SleepTimerOption.OFF
 }
 
+enum class HomeLayout { SHORTCUTS, TRENDING, TRACKS, PAIR, CAROUSEL }
+
+/** A track and a playlist can have the same numeric ID, even in one row. */
+sealed interface HomeCard {
+    data class Song(val id: String) : HomeCard
+    data class Collection(val id: String, val caption: String? = null) : HomeCard
+}
+
+@Immutable
+data class HomeSection(
+    val urn: String,
+    val title: String,
+    val layout: HomeLayout,
+    val cards: List<HomeCard>,
+) {
+    val trackIds = cards.filterIsInstance<HomeCard.Song>().map { it.id }
+}
+
 @Immutable
 data class HomeFeedData(
     val quickPickTrackIds: List<String>,
     val stations: List<Playlist>,
     val trendingTrackIds: List<String>,
     val chartGenres: List<ChartGenre> = emptyList(),
+    val selectedGenre: ChartGenre? = null,
+    val sections: List<HomeSection> = emptyList(),
+    val recommendedPlaylists: Map<String, Playlist> = emptyMap(),
 )
 
 @Immutable

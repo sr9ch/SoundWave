@@ -8,6 +8,10 @@ import dev.soundwave.app.data.playback.AudioPlayer
 import dev.soundwave.app.data.playback.NoopAudioPlayer
 import dev.soundwave.app.domain.CatalogRepository
 import dev.soundwave.app.domain.ChartGenre
+import dev.soundwave.app.domain.HomeCard
+import dev.soundwave.app.domain.HomeFeedData
+import dev.soundwave.app.domain.HomeLayout
+import dev.soundwave.app.domain.HomeSection
 import dev.soundwave.app.domain.Playlist
 import dev.soundwave.app.domain.SearchResults
 import dev.soundwave.app.domain.TimedComment
@@ -628,6 +632,37 @@ class PlaybackAndCatalogTest {
         assertEquals("t1", vm.uiState.value.currentTrackId)
         assertFalse(vm.uiState.value.isRefreshing)
         assertFalse(vm.uiState.value.isLoading)
+    }
+
+    @Test fun accountHomeOpensAndHydratesUnsavedMixWithoutChangingLibraryOrQueueSource() {
+        val id = "soundcloud:system-playlists:mix:1"
+        val vm = model(object : CatalogRepository by demo {
+            override suspend fun getPlaylists() = emptyList<Playlist>()
+            override suspend fun getHomeFeed(): HomeFeedData {
+                val mix = demo.getPlaylists().first().copy(id = id, isPartial = true, canEdit = false, tracks = emptyList())
+                return HomeFeedData(emptyList(), emptyList(), listOf("t1", "t2"), sections = listOf(
+                    HomeSection("charts", "", HomeLayout.TRENDING, listOf(HomeCard.Song("t1"), HomeCard.Song("t2"))),
+                    HomeSection("social", "", HomeLayout.TRACKS, listOf(HomeCard.Song("t4"), HomeCard.Song("t5"))),
+                    HomeSection("mix", "", HomeLayout.CAROUSEL, listOf(HomeCard.Collection(id))),
+                ), recommendedPlaylists = mapOf(id to mix))
+            }
+            override suspend fun getPlaylist(playlistId: String): Playlist {
+                val tracks = demo.getAllTracks().take(2)
+                return demo.getPlaylists().first().copy(id = playlistId, tracks = tracks, trackIds = tracks.map { it.id })
+            }
+        })
+        assertEquals("t4", vm.uiState.value.currentTrackId)
+        assertEquals(listOf("t5"), vm.uiState.value.queueTrackIds)
+        vm.openPlaylist(id)
+        val state = vm.uiState.value
+        assertEquals(id, state.selectedPlaylistId)
+        assertTrue(state.playlists.isEmpty())
+        val full = state.findPlaylist(id)!!
+        assertFalse(full.canEdit)
+        assertEquals(2, full.tracks.size)
+        vm.playPlaylist(id)
+        assertEquals(full.trackIds.first(), vm.uiState.value.currentTrackId)
+        assertEquals(full.trackIds.drop(1), vm.uiState.value.queueTrackIds)
     }
 
     @Test fun stationOutsideLibraryOpensAndPlays() {

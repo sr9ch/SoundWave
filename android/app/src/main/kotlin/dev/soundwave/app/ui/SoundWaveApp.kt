@@ -876,6 +876,11 @@ private fun ActiveTabContent(
                     onChartGenre = onChartGenre,
                     onOpenProfile = if (state.accountName == null) onLoginClick else onOpenProfile,
                     onOpenQueue = onOpenQueue,
+                    onOpenPlaylist = onOpenPlaylist,
+                    onOpenLikes = {
+                        onSelectTab(AppTab.LIBRARY)
+                        onSelectLibrarySection(dev.soundwave.app.domain.LibrarySection.LIKED)
+                    },
                     onOpenHistory = {
                         onSelectTab(AppTab.LIBRARY)
                         onSelectLibrarySection(dev.soundwave.app.domain.LibrarySection.HISTORY)

@@ -38,6 +38,7 @@ import dev.soundwave.app.domain.FeedFilter
 import dev.soundwave.app.domain.FeedItem
 import dev.soundwave.app.domain.GenreTile
 import dev.soundwave.app.domain.HomeFeedData
+import dev.soundwave.app.domain.HomeLayout
 import dev.soundwave.app.domain.LibrarySection
 import dev.soundwave.app.domain.LibrarySort
 import dev.soundwave.app.domain.Playlist
@@ -204,6 +205,7 @@ data class SoundWaveUiState(
         playlists.firstOrNull { it.id == id }
             ?: artistPlaylists.firstOrNull { it.id == id }
             ?: remoteSearchPlaylists.firstOrNull { it.id == id }
+            ?: homeFeed.recommendedPlaylists[id]
             ?: homeFeed.stations.firstOrNull { it.id == id }
 
     val queueTracks: List<Track>
@@ -638,7 +640,10 @@ class SoundWaveViewModel(
                 accountId = null,
                 localLikeIds = emptySet(),
                 cloudLikeIds = null,
+                homeFeed = HomeFeedData(emptyList(), emptyList(), emptyList()),
                 genreChart = null,
+                currentTrackId = if (queueEdited) state.currentTrackId else null,
+                queueTrackIds = if (queueEdited) state.queueTrackIds else emptyList(),
                 likesError = null,
                 isLoadingLikes = false,
                 trackNotice = null,
@@ -973,7 +978,9 @@ class SoundWaveViewModel(
         val epoch = accountEpoch
         if (force) {
             repository.invalidateCache()
-            _uiState.value.genreChart?.let { selectChartGenre(it.genre) }
+            // Home filters are scoped to this response; don't replay an old action on refresh.
+            if (_uiState.value.homeFeed.sections.isNotEmpty()) selectChartGenre(null)
+            else _uiState.value.genreChart?.let { selectChartGenre(it.genre) }
         }
         _uiState.update { state ->
             state.copy(
@@ -1004,12 +1011,10 @@ class SoundWaveViewModel(
         }
         val home = runCatching {
             withContext(ioDispatcher) { repository.getHomeFeed() }
-        }.getOrElse {
-            HomeFeedData(
-                quickPickTrackIds = tracks.take(8).map { track -> track.id },
-                stations = emptyList(),
-                trendingTrackIds = tracks.map { track -> track.id },
-            )
+        }.getOrElse { error ->
+            if (error is CancellationException) throw error
+            // Never fabricate a chart or recommendations from unordered catalog metadata.
+            _uiState.value.homeFeed
         }
         currentCoroutineContext().ensureActive()
         if (epoch != accountEpoch) return@coroutineScope
@@ -1037,14 +1042,19 @@ class SoundWaveViewModel(
         _uiState.update { state ->
             val mergedTracks = mergeWithDownloads(tracks, state.downloads)
             val allTracks = state.mergeTracks(mergedTracks.values)
-            // A refresh may not include a search result or the currently playing playlist.
-            val currentId = state.currentTrackId?.takeIf { it in allTracks }
-                ?: home.quickPickTrackIds.firstOrNull { allTracks[it]?.isAvailable == true }
+            // The initially suggested track and queue must belong to one shelf, never a
+            // concatenation of the chart, personal recommendations and followings.
+            val suggested = home.sections.firstOrNull { section ->
+                section.layout != HomeLayout.TRENDING && section.trackIds.any { allTracks[it]?.isAvailable == true }
+            }?.trackIds
+            val currentId = state.currentTrackId?.takeIf {
+                it in allTracks && (queueEdited || home.sections.isEmpty() || it in (suggested ?: home.trendingTrackIds))
+            } ?: (suggested ?: home.quickPickTrackIds).firstOrNull { allTracks[it]?.isAvailable == true }
                 ?: tracks.firstOrNull { allTracks[it.id]?.isAvailable == true }?.id
             val nextQueue = if (queueEdited) {
                 state.queueTrackIds
             } else {
-                allTracks.playableQueue(home.trendingTrackIds, currentId).distinct()
+                allTracks.playableQueue(suggested ?: home.trendingTrackIds, currentId).distinct()
             }
             state.copy(
                 tracksById = allTracks,
@@ -2061,7 +2071,10 @@ class SoundWaveViewModel(
             playlists = playlists.map(::update),
             artistPlaylists = artistPlaylists.map(::update),
             remoteSearchPlaylists = remoteSearchPlaylists.map(::update),
-            homeFeed = homeFeed.copy(stations = homeFeed.stations.map(::update)),
+            homeFeed = homeFeed.copy(
+                stations = homeFeed.stations.map(::update),
+                recommendedPlaylists = homeFeed.recommendedPlaylists.mapValues { update(it.value) },
+            ),
         )
     }
 
