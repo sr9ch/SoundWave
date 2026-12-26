@@ -111,7 +111,7 @@ fun HomeScreen(
                 item("likes") { LikesShortcut(state, onOpenLikes, onPlayTrack) }
                 if (home.sections.isEmpty()) {
                     val saved = state.playlists.filter { it.isPersonalized || it.isStation || it.id.startsWith("soundcloud:system-playlists:") }
-                    if (saved.isNotEmpty()) item("saved") { PlaylistRow("Сохранённые подборки", saved, onOpenPlaylist) }
+                    if (saved.isNotEmpty()) item("saved") { PlaylistShelf("Сохранённые подборки", saved, onOpenPlaylist) }
                 }
             }
             if (home.sections.isEmpty() && (signedIn || (picks.isEmpty() && tracks.isEmpty() && home.stations.isEmpty() && chart == null))) {
@@ -141,7 +141,7 @@ fun HomeScreen(
             }
             if (mix.size > 1) item("mix") { DailyMix { onPlayTrack(mix.first(), mix) } }
             if (!signedIn && home.stations.isNotEmpty()) {
-                item("stations") { PlaylistRow("Миксы и станции", home.stations, onPlayPlaylist) }
+                item("stations") { PlaylistShelf("Миксы и станции", home.stations, onPlayPlaylist) }
             }
             val showGuestChart = !signedIn && (home.trendingTrackIds.isNotEmpty() || chart != null || home.chartGenres.isNotEmpty())
             val shelves = if (showGuestChart) listOf(HomeSection("guest", "", HomeLayout.TRENDING, emptyList())) else home.sections
@@ -331,7 +331,7 @@ private fun HomeTile(
             Text(title, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = TextSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
-        else -> Cover(palette, url, title, subtitle, onClick)
+        else -> Cover(palette, url, title, subtitle, onClick = onClick)
     }
 }
 
@@ -350,11 +350,11 @@ private fun localTitle(title: String) = when (title.lowercase()) {
 }
 
 @Composable
-private fun PlaylistRow(title: String, playlists: List<Playlist>, onPlay: (String) -> Unit) {
+internal fun PlaylistShelf(title: String, playlists: List<Playlist>, onClick: (String) -> Unit, ownerName: String? = null) {
     HomeTitle(title)
     LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         items(playlists, key = { it.id }) { p ->
-            Cover(p.artworkPalette, p.artworkUrl, p.title, p.subtitle) { onPlay(p.id) }
+            Cover(p.artworkPalette, p.artworkUrl, p.title, ownerName ?: p.subtitle, profile = ownerName != null) { onClick(p.id) }
         }
     }
 }
@@ -363,16 +363,20 @@ private fun PlaylistRow(title: String, playlists: List<Playlist>, onPlay: (Strin
 private fun HomeTitle(title: String) {
     Text(
         title, Modifier.padding(start = 16.dp, top = 18.dp, bottom = 13.dp),
-        style = MaterialTheme.typography.headlineMedium,
+        style = MaterialTheme.typography.headlineMedium, color = TextPrimary,
     )
 }
 
 @Composable
-private fun Cover(palette: ArtworkPalette, url: String?, title: String, subtitle: String, onClick: () -> Unit) {
-    Column(Modifier.width(132.dp).clickable(onClick = onClick)) {
-        ArtworkTile(palette, Modifier.size(132.dp), artworkUrl = url, highRes = true, cornerRadius = 2.dp)
+private fun Cover(palette: ArtworkPalette, url: String?, title: String, subtitle: String, profile: Boolean = false, onClick: () -> Unit) {
+    val size = if (profile) 128.dp else 132.dp
+    Column(Modifier.width(size).clickable(onClick = onClick)) {
+        ArtworkTile(palette, Modifier.size(size), artworkUrl = url, highRes = true, cornerRadius = if (profile) 0.dp else 2.dp)
         Spacer(Modifier.height(9.dp))
-        Text(title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(
+            title, style = if (profile) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium,
+            color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
         Text(subtitle, style = MaterialTheme.typography.bodySmall, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

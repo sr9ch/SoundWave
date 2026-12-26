@@ -98,16 +98,20 @@ internal suspend fun loadCloudLikes(post: CollectionPost): List<Track> {
         urn.takeIf { it.startsWith("soundcloud:tracks:") }?.removePrefix("soundcloud:tracks:")?.toLongOrNull()
             ?.takeIf { it > 0 } ?: throw JSONException("Invalid liked track reference")
     }
+    return loadMobileTracks(ids, post, forceLiked = true)
+}
+
+internal suspend fun loadMobileTracks(ids: List<Long>, post: CollectionPost, forceLiked: Boolean): List<Track> {
     val tracks = ArrayList<Track>(ids.size)
     for (batch in ids.chunked(50)) {
         currentCoroutineContext().ensureActive()
         val metadata = fetchMobileTracks(batch, post)
         val rows = (0 until metadata.length()).mapNotNull { metadata.optJSONObject(it) }.associateBy { it.trackId() }
-        // Missing or restricted media still counts as a like. Only the server may remove a like.
+        // Keep the original slot even when SoundCloud omits or restricts a track.
         for (id in batch) {
             val row = rows[id]
-            val track = row?.let { parseJsonTrack(it, forceLiked = true, allowPreviews = true, keepUnavailable = true) }
-            tracks += track ?: parseJsonTrack(JSONObject().put("id", id).put("title", "Недоступный трек"), true)!!
+            val track = row?.let { parseJsonTrack(it, forceLiked = forceLiked, allowPreviews = true, keepUnavailable = true) }
+            tracks += track ?: parseJsonTrack(JSONObject().put("id", id).put("title", "Недоступный трек"), forceLiked)!!
                 .copy(artist = "SoundCloud", restriction = TrackRestriction.MISSING)
         }
     }

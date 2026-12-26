@@ -138,7 +138,19 @@ data class ArtistSummary(
     val city: String? = null,
     val trackCount: Int = 0,
     val avatarUrl: String? = null,
+    val bannerUrl: String? = null,
+    val followingsLabel: String? = null,
+    val country: String? = null,
+    val description: String? = null,
+    val profileUrl: String? = null,
 )
+
+/** Posts, unlike likes or the following feed, belong to the signed-in profile. */
+data class ProfilePosts(val uploads: List<Track>, val reposts: List<Track>)
+
+enum class ProfileConnections(val label: String) {
+    FOLLOWERS("Подписчики"), FOLLOWING("Подписки"),
+}
 
 enum class AppTab(val label: String) {
     HOME("Главная"),

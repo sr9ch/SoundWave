@@ -30,6 +30,33 @@ class PairedPlaylistsTest {
     private val metadata = Result(200, """{"collection":[{"urn":"soundcloud:playlists:42","title":"personal",
         "sharing":"private","track_count":2,"_embedded":{"user":{"username":"owner"}}}]}""")
 
+    @Test fun profilePostsSeparateUploadsFromRepostsAndKeepServerOrderWithoutAddingLikes() = runBlocking {
+        val route = "/you/posts_and_reposts/tracks"
+        val source = paired(get = { path ->
+            when (path) {
+                "$route?limit=50" -> Result(200, """{"collection":[
+                    {"track_repost":{"target_urn":"soundcloud:tracks:9"}},
+                    {"track_post":{"target_urn":"soundcloud:tracks:8"}}],
+                    "_links":{"next":{"href":"https://example.invalid/ignored?cursor=b&other=unused"}}}""")
+                "$route?cursor=b" -> Result(200, """{"collection":[
+                    {"track_repost":{"target_urn":"soundcloud:tracks:9"}},
+                    {"track_repost":{"target_urn":"soundcloud:tracks:6"}},
+                    {"track_repost":{"target_urn":"soundcloud:tracks:7"}}]}""")
+                else -> error("Unexpected route")
+            }
+        }, post = { path, body ->
+            assertEquals("/tracks/fetch", path)
+            assertEquals(4, JSONObject(body).getJSONArray("urns").length())
+            Result(200, """{"collection":[{"id":7,"title":"Seven"},{"id":9,"title":"Nine"},
+                {"id":8,"title":"Private upload","sharing":"private"}]}""")
+        })
+        val posts = source.profilePosts()
+        assertEquals(listOf("8"), posts.uploads.map { it.id })
+        assertEquals(listOf("9", "6", "7"), posts.reposts.map { it.id })
+        assertEquals(TrackRestriction.MISSING, posts.reposts[1].restriction)
+        assertFalse(posts.reposts.any { it.isLiked })
+    }
+
     @Test fun mobilePairingResolvesPostsThenLikesWithoutRepostsAlbumsOrDuplicates() = runBlocking {
         val source = paired(get = { path ->
             assertEquals("/you/posts_and_reposts/playlists?limit=50", path)

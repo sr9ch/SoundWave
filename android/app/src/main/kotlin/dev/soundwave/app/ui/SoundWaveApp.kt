@@ -84,10 +84,13 @@ import dev.soundwave.app.update.UpdateHost
 import dev.soundwave.app.update.UpdateViewModel
 import dev.soundwave.app.data.WebMutationClient
 import dev.soundwave.app.domain.AppTab
+import dev.soundwave.app.domain.ArtistSummary
+import dev.soundwave.app.domain.ProfileConnections
 import dev.soundwave.app.domain.ChartGenre
 import dev.soundwave.app.ui.components.MiniPlayerBar
 import dev.soundwave.app.ui.components.CreatePlaylistDialog
 import dev.soundwave.app.ui.screens.ArtistScreen
+import dev.soundwave.app.ui.screens.MyProfileScreen
 import dev.soundwave.app.ui.screens.FeedScreen
 import dev.soundwave.app.ui.screens.HomeScreen
 import dev.soundwave.app.ui.screens.LibraryScreen
@@ -108,6 +111,7 @@ import dev.soundwave.app.ui.theme.BgCanvas
 import dev.soundwave.app.ui.theme.BorderSubtle
 import dev.soundwave.app.ui.theme.MotionTokens
 import dev.soundwave.app.ui.theme.SoundWaveTheme
+import dev.soundwave.app.ui.theme.SurfaceBase
 import dev.soundwave.app.ui.theme.SurfaceElevated
 import dev.soundwave.app.ui.theme.TextMuted
 import dev.soundwave.app.ui.theme.TextPrimary
@@ -254,6 +258,10 @@ fun SoundWaveApp(
             onLoginClick = { showLogin = true },
             onLogout = viewModel::logout,
             onOpenProfile = viewModel::openMyProfile,
+            onRefreshProfile = viewModel::refreshProfile,
+            onPlayProfile = viewModel::playProfile,
+            loadProfileConnections = viewModel::profileConnections,
+            onOpenProfileConnection = viewModel::openProfileConnection,
             onCheckUpdates = updates::checkManually,
             onDownloadTrack = viewModel::downloadTrack,
             onDeleteDownload = viewModel::deleteDownload,
@@ -348,6 +356,10 @@ fun SoundWaveContent(
     onLoginClick: () -> Unit = {},
     onLogout: () -> Unit = {},
     onOpenProfile: () -> Unit = {},
+    onRefreshProfile: () -> Unit = {},
+    onPlayProfile: (Boolean) -> Unit = {},
+    loadProfileConnections: suspend (ProfileConnections) -> List<ArtistSummary> = { emptyList() },
+    onOpenProfileConnection: (ArtistSummary) -> Unit = {},
     onCheckUpdates: () -> Unit = {},
     onDownloadTrack: (String) -> Unit = {},
     onDeleteDownload: (String) -> Unit = {},
@@ -597,8 +609,8 @@ fun SoundWaveContent(
 
         // Keep last visible Artist / Playlist during exit animation using a non-snapshot holder
         // so composition never writes to MutableState.
-        val lastArtistHolder = remember { LastValueHolder(state.selectedArtist) }
-        if (state.selectedArtist != null) lastArtistHolder.value = state.selectedArtist
+        val lastArtistHolder = remember { LastValueHolder(state.selectedArtist to state.isOwnProfile) }
+        if (state.selectedArtist != null) lastArtistHolder.value = state.selectedArtist to state.isOwnProfile
         AnimatedVisibility(
             visible = state.selectedArtist != null,
             modifier = if (activePlaylist != null || isPlayerOverlayVisible) Modifier.clearAndSetSemantics { } else Modifier,
@@ -607,7 +619,31 @@ fun SoundWaveContent(
             exit = slideOutHorizontally(MotionTokens.drawerTween(MotionTokens.DURATION_OVERLAY_EXIT_MS)) { it } +
                 fadeOut(MotionTokens.easeOutTween(180)),
         ) {
-            lastArtistHolder.value?.let { artist ->
+            val (shownArtist, ownProfile) = lastArtistHolder.value
+            shownArtist?.let { artist ->
+                if (ownProfile) {
+                    Column(Modifier.fillMaxSize().background(SurfaceBase).navigationBarsPadding()) {
+                        MyProfileScreen(
+                            modifier = Modifier.weight(1f),
+                            artist = artist,
+                            state = state,
+                            onBack = onCloseArtist,
+                            onRefresh = onRefreshProfile,
+                            loadConnections = loadProfileConnections,
+                            onOpenConnection = onOpenProfileConnection,
+                            onPlayProfile = onPlayProfile,
+                            onTogglePlayPause = onTogglePlayPause,
+                            onPlayTrack = onPlayTrack,
+                            onOpenPlaylist = onOpenPlaylist,
+                            onToggleLike = onToggleLike,
+                            onToggleRepost = onToggleRepost,
+                            onQueueNext = onQueueNext,
+                        )
+                        miniPlayer(Modifier)
+                        SoundWaveNavigation(state.activeTab, { tab -> onCloseArtist(); onSelectTab(tab) }, onCreateClick)
+                    }
+                    return@let
+                }
                 val controlsCurrent = startedTrack != null &&
                     (startedTrack.artistId == artist.id || state.artistTracks.any { it.id == startedTrack.id })
                 Column(Modifier.fillMaxSize().background(BgCanvas).navigationBarsPadding()) {
@@ -621,7 +657,6 @@ fun SoundWaveContent(
                         isPlaying = state.isPlaying,
                         onBack = onCloseArtist,
                         onToggleFollow = onToggleFollowArtist,
-                        isOwnProfile = state.isOwnProfile,
                         onPlayTrack = onPlayTrack,
                         onToggleArtistPlayback = onTogglePlayPause.takeIf { controlsCurrent },
                         onPlayPlaylist = onPlayPlaylist,
@@ -784,6 +819,7 @@ fun SoundWaveContent(
             // Keep feedback above full-screen player and profile overlays, too.
             val bottomGap = when {
                 isPlayerOverlayVisible -> if (isExpandedWidth) 64.dp else 150.dp
+                state.isOwnProfile && activePlaylist == null -> if (state.currentTrack != null) 130.dp else 56.dp
                 isDetailOverlayVisible || isExpandedWidth -> if (state.currentTrack != null) 74.dp else 12.dp
                 state.currentTrack != null -> 130.dp
                 else -> 56.dp

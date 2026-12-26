@@ -3,6 +3,7 @@ package dev.soundwave.app
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.soundwave.app.data.SoundCloudAccount
 import dev.soundwave.app.data.parseAccountFeed
+import dev.soundwave.app.data.parseJsonArtist
 import dev.soundwave.app.data.parseJsonComment
 import dev.soundwave.app.data.sessionValue
 import dev.soundwave.app.domain.FeedFilter
@@ -29,6 +30,58 @@ class SoundCloudAccountTest {
             }
             assertEquals("example", row.put(key, "example").sessionValue(key))
         }
+    }
+
+    @Test fun fullProfileUsesEnabledWideSoundCloudVisualNotTheAvatar() {
+        val banner = "https://i1.sndcdn.com/visuals-example-original.jpg"
+        val artist = JSONObject("""{"id":42,"username":"Artist","followings_count":17,
+            "avatar_url":"https://i1.sndcdn.com/avatar-large.jpg",
+            "visuals":{"enabled":true,"visuals":[null,{"visual_url":null},
+                {"visual_url":"https://i1.sndcdn.com.invalid/banner"},{"visual_url":"$banner"}]}}""")
+        val profile = checkNotNull(parseJsonArtist(artist, false))
+        assertEquals(banner, profile.bannerUrl)
+        assertEquals("https://i1.sndcdn.com/avatar-large.jpg", profile.avatarUrl)
+        assertEquals("17", profile.followingsLabel)
+        artist.getJSONObject("visuals").put("enabled", false)
+        assertNull(parseJsonArtist(artist, false)?.bannerUrl)
+        artist.put("visuals", JSONObject.NULL)
+        assertNull(parseJsonArtist(artist, false)?.bannerUrl)
+    }
+
+    @Test fun profileUsesPublicDisplayNameAndOnlySharesACanonicalPermalink() {
+        val user = JSONObject("""{"id":42,"username":"Display","full_name":"Full","country_code":"FR",
+            "city":"Paris","permalink":"example-42","description":"About me"}""")
+        val profile = checkNotNull(parseJsonArtist(user, false))
+        assertEquals("Display", profile.name)
+        assertEquals("Paris", profile.city)
+        assertEquals("France", profile.country)
+        assertEquals("About me", profile.description)
+        assertEquals("https://soundcloud.com/example-42", profile.profileUrl)
+        assertNull(parseJsonArtist(user.put("permalink", "user/track?secret"), false)?.profileUrl)
+        assertNull(parseJsonArtist(user.put("country_code", JSONObject.NULL), false)?.country)
+    }
+
+    @Test fun privateLocationIsNeverAppliedToAnotherProfile() = runBlocking {
+        val account = SoundCloudAccount { req ->
+            assertEquals("/me", req.url.encodedPath)
+            """{"urn":"soundcloud:users:42","username":"Owner","location":{"country_code":"US","city":"Portland"}}"""
+        }
+        assertNull(account.profile(83))
+        val owner = checkNotNull(parseJsonArtist(checkNotNull(account.profile(42)), false))
+        assertEquals("Portland", owner.city)
+        assertEquals("United States", owner.country)
+    }
+
+    @Test fun followersUseAccountPaginationWithoutMixingInFollowings() = runBlocking {
+        val calls = mutableListOf<String?>()
+        val account = SoundCloudAccount { req ->
+            assertEquals("/me/followers", req.url.encodedPath)
+            calls.add(req.url.queryParameter("cursor"))
+            if (calls.size == 1) """{"collection":[{"id":3}],"next_href":"?cursor=x"}"""
+            else """{"collection":[{"id":4}]}"""
+        }
+        assertEquals(listOf(3, 4), account.followers().map { it.getInt("id") })
+        assertEquals(listOf(null, "x"), calls)
     }
 
     @Test fun feedSeparatesRepostsWithUrnsAndSkipsPlaylists() {

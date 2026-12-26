@@ -19,6 +19,8 @@ import dev.soundwave.app.domain.FeedItem
 import dev.soundwave.app.domain.GenreTile
 import dev.soundwave.app.domain.HomeFeedData
 import dev.soundwave.app.domain.Playlist
+import dev.soundwave.app.domain.ProfileConnections
+import dev.soundwave.app.domain.ProfilePosts
 import dev.soundwave.app.domain.SearchResults
 import dev.soundwave.app.domain.TimedComment
 import dev.soundwave.app.domain.Track
@@ -43,6 +45,7 @@ import uniffi.sc_ffi.FfiTrack
 import uniffi.sc_ffi.FfiUser
 import uniffi.sc_ffi.ScClient
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
@@ -760,10 +763,10 @@ class RustCatalogRepository(
             ?: throw JSONException("Invalid chart metadata")
     }
 
-    // Discover and its track metadata are public. Do not attach account headers or cookies.
+    // Discover and public artist profiles need no account headers or cookies.
     private suspend fun publicCatalog(path: String, vararg query: Pair<String, String>): Any {
         currentCoroutineContext().ensureActive()
-        val url = "https://api-v2.soundcloud.com/".toHttpUrl().newBuilder().addPathSegment(path)
+        val url = "https://api-v2.soundcloud.com/".toHttpUrl().newBuilder().addPathSegments(path)
             .addQueryParameter("client_id", webClientId())
         for ((key, value) in query) url.addQueryParameter(key, value)
         val request = Request.Builder().url(url.build())
@@ -1028,10 +1031,55 @@ class RustCatalogRepository(
     }
 
     override suspend fun getArtistProfile(artistId: String): ArtistSummary? = withContext(Dispatchers.IO) {
-        val id = artistId.toULongOrNull() ?: return@withContext null
-        ensureClientIdSeeded()
-        ensureSession()
-        runCatching { client.user(id).toUiArtist() }.getOrNull()
+        val id = artistId.toLongOrNull()?.takeIf { it > 0 } ?: return@withContext null
+        // Only the owner can see some location fields. Never send account headers to the public catalog.
+        val ownerId = if (WebMutationClient.hasOfficialSession()) WebMutationClient.officialAccountId else myUserId?.toLong()
+        val owner = if (ownerId == id) async {
+            runCatching { accountApi().profile(id)?.let { parseJsonArtist(it, isFollowing = false) } }.getOrNull()
+        } else null
+        val public = runCatching {
+            val row = publicCatalog("users/$id") as? JSONObject ?: return@runCatching null
+            parseJsonArtist(row, isFollowing = false)?.takeIf { it.id == artistId }
+        }.getOrNull()
+        val me = owner?.await() ?: return@withContext public
+        // The full-width visual lives on the public profile, not the compact /me response.
+        me.copy(
+            bannerUrl = public?.bannerUrl ?: me.bannerUrl,
+            avatarUrl = me.avatarUrl ?: public?.avatarUrl,
+            profileUrl = me.profileUrl ?: public?.profileUrl,
+            city = me.city ?: public?.city,
+            country = me.country ?: public?.country,
+            followingsLabel = me.followingsLabel ?: public?.followingsLabel,
+            followersLabel = me.followersLabel.ifBlank { public?.followersLabel.orEmpty() },
+            isVerified = me.isVerified || public?.isVerified == true,
+        )
+    }
+
+    override suspend fun getProfilePosts(): ProfilePosts = withContext(Dispatchers.IO) {
+        WebMutationClient.hydrateSession()
+        if (WebMutationClient.hasOfficialSession()) {
+            try {
+                return@withContext pairedPlaylists.profilePosts()
+            } catch (e: SoundCloudStatusException) {
+                if (e.status !in listOf(400, 401, 403, 404, 405)) throw e
+            } catch (_: JSONException) {
+                // Older responses do not separate track posts from reposts.
+            }
+        }
+        val account = accountApi()
+        fun tracks(rows: List<JSONObject>) = rows.mapNotNull {
+            parseJsonTrack(it, allowPreviews = true, keepUnavailable = true)
+        }.distinctBy { it.id }
+        val uploads = async { tracks(account.uploads()) }
+        val reposts = tracks(account.reposts())
+        ProfilePosts(uploads.await(), reposts)
+    }
+
+    override suspend fun getProfileConnections(kind: ProfileConnections): List<ArtistSummary> = withContext(Dispatchers.IO) {
+        val account = accountApi()
+        val following = kind == ProfileConnections.FOLLOWING
+        val users = if (following) account.followings() else account.followers()
+        users.mapNotNull { parseJsonArtist(it, isFollowing = following) }.distinctBy { it.id }
     }
 
     override suspend fun getArtistTracks(artistId: String): List<Track> = withContext(Dispatchers.IO) {
@@ -1491,24 +1539,46 @@ internal fun parseJsonPlaylist(obj: JSONObject, allowPreviews: Boolean = false):
     )
 }
 
-private fun parseJsonArtist(obj: JSONObject, isFollowing: Boolean): ArtistSummary? {
+private fun JSONObject.profileBanner(): String? {
+    val container = optJSONObject("visuals") ?: return null
+    if (!container.optBoolean("enabled", true)) return null
+    val entries = container.optJSONArray("visuals") ?: return null
+    for (i in 0 until entries.length()) {
+        val entry = entries.optJSONObject(i) ?: continue
+        val raw = entry.text("visual_url") ?: entry.text("visual_url_template") ?: continue
+        val url = raw.replace("{size}", "original").toHttpUrlOrNull() ?: continue
+        if (url.isHttps && url.host.endsWith(".sndcdn.com") && url.port == 443 &&
+            url.username.isEmpty() && url.password.isEmpty()
+        ) return url.toString()
+    }
+    return null
+}
+
+internal fun parseJsonArtist(obj: JSONObject, isFollowing: Boolean): ArtistSummary? {
     val id = obj.entityId("users") ?: return null
-    val username = obj.text("username") ?: "SoundCloud"
-    val name = obj.text("full_name") ?: username
-    val handleSlug = obj.text("permalink")
-        ?: obj.text("permalink_url")?.trimEnd('/')?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
-        ?: slug(username)
+    val name = obj.text("username") ?: obj.text("full_name") ?: "SoundCloud"
+    val permalink = (obj.text("permalink") ?: obj.text("permalink_url")?.trimEnd('/')?.substringAfterLast('/'))
+        ?.takeIf { it.matches(Regex("[A-Za-z0-9_-]+")) }
+    val location = obj.optJSONObject("location")
+    val country = obj.sessionValue("country") ?: obj.sessionValue("country_code")
+        ?: location?.sessionValue("country") ?: location?.sessionValue("country_code")
     return ArtistSummary(
         id = id.toString(),
         name = name,
-        handle = "@$handleSlug",
-        followersLabel = formatCompactCount(obj.optLong("followers_count", 0L)),
+        handle = "@${permalink ?: slug(name)}",
+        profileUrl = permalink?.let { "https://soundcloud.com/$it" },
+        followersLabel = obj.optLong("followers_count", -1L).takeIf { it >= 0 }?.let(::formatCompactCount).orEmpty(),
         isVerified = obj.optBoolean("verified", false),
         accent = accentFor(id),
         isFollowing = isFollowing,
-        city = obj.text("city"),
+        city = obj.sessionValue("city") ?: location?.sessionValue("city") ?: obj.sessionValue("location"),
+        country = if (country?.matches(Regex("[A-Za-z]{2}")) == true) Locale.Builder().setRegion(country.uppercase(Locale.ROOT))
+            .build().getDisplayCountry(Locale.ENGLISH) else country,
+        description = obj.sessionValue("description"),
         trackCount = obj.optInt("track_count", 0),
         avatarUrl = obj.imageUrl("avatar_url"),
+        bannerUrl = obj.profileBanner(),
+        followingsLabel = obj.optLong("followings_count", -1L).takeIf { it >= 0 }?.let(::formatCompactCount),
     )
 }
 
@@ -1656,6 +1726,7 @@ private fun FfiUser.toUiArtist(isFollowing: Boolean = false): ArtistSummary = Ar
     accent = accentFor(id.toLong()),
     isFollowing = isFollowing,
     city = city,
+    followingsLabel = formatCompactCount(followingsCount.toLong()),
     trackCount = trackCount.toInt(),
     avatarUrl = avatarUrl?.takeIf { it.isNotBlank() },
 )

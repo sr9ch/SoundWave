@@ -80,11 +80,27 @@ internal class SoundCloudAccount(private val send: suspend (Request) -> String) 
 
     suspend fun feed(): JSONObject = JSONObject(send(Request.Builder().url("$API/me/feed?limit=50").build()))
 
+    /** The mobile session caches identity. Fetch current owner metadata separately after edits. */
+    suspend fun profile(ownerId: Long): JSONObject? {
+        val root = JSONObject(send(Request.Builder().url("$API/me").build()))
+        return (root.optJSONObject("user") ?: root).takeIf { it.entityId("users") == ownerId }
+    }
+
     suspend fun followings(): List<JSONObject> = collection(followingsPage(0))
 
-    suspend fun repostIds(): Set<String> = collection(
-        Request.Builder().url("$API/me/reposts/tracks?limit=200&linked_partitioning=true").build(),
-    ).mapTo(mutableSetOf()) { (it.trackId() ?: throw JSONException("Missing repost ID")).toString() }
+    suspend fun followers(): List<JSONObject> = collection(
+        Request.Builder().url("$API/me/followers?limit=200&linked_partitioning=true").build(),
+    )
+
+    suspend fun uploads(): List<JSONObject> = collection(
+        Request.Builder().url("$API/me/tracks?limit=200&linked_partitioning=true").build(),
+    )
+
+    suspend fun reposts(): List<JSONObject> = collection(
+        Request.Builder().url("$API/me/reposts/tracks?limit=200&linked_partitioning=true&access=playable,preview,blocked").build(),
+    )
+
+    suspend fun repostIds(): Set<String> = reposts().mapTo(mutableSetOf()) { (it.trackId() ?: throw JSONException("Missing repost ID")).toString() }
 
     private suspend fun collection(first: Request, limit: Int = Int.MAX_VALUE): List<JSONObject> {
         val entries = mutableListOf<JSONObject>()

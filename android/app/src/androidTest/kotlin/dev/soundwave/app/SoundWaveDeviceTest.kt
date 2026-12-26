@@ -7,6 +7,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -17,6 +18,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
@@ -32,6 +34,8 @@ import dev.soundwave.app.domain.CatalogRepository
 import dev.soundwave.app.domain.FeedFilter
 import dev.soundwave.app.data.StreamUnavailableException
 import dev.soundwave.app.domain.Playlist
+import dev.soundwave.app.domain.ProfileConnections
+import dev.soundwave.app.domain.ProfilePosts
 import dev.soundwave.app.domain.TrackRestriction
 import dev.soundwave.app.domain.TimedComment
 import dev.soundwave.app.domain.Track
@@ -86,6 +90,13 @@ class SoundWaveDeviceTest {
                         vm.addToQueueNext(id)
                     },
                     onSelectFeedFilter = vm::setFeedFilter,
+                    onOpenProfile = vm::openMyProfile,
+                    onRefreshProfile = vm::refreshProfile,
+                    onPlayProfile = vm::playProfile,
+                    loadProfileConnections = vm::profileConnections,
+                    onOpenProfileConnection = vm::openProfileConnection,
+                    onOpenPlaylist = vm::openPlaylist,
+                    onRefreshHome = { vm.refreshCatalog() },
                     onOpenArtist = vm::openArtist,
                     onCloseArtist = vm::closeArtist,
                     onClosePlaylist = vm::closePlaylist,
@@ -312,6 +323,89 @@ class SoundWaveDeviceTest {
     }
 
     @Test
+    fun ownProfileHasBannerAndOpensAuthoredPlaylistWithoutUploadedTracks() {
+        tapIcon("Мой профиль")
+        compose.waitUntil(5_000) { state.isOwnProfile && !state.isArtistLoading }
+        compose.onNodeWithContentDescription("Баннер профиля").assertIsDisplayed()
+        compose.onNodeWithText("Здесь пока нет доступных треков и плейлистов").assertDoesNotExist()
+        compose.onNodeWithText("Daily Drops").assertDoesNotExist()
+        compose.onNodeWithText("Night Drive Essentials").assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals("p2", state.selectedPlaylistId) }
+        miniPlayer()
+    }
+
+    @Test
+    fun ownProfileOpensBothConnectionListsAndReturnsFromArtist() {
+        tapIcon("Мой профиль")
+        compose.waitUntil(5_000) { state.isOwnProfile && !state.isArtistLoading }
+        compose.onNodeWithText("Paris, France").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Выбрать устройство воспроизведения").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Редактировать профиль в SoundCloud").assertIsDisplayed()
+        tapText("2 подписчика")
+        compose.waitUntil(5_000) { compose.onNodeWithText("Follower example").isDisplayed() }
+        tapText("Follower example")
+        compose.runOnIdle { assertEquals("301", state.selectedArtist?.id) }
+        tapIcon("Назад")
+        compose.waitUntil(5_000) { state.isOwnProfile && !state.isArtistLoading }
+        tapText("1 подписка")
+        compose.waitUntil(5_000) { compose.onNodeWithText("Followed example").isDisplayed() }
+        tapText("Followed example")
+        compose.runOnIdle { assertEquals("302", state.selectedArtist?.id) }
+        tapIcon("Назад")
+        tapIcon("Меню профиля")
+        compose.onNodeWithText("Поделиться профилем").assertIsDisplayed()
+        val queue = state.queueTrackIds
+        compose.runOnIdle { catalog.updatedLocation = "Rennes" }
+        tapText("Обновить профиль")
+        compose.waitUntil(5_000) { state.selectedArtist?.city == "Rennes" }
+        compose.onNodeWithText("Rennes, France").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(queue, state.queueTrackIds) }
+        miniPlayer()
+        tapText(AppTab.LIBRARY.label)
+        compose.runOnIdle {
+            assertEquals(null, state.selectedArtist)
+            assertEquals(AppTab.LIBRARY, state.activeTab)
+        }
+    }
+
+    @Test
+    fun ownProfilePlaysRepostsWithoutUploadsAndOpensAll() {
+        tapIcon("Мой профиль")
+        compose.waitUntil(5_000) { state.isOwnProfile && !state.isArtistLoading }
+        tapIcon("Слушать профиль")
+        compose.runOnIdle {
+            assertEquals("t3", state.currentTrackId)
+            assertEquals(listOf("t4", "t5", "t6"), state.queueTrackIds)
+        }
+        tapIcon("Приостановить профиль")
+        compose.runOnIdle { assertFalse(state.isPlaying) }
+        tapIcon("Перемешать треки профиля")
+        compose.runOnIdle { assertTrue(state.shuffleEnabled && state.isPlaying) }
+        compose.onNodeWithTag("profile_content").performScrollToNode(hasText("Репосты"))
+        compose.onNodeWithText("Репосты").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Смотреть все").performScrollTo().assertIsDisplayed().performTouchInput { click() }
+        compose.runOnIdle { assertFalse(state.isNowPlayingOpen) }
+        compose.waitUntil(5_000) { compose.onNodeWithText("Profile song 4").isDisplayed() }
+        compose.onNodeWithText("Profile song 4").performClick()
+        compose.runOnIdle { assertEquals("t6", state.currentTrackId) }
+    }
+
+    @Test
+    fun profileDistinguishesPlaylistFailureFromAnEmptyAccountAndRetries() {
+        compose.runOnIdle {
+            catalog.failPlaylistLoad = true
+            model.refreshCatalog()
+            model.openMyProfile()
+        }
+        compose.waitUntil(5_000) { state.isOwnProfile && state.playlistLibraryState.errorMessage != null }
+        compose.onNodeWithText("Здесь пока нет доступных треков и плейлистов").assertDoesNotExist()
+        compose.runOnIdle { catalog.failPlaylistLoad = false }
+        tapText("Повторить")
+        compose.waitUntil(5_000) { state.playlistLibraryState == dev.soundwave.app.ui.state.PlaylistLibraryState.READY }
+        compose.onNodeWithText("Night Drive Essentials").assertIsDisplayed()
+    }
+
+    @Test
     fun artistControlsPauseAndResumeTheSelectedTrackWithoutRestartingTheList() {
         compose.runOnIdle {
             if (state.autoplayRadio) model.toggleAutoplayRadio()
@@ -467,7 +561,25 @@ class SoundWaveDeviceTest {
             }
         }
 
+        override suspend fun getCurrentArtist() = demo.getArtists().first().copy(
+            id = accountId, name = "Profile example", city = "Paris", country = "France",
+            followersLabel = "2", followingsLabel = "1", profileUrl = "https://soundcloud.com/example",
+        )
+        override suspend fun getProfileConnections(kind: ProfileConnections) = listOf(
+            if (kind == ProfileConnections.FOLLOWERS) getCurrentArtist().copy(id = "301", name = "Follower example")
+            else getCurrentArtist().copy(id = "302", name = "Followed example", isFollowing = true),
+        )
+        override suspend fun getProfilePosts() = ProfilePosts(
+            emptyList(), getAllTracks().drop(2).take(4).mapIndexed { i, track -> track.copy(title = "Profile song ${i + 1}") },
+        )
+        var updatedLocation = "Paris"
+        override suspend fun getArtistProfile(artistId: String) = if (artistId == accountId) {
+            getCurrentArtist().copy(city = updatedLocation, bannerUrl = "android.resource://${BuildConfig.APPLICATION_ID}/${R.drawable.daily_mix}")
+        } else null
+
+        var failPlaylistLoad = false
         override suspend fun getPlaylists(): List<Playlist> {
+            if (failPlaylistLoad) throw java.io.IOException()
             val playlists = demo.getPlaylists()
             val tracksById = getAllTracks().associateBy { it.id }
             val ids = listOf("t2", "t3", "t2", "t4")

@@ -265,11 +265,12 @@ internal fun CollectionPage(
 internal fun CollectionPlayButton(
     contentDescription: String = "Слушать",
     isPlaying: Boolean = false,
+    modifier: Modifier = Modifier.size(52.dp),
     onClick: () -> Unit,
 ) {
     IconButton(
         onClick = onClick,
-        modifier = Modifier.size(52.dp).background(TextPrimary, CircleShape),
+        modifier = modifier.background(TextPrimary, CircleShape),
     ) {
         Icon(
             imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,

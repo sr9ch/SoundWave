@@ -42,6 +42,7 @@ import dev.soundwave.app.domain.HomeLayout
 import dev.soundwave.app.domain.LibrarySection
 import dev.soundwave.app.domain.LibrarySort
 import dev.soundwave.app.domain.Playlist
+import dev.soundwave.app.domain.ProfileConnections
 import dev.soundwave.app.domain.RepeatMode
 import dev.soundwave.app.domain.SearchResults
 import dev.soundwave.app.domain.SearchTab
@@ -168,7 +169,9 @@ data class SoundWaveUiState(
     val selectedArtist: ArtistSummary? = null,
     val isOwnProfile: Boolean = false,
     val artistTracks: List<Track> = emptyList(),
-    val artistPlaylists: List<Playlist> = emptyList(),
+    val profileRepostIds: List<String> = emptyList(),
+    val profilePostsFailed: Boolean = false,
+    val publicArtistPlaylists: List<Playlist> = emptyList(),
     val isArtistLoading: Boolean = false,
     // Offline library
     val downloads: List<Track> = emptyList(),
@@ -201,9 +204,18 @@ data class SoundWaveUiState(
                 )
         }
 
+    // Pairing exposes the owner's sets through the library, not the public artist endpoint.
+    // Derive them here so a late sync, edit or logout cannot leave a stale profile snapshot.
+    val artistPlaylists: List<Playlist>
+        get() = when {
+            !isOwnProfile -> publicArtistPlaylists
+            accountId == null || selectedArtist?.id != accountId -> emptyList()
+            else -> playlists.filter { it.canEdit && !it.isStation && !it.isPersonalized }
+        }
+
     fun findPlaylist(id: String): Playlist? =
         playlists.firstOrNull { it.id == id }
-            ?: artistPlaylists.firstOrNull { it.id == id }
+            ?: publicArtistPlaylists.firstOrNull { it.id == id }
             ?: remoteSearchPlaylists.firstOrNull { it.id == id }
             ?: homeFeed.recommendedPlaylists[id]
             ?: homeFeed.stations.firstOrNull { it.id == id }
@@ -338,6 +350,7 @@ class SoundWaveViewModel(
     private var debounceSearchJob: Job? = null
     private var accountSectionsJob: Job? = null
     private var artistLoadJob: Job? = null
+    private var parentProfile: ArtistSummary? = null
     private var playlistLoadJob: Job? = null
     private var hasPreparedMedia = false
     // Keep signed URLs only while their request is active, outside persisted/UI state.
@@ -622,6 +635,7 @@ class SoundWaveViewModel(
         chartJob?.cancel()
         likeEdits.clear()
         pendingAdds.clear()
+        parentProfile = null
         repostEdits.clear()
         cloudReposts = null
         playlistEdits.clear()
@@ -656,7 +670,9 @@ class SoundWaveViewModel(
                 isOwnProfile = false,
                 isArtistLoading = false,
                 artistTracks = emptyList(),
-                artistPlaylists = emptyList(),
+                profileRepostIds = emptyList(),
+                profilePostsFailed = false,
+                publicArtistPlaylists = emptyList(),
                 remoteSearchTrackIds = emptyList(),
                 remoteSearchArtists = emptyList(),
                 remoteSearchPlaylists = emptyList(),
@@ -1818,17 +1834,60 @@ class SoundWaveViewModel(
 
     fun openMyProfile() {
         val epoch = accountEpoch
-        viewModelScope.launch {
-            val artist = runCatching { repository.getCurrentArtist() }.getOrNull() ?: return@launch
+        artistLoadJob?.cancel()
+        artistLoadJob = viewModelScope.launch {
+            val artist = runCatching { repository.getCurrentArtist() }.getOrNull()
+            currentCoroutineContext().ensureActive()
             if (epoch != accountEpoch) return@launch
-            _uiState.update { state ->
-                state.copy(accountId = artist.id, artists = (state.artists + artist).distinctBy { it.id })
+            if (artist == null) {
+                _uiState.update { it.copy(snackbarMessage = "Не удалось загрузить профиль SoundCloud") }
+                return@launch
             }
+            if (_uiState.value.accountId?.let { it != artist.id } == true) return@launch
+            _uiState.update { it.copy(accountId = artist.id) }
             openArtistProfile(artist, own = true)
         }
     }
 
+    fun refreshProfile() {
+        val state = _uiState.value
+        if (!state.isOwnProfile || state.accountId == null) return
+        val artist = state.selectedArtist?.takeIf { it.id == state.accountId } ?: return
+        openArtistProfile(artist, own = true)
+        // Do not reload Home or replace its chart filter and playback queue on return from editing.
+        if (!state.isLoadingLikes) refreshLikes()
+        if (state.playlistLibraryState != PlaylistLibraryState.LOADING) {
+            val epoch = accountEpoch
+            viewModelScope.launch { loadPlaylistLibrary(epoch) }
+        }
+    }
+
+    suspend fun profileConnections(kind: ProfileConnections): List<ArtistSummary> {
+        check(_uiState.value.isOwnProfile)
+        val epoch = accountEpoch
+        val rows = try {
+            withContext(ioDispatcher) { repository.getProfileConnections(kind) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (kind != ProfileConnections.FOLLOWING) throw e
+            _uiState.value.artists.filter { it.isFollowing }.ifEmpty { throw e }
+        }
+        val state = _uiState.value
+        if (epoch != accountEpoch || !state.isOwnProfile) throw CancellationException("Profile closed")
+        val followed = state.artists.filter { it.isFollowing }.mapTo(hashSetOf()) { it.id }
+        return rows.map { it.withFollowState(it.isFollowing || it.id in followed) }
+    }
+
+    fun openProfileConnection(artist: ArtistSummary) {
+        val state = _uiState.value
+        if (!state.isOwnProfile || artist.id == state.accountId) return
+        parentProfile = state.selectedArtist
+        openArtistProfile(artist.withFollowState())
+    }
+
     private fun openArtistProfile(artist: ArtistSummary, own: Boolean = false) {
+        if (own) parentProfile = null
         val artistId = artist.id
         artistLoadJob?.cancel()
         _uiState.update {
@@ -1837,50 +1896,87 @@ class SoundWaveViewModel(
                 isOwnProfile = own,
                 isNowPlayingOpen = false,
                 artistTracks = emptyList(),
-                artistPlaylists = emptyList(),
+                profileRepostIds = emptyList(),
+                profilePostsFailed = false,
+                publicArtistPlaylists = emptyList(),
                 isArtistLoading = true,
             )
         }
         artistLoadJob = viewModelScope.launch {
-            val (profile, tracks, playlists) = coroutineScope {
-                val profileDef = async(ioDispatcher) {
-                    runCatching { repository.getArtistProfile(artistId) }.getOrNull()
-                }
-                val tracksDef = async(ioDispatcher) {
-                    runCatching { repository.getArtistTracks(artistId) }.getOrDefault(emptyList())
-                }
-                val playlistsDef = async(ioDispatcher) {
-                    runCatching { repository.getArtistPlaylists(artistId) }.getOrDefault(emptyList())
-                }
-                Triple(profileDef.await(), tracksDef.await(), playlistsDef.await())
+            val profile = async(ioDispatcher) {
+                runCatching { repository.getArtistProfile(artistId) }.getOrNull()?.takeIf { it.id == artistId }
             }
+            val posts = async(ioDispatcher) {
+                runCatching { if (own) repository.getProfilePosts() else null }
+            }
+            val tracks = async(ioDispatcher) {
+                posts.await().getOrNull()?.uploads ?: runCatching { repository.getArtistTracks(artistId) }.getOrDefault(emptyList())
+            }
+            val playlists = async(ioDispatcher) {
+                if (own) emptyList() else runCatching { repository.getArtistPlaylists(artistId) }.getOrDefault(emptyList())
+            }
+            // Do not make the header wait for the track list or the playlist endpoint.
+            profile.await()?.let { details ->
+                _uiState.update { state ->
+                    val current = state.selectedArtist?.takeIf { it.id == artistId } ?: return@update state
+                    val hydrated = details.copy(
+                        isFollowing = current.isFollowing,
+                        avatarUrl = details.avatarUrl ?: current.avatarUrl,
+                        bannerUrl = details.bannerUrl ?: current.bannerUrl,
+                        city = details.city ?: current.city,
+                        country = details.country ?: current.country,
+                        description = details.description,
+                        profileUrl = details.profileUrl ?: current.profileUrl,
+                        followersLabel = details.followersLabel.ifBlank { current.followersLabel },
+                        followingsLabel = details.followingsLabel ?: current.followingsLabel,
+                    )
+                    state.copy(
+                        selectedArtist = hydrated,
+                        accountName = if (own && state.accountName != null) hydrated.name else state.accountName,
+                        artists = if (own) state.artists else state.artists.map { if (it.id == artistId) hydrated else it },
+                    )
+                }
+            }
+            val rows = tracks.await().distinctBy { it.id }
+            val sets = playlists.await()
+            val result = posts.await()
+            currentCoroutineContext().ensureActive()
+            val reposts = result.getOrNull()?.reposts
+            val repostIds = reposts?.mapTo(linkedSetOf()) { it.id }
+            if (own && repostIds != null) cloudReposts = repostIds
             _uiState.update { state ->
-                if (state.selectedArtist?.id != artistId) return@update state
-                val hydratedArtist = (profile ?: state.selectedArtist).copy(
-                    isFollowing = state.selectedArtist.isFollowing,
-                    avatarUrl = profile?.avatarUrl ?: state.selectedArtist.avatarUrl
-                        ?: tracks.firstOrNull { it.artistId == artistId && it.artistAvatarUrl != null }?.artistAvatarUrl,
-                )
+                val current = state.selectedArtist?.takeIf { it.id == artistId } ?: return@update state
+                val avatar = current.avatarUrl ?: rows.firstNotNullOfOrNull { if (it.artistId == artistId) it.artistAvatarUrl else null }
                 state.copy(
-                    selectedArtist = hydratedArtist,
-                    artists = state.artists.map { if (it.id == artistId) hydratedArtist else it },
-                    artistTracks = tracks,
-                    artistPlaylists = playlists,
+                    selectedArtist = current.copy(avatarUrl = avatar),
+                    artistTracks = rows,
+                    profileRepostIds = if (own) orderedReposts(cloudReposts.orEmpty()) else emptyList(),
+                    profilePostsFailed = result.isFailure,
+                    publicArtistPlaylists = sets,
                     isArtistLoading = false,
-                    tracksById = state.mergeTracks(tracks),
+                    tracksById = state.mergeTracks(rows + reposts.orEmpty()),
                 )
             }
         }
     }
 
+    private fun orderedReposts(ids: Set<String>): List<String> =
+        (repostEdits.filterValues { it }.keys.reversed() + ids).distinct().filter { repostEdits[it] != false }
+
     fun closeArtist() {
+        parentProfile?.takeIf { it.id == _uiState.value.accountId }?.let {
+            openArtistProfile(it, own = true)
+            return
+        }
         artistLoadJob?.cancel()
         _uiState.update {
             it.copy(
                 selectedArtist = null,
                 isOwnProfile = false,
                 artistTracks = emptyList(),
-                artistPlaylists = emptyList(),
+                profileRepostIds = emptyList(),
+                profilePostsFailed = false,
+                publicArtistPlaylists = emptyList(),
                 isArtistLoading = false,
             )
         }
@@ -1984,32 +2080,56 @@ class SoundWaveViewModel(
         startPlayback(trackId, historyBeforeNext = historyBeforeNext)
     }
 
-    private fun playLoadedPlaylist(playlist: Playlist) {
+    /** Use posts in profile order. Never substitute Home recommendations or liked tracks. */
+    fun playProfile(shuffle: Boolean) {
+        val state = _uiState.value
+        if (!state.isOwnProfile || state.accountId != state.selectedArtist?.id) return
+        val ids = state.artistTracks.map { it.id } + state.profileRepostIds
+        val available = ids.distinct().mapNotNull(state.tracksById::get).filter { it.isAvailable }
+        if (available.isEmpty()) {
+            val sets = state.artistPlaylists.filter { it.isPartial || it.trackIds.isNotEmpty() || it.tracks.isNotEmpty() }
+            val playlist = if (shuffle) sets.randomOrNull() else sets.firstOrNull()
+            if (playlist != null) playPlaylist(playlist.id, shuffle)
+            else _uiState.update { it.copy(snackbarMessage = "В профиле нет доступных треков") }
+            return
+        }
+        startCollection(available, shuffle)
+    }
+
+    private fun startCollection(available: List<Track>, shuffle: Boolean?) {
+        val full = available.filterNot { it.isPreview }
+        val ids = full.ifEmpty { available }.map { it.id }.distinct()
+        if (shuffle != null && shuffle != _uiState.value.shuffleEnabled) toggleShuffle()
+        val queue = if (shuffle == true) ids.shuffled() else ids
+        playTrack(queue.first(), queue.drop(1))
+    }
+
+    private fun playLoadedPlaylist(playlist: Playlist, shuffle: Boolean?) {
         val available = playlist.tracks.mapNotNull { _uiState.value.tracksById[it.id] }.filter { it.isAvailable }
         if (available.isEmpty()) {
             _uiState.update { it.copy(snackbarMessage = "В плейлисте нет доступных треков") }
             return
         }
-        val full = available.filterNot { it.isPreview }
-        val ids = full.ifEmpty { available }.map { it.id }.distinct()
-        playTrack(ids.first(), ids.drop(1))
-        val label = if (full.isEmpty()) "Фрагменты" else "Воспроизведение"
+        startCollection(available, shuffle)
+        val label = if (available.all { it.isPreview }) "Фрагменты" else "Воспроизведение"
         _uiState.update { it.copy(snackbarMessage = "$label: ${playlist.title}") }
     }
 
-    fun playPlaylist(playlistId: String) {
+    fun playPlaylist(playlistId: String) = playPlaylist(playlistId, shuffle = null)
+
+    private fun playPlaylist(playlistId: String, shuffle: Boolean?) {
         val state = _uiState.value
         val playlist = state.findPlaylist(playlistId) ?: return
         if (!playlist.isPartial && playlist.tracks.isNotEmpty()) {
             _uiState.update { s ->
                 s.copy(tracksById = s.mergeTracks(playlist.tracks))
             }
-            playLoadedPlaylist(playlist)
+            playLoadedPlaylist(playlist, shuffle)
             return
         }
         val knownIds = playlist.trackIds.filter { state.tracksById.containsKey(it) }
         if (!playlist.isPartial && knownIds.isNotEmpty() && knownIds.size == playlist.trackIds.size) {
-            playLoadedPlaylist(playlist.copy(tracks = knownIds.mapNotNull(state.tracksById::get)))
+            playLoadedPlaylist(playlist.copy(tracks = knownIds.mapNotNull(state.tracksById::get)), shuffle)
             return
         }
         // Only the most recent playback request may take over the player.
@@ -2023,7 +2143,7 @@ class SoundWaveViewModel(
                 return@launch
             }
             _uiState.update { s -> s.replacePlaylistInPlace(playlistId, full) }
-            playLoadedPlaylist(full)
+            playLoadedPlaylist(full, shuffle)
         }
     }
 
@@ -2069,7 +2189,7 @@ class SoundWaveViewModel(
         return copy(
             tracksById = mergeTracks(full.tracks),
             playlists = playlists.map(::update),
-            artistPlaylists = artistPlaylists.map(::update),
+            publicArtistPlaylists = publicArtistPlaylists.map(::update),
             remoteSearchPlaylists = remoteSearchPlaylists.map(::update),
             homeFeed = homeFeed.copy(
                 stations = homeFeed.stations.map(::update),
@@ -2412,6 +2532,11 @@ class SoundWaveViewModel(
                     val current = state.tracksById[trackId] ?: return@update state
                     state.copy(
                         tracksById = state.tracksById + (trackId to current.copy(isReposted = reposted)),
+                        profileRepostIds = when {
+                            !state.isOwnProfile -> state.profileRepostIds
+                            reposted -> listOf(trackId) + (state.profileRepostIds - trackId)
+                            else -> state.profileRepostIds - trackId
+                        },
                         snackbarMessage = if (reposted) "Репост добавлен в твой профиль" else "Репост убран",
                     )
                 }

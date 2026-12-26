@@ -42,6 +42,10 @@ interface CatalogRepository {
     /** Full artist profile metadata (avatar, followers, city, track count). */
     suspend fun getArtistProfile(artistId: String): ArtistSummary? = null
 
+    /** Private uploads and reposts are available only to the current account. */
+    suspend fun getProfilePosts(): ProfilePosts? = null
+    suspend fun getProfileConnections(kind: ProfileConnections): List<ArtistSummary> = emptyList()
+
     /** Public profile tracks for an artist. */
     suspend fun getArtistTracks(artistId: String): List<Track> = emptyList()
 

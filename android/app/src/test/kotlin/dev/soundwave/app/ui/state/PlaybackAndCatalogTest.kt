@@ -13,6 +13,7 @@ import dev.soundwave.app.domain.HomeFeedData
 import dev.soundwave.app.domain.HomeLayout
 import dev.soundwave.app.domain.HomeSection
 import dev.soundwave.app.domain.Playlist
+import dev.soundwave.app.domain.ProfilePosts
 import dev.soundwave.app.domain.SearchResults
 import dev.soundwave.app.domain.TimedComment
 import dev.soundwave.app.domain.Track
@@ -217,6 +218,100 @@ class PlaybackAndCatalogTest {
         assertFalse(loaded.canEdit)
         assertTrue(loaded.isPersonalized)
         assertEquals("cover", loaded.artworkUrl)
+    }
+
+    @Test fun ownProfileShowsOnlyAuthoredLibrarySetsInOrderEvenWhenPublicPageIsEmpty() = runBlocking {
+        val set = demo.getPlaylists().first().copy(isStation = false, isPersonalized = false)
+        val publicReads = mutableListOf<String>()
+        val vm = model(object : CatalogRepository by demo {
+            override suspend fun getCurrentArtist() = demo.getArtists().first().copy(id = "42")
+            override suspend fun getPlaylists() = listOf(
+                set.copy(id = "8", isPartial = true), set.copy(id = "6", canEdit = false),
+                set.copy(id = "radio", isStation = true), set.copy(id = "mix", isPersonalized = true),
+                set.copy(id = "3"),
+            )
+            override suspend fun getPlaylist(playlistId: String) = set.copy(id = playlistId, isPartial = false)
+            override suspend fun getArtistPlaylists(artistId: String): List<Playlist> {
+                publicReads += artistId
+                return if (artistId == "42") emptyList() else listOf(set.copy(id = "public"))
+            }
+        })
+        vm.openMyProfile()
+        assertEquals(listOf("8", "3"), vm.uiState.value.artistPlaylists.map { it.id })
+        vm.openPlaylist("8")
+        assertEquals("8", vm.uiState.value.selectedPlaylistId)
+        assertFalse(vm.uiState.value.artistPlaylists.first().isPartial)
+        vm.closePlaylist()
+        vm.openArtist("other")
+        assertEquals(listOf("public"), vm.uiState.value.artistPlaylists.map { it.id })
+        vm.openArtist("42")
+        assertEquals(listOf("8", "3"), vm.uiState.value.artistPlaylists.map { it.id })
+        assertEquals(listOf("other"), publicReads)
+    }
+
+    @Test fun openProfileReflectsLateLibraryAndKeepsItThroughNetworkErrorsUntilLogout() = runBlocking {
+        val library = CompletableDeferred<List<Playlist>>()
+        var offline = false
+        val vm = model(object : CatalogRepository by demo {
+            override suspend fun getCurrentArtist() = demo.getArtists().first().copy(id = "42")
+            override suspend fun getPlaylists() = if (offline) throw IOException() else library.await()
+        })
+        vm.openMyProfile()
+        assertEquals(PlaylistLibraryState.LOADING, vm.uiState.value.playlistLibraryState)
+        val mine = demo.getPlaylists().first().copy(id = "1", isStation = false, isPersonalized = false)
+        library.complete(listOf(mine))
+        assertEquals(listOf(mine), vm.uiState.value.artistPlaylists)
+        offline = true
+        vm.refreshCatalog()
+        assertEquals(PlaylistLibraryState.NETWORK_ERROR, vm.uiState.value.playlistLibraryState)
+        assertEquals(listOf(mine), vm.uiState.value.artistPlaylists)
+        vm.logout()
+        assertTrue(vm.uiState.value.artistPlaylists.isEmpty())
+    }
+
+    @Test fun profilePlaybackUsesOnlyPlayablePostsAndTracksConfirmedRepostChanges() = runBlocking {
+        val track = demo.getAllTracks().first()
+        val vm = model(object : CatalogRepository by demo {
+            override suspend fun getCurrentArtist() = demo.getArtists().first().copy(id = "42", country = "France")
+            override suspend fun getArtistProfile(artistId: String) = demo.getArtists().first().copy(id = artistId, city = "Paris")
+            override suspend fun getProfilePosts() = ProfilePosts(
+                listOf(track.copy(id = "clip", isPreview = true), track.copy(id = "blocked", restriction = TrackRestriction.REGION)),
+                listOf(track.copy(id = "first"), track.copy(id = "second")),
+            )
+            override suspend fun getStreamUrl(trackId: String) = trackId
+        })
+        vm.openMyProfile()
+        val state = vm.uiState.value
+        assertEquals("France", state.selectedArtist?.country)
+        assertEquals("Paris", state.selectedArtist?.city)
+        assertTrue(state.tracksById.getValue("second").isReposted)
+        if (state.autoplayRadio) vm.toggleAutoplayRadio()
+        vm.playProfile(false)
+        assertEquals("first", vm.uiState.value.currentTrackId)
+        assertEquals(listOf("second"), vm.uiState.value.queueTrackIds)
+        vm.toggleRepost("first")
+        assertEquals(listOf("second"), vm.uiState.value.profileRepostIds)
+        vm.toggleRepost("first")
+        assertEquals(listOf("first", "second"), vm.uiState.value.profileRepostIds)
+        vm.logout()
+        assertTrue(vm.uiState.value.profileRepostIds.isEmpty())
+    }
+
+    @Test fun profileFallsBackToHydratedOwnPlaylistWithoutQueueingSavedPlaylists() = runBlocking {
+        val set = demo.getPlaylists().first().copy(isStation = false, isPersonalized = false)
+        val vm = model(object : CatalogRepository by demo {
+            override suspend fun getCurrentArtist() = demo.getArtists().first().copy(id = "42")
+            override suspend fun getPlaylists() = listOf(set.copy(id = "saved", canEdit = false), set.copy(id = "mine", isPartial = true))
+            override suspend fun getPlaylist(playlistId: String): Playlist {
+                assertEquals("mine", playlistId)
+                return set.copy(id = playlistId, tracks = demo.getAllTracks().drop(2).take(3), isPartial = false)
+            }
+            override suspend fun getStreamUrl(trackId: String) = trackId
+        })
+        vm.openMyProfile()
+        vm.playProfile(false)
+        assertEquals("t3", vm.uiState.value.currentTrackId)
+        assertEquals(listOf("t4", "t5"), vm.uiState.value.queueTrackIds)
     }
 
     @Test fun profileWithoutAnAvatarKeepsTheTrackArtistPhoto() {

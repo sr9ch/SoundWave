@@ -2,6 +2,7 @@ package dev.soundwave.app.data
 
 import android.util.Log
 import dev.soundwave.app.domain.Playlist
+import dev.soundwave.app.domain.ProfilePosts
 import dev.soundwave.app.domain.TrackRestriction
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -117,6 +118,34 @@ internal class PairedPlaylists(
 
     private fun Exception.isReadFailure() =
         this is SoundCloudStatusException || this is JSONException || this is IOException
+
+    /** The posts index gives order and ownership; /tracks/fetch can return a different order. */
+    suspend fun profilePosts(): ProfilePosts {
+        val route = "/you/posts_and_reposts/tracks"
+        var path = "$route?limit=50"
+        val visited = mutableSetOf<String>()
+        val uploads = linkedSetOf<Long>()
+        val reposts = linkedSetOf<Long>()
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            if (!visited.add(path)) throw JSONException("Repeated posts cursor")
+            val page = mobile(path).jsonObject()
+            val entries = page.getJSONArray("collection")
+            for (i in 0 until entries.length()) {
+                val entry = entries.getJSONObject(i)
+                val repost = entry.optJSONObject("track_repost")
+                val post = repost ?: entry.optJSONObject("track_post") ?: throw JSONException("Unexpected track post")
+                val urn = post.getString("target_urn")
+                val id = urn.removePrefix("soundcloud:tracks:").toLongOrNull()
+                if (id == null || id <= 0 || urn != "soundcloud:tracks:$id") throw JSONException("Invalid post target")
+                if (repost != null) reposts.add(id) else uploads.add(id)
+            }
+            path = page.nextMobilePath(route) ?: break
+        }
+        val tracks = loadMobileTracks((uploads + reposts).toList(), mobilePost, forceLiked = false)
+            .associateBy { it.id.toLong() }
+        return ProfilePosts(uploads.map(tracks::getValue), reposts.map(tracks::getValue))
+    }
 
     private suspend fun loadPostedPlaylists(library: MutableMap<String, Playlist>): Set<String> {
         val urns = linkedSetOf<String>()

@@ -2,16 +2,21 @@ package dev.soundwave.app.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
@@ -26,10 +31,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil3.compose.AsyncImage
 import dev.soundwave.app.domain.ArtistSummary
 import dev.soundwave.app.domain.Playlist
 import dev.soundwave.app.domain.Track
@@ -58,7 +65,6 @@ fun ArtistScreen(
     onToggleLike: (String) -> Unit,
     onQueueNext: (String) -> Unit,
     modifier: Modifier = Modifier,
-    isOwnProfile: Boolean = false,
     onOpenPlaylist: (String) -> Unit = {},
 ) {
     val trackIds = remember(tracks) { tracks.map { it.id } }
@@ -71,38 +77,20 @@ fun ArtistScreen(
         artist.city?.takeIf { it.isNotBlank() }?.let(::add)
     }.joinToString(" · ")
     val counts = buildList {
-        if (artist.followersLabel.isNotBlank()) add(formatFollowers(artist.followersLabel))
+        if (artist.followersLabel.isNotBlank()) add(formatCount(artist.followersLabel, "подписчик", "подписчика", "подписчиков"))
+        artist.followingsLabel?.let { add(formatCount(it, "подписка", "подписки", "подписок")) }
         if (artist.trackCount > 0) add(formatTrackCount(artist.trackCount))
     }.joinToString(" · ")
 
     CollectionPage(
-        type = if (isOwnProfile) "Мой профиль" else "Артист",
+        type = "Артист",
         name = artist.name,
         onBack = onBack,
         modifier = modifier,
     ) {
         item(key = "artist_hero", contentType = "hero") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            0f to BgCanvas,
-                            0.3f to artist.accent.copy(alpha = 0.22f),
-                            0.8f to BgCanvas,
-                        ),
-                    )
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-            ) {
-                AvatarImage(
-                    name = artist.name,
-                    avatarUrl = artist.avatarUrl,
-                    accent = artist.accent,
-                    highRes = true,
-                    textStyle = MaterialTheme.typography.displaySmall,
-                    modifier = Modifier.size(100.dp),
-                )
-                Spacer(Modifier.height(14.dp))
+            ArtistHeaderImage(artist)
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = artist.name,
@@ -137,26 +125,22 @@ fun ArtistScreen(
                         modifier = Modifier.padding(top = 4.dp),
                     )
                 }
-                if (!isOwnProfile || firstPlayable != null || onToggleArtistPlayback != null) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            if (!isOwnProfile) {
-                                FollowButton(artist.isFollowing, onToggleFollow)
-                            }
-                        }
-                        if (onToggleArtistPlayback != null) {
-                            CollectionPlayButton(
-                                contentDescription = if (isPlaying) "Приостановить трек артиста" else "Продолжить трек артиста",
-                                isPlaying = isPlaying,
-                                onClick = onToggleArtistPlayback,
-                            )
-                        } else if (firstPlayable != null) {
-                            CollectionPlayButton { onPlayTrack(firstPlayable.id, trackIds) }
-                        }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        FollowButton(artist.isFollowing, onToggleFollow)
+                    }
+                    if (onToggleArtistPlayback != null) {
+                        CollectionPlayButton(
+                            contentDescription = if (isPlaying) "Приостановить трек артиста" else "Продолжить трек артиста",
+                            isPlaying = isPlaying,
+                            onClick = onToggleArtistPlayback,
+                        )
+                    } else if (firstPlayable != null) {
+                        CollectionPlayButton { onPlayTrack(firstPlayable.id, trackIds) }
                     }
                 }
             }
@@ -216,13 +200,43 @@ fun ArtistScreen(
     }
 }
 
-private fun formatFollowers(label: String): String {
+@Composable
+internal fun ArtistHeaderImage(artist: ArtistSummary, edgeToEdge: Boolean = false) {
+    val height = if (edgeToEdge) maxOf(140.dp, WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 96.dp) else 116.dp
+    Box(Modifier.fillMaxWidth()) {
+        Box(
+            Modifier.fillMaxWidth().height(height).background(
+                Brush.verticalGradient(listOf(BgCanvas, artist.accent.copy(alpha = 0.26f), BgCanvas)),
+            ),
+        ) {
+            artist.bannerUrl?.let { banner ->
+                AsyncImage(
+                    model = banner,
+                    contentDescription = "Баннер профиля",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.matchParentSize(),
+                )
+            }
+        }
+        AvatarImage(
+            name = artist.name,
+            avatarUrl = artist.avatarUrl,
+            accent = artist.accent,
+            highRes = true,
+            textStyle = MaterialTheme.typography.displaySmall,
+            modifier = Modifier.padding(start = 16.dp, top = height - if (edgeToEdge) 40.dp else 44.dp)
+                .size(if (edgeToEdge) 128.dp else 112.dp).background(BgCanvas, CircleShape),
+        )
+    }
+}
+
+internal fun formatCount(label: String, one: String, few: String, many: String): String {
     val count = label.toIntOrNull()
     val word = when {
-        count == null || count % 100 in 11..19 -> "подписчиков"
-        count % 10 == 1 -> "подписчик"
-        count % 10 in 2..4 -> "подписчика"
-        else -> "подписчиков"
+        count == null || count % 100 in 11..19 -> many
+        count % 10 == 1 -> one
+        count % 10 in 2..4 -> few
+        else -> many
     }
     return "$label $word"
 }
