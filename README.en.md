@@ -1,8 +1,6 @@
 <p align="center">
-  <img src="assets/soundwave-logo.png" width="88" height="88" alt="">
+  <img src="assets/soundwave-banner.png" width="100%" alt="SoundWave">
 </p>
-
-<h1 align="center">SoundWave</h1>
 
 <p align="center"><a href="README.md">Русский</a> · <strong>English</strong></p>
 
