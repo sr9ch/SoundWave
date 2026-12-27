@@ -22,6 +22,7 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.Settings
 import dev.soundwave.app.ui.components.CreatePlaylistDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.DropdownMenu
@@ -77,6 +78,7 @@ fun LibraryScreen(
     onToggleLike: (String) -> Unit,
     onQueueNext: (String) -> Unit,
     onOpenExportBackup: () -> Unit,
+    onOpenSettings: () -> Unit,
     onExportDownloads: () -> Unit,
     onLoginClick: () -> Unit,
     onLogout: () -> Unit,
@@ -179,6 +181,12 @@ fun LibraryScreen(
                     contentDescription = "Резервная копия",
                     onClick = onOpenExportBackup,
                     modifier = Modifier.size(48.dp),
+                    iconSize = 24.dp,
+                )
+                IconActionButton(
+                    icon = Icons.Outlined.Settings,
+                    contentDescription = "Настройки",
+                    onClick = onOpenSettings,
                     iconSize = 24.dp,
                 )
             }

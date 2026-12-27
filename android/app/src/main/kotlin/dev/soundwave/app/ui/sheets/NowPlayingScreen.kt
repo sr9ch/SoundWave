@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -173,10 +174,11 @@ fun NowPlayingScreen(
                 )
             }
             .background(BgCanvas)
-            .pointerInput(onTogglePlayPause) {
-                detectTapGestures { onTogglePlayPause() }
+            .pointerInput(onTogglePlayPause, state.playerSettings.tapToPlayPause) {
+                if (state.playerSettings.tapToPlayPause) detectTapGestures { onTogglePlayPause() }
             }
-            .pointerInput(onSkipNext, onSkipPrevious) {
+            .pointerInput(onSkipNext, onSkipPrevious, state.playerSettings.swipeToSkip) {
+                if (!state.playerSettings.swipeToSkip) return@pointerInput
                 val threshold = 64.dp.toPx()
                 var distance = 0f
                 detectHorizontalDragGestures(
@@ -395,8 +397,9 @@ private fun PlayerControls(
     onOpenSheet: (ActiveModalSheet) -> Unit,
     onDownload: () -> Unit,
 ) {
-    val comments = remember(track.id, track.durationMs, state.commentsByTrack) {
-        state.currentComments.filter { track.durationMs > 0L && it.timestampMs in 0..track.durationMs }
+    val comments = remember(track.durationMs, state.currentComments, state.playerSettings.showTimedComments) {
+        if (!state.playerSettings.showTimedComments || track.durationMs <= 0L) emptyList()
+        else state.currentComments.filter { it.timestampMs in 0..track.durationMs }
     }
     val isDownloading = track.id in state.downloadingTrackIds
     Column(
@@ -424,58 +427,21 @@ private fun PlayerControls(
             )
         }
 
-        Spacer(Modifier.height(if (compact) 4.dp else 12.dp))
-        // Primary Transport Controls: five equal slots
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                IconButton(
-                    onClick = onToggleShuffle,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .semantics {
-                            stateDescription = if (state.shuffleEnabled) "Включено" else "Выключено"
-                        },
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Shuffle,
-                        contentDescription = "Перемешать",
-                        tint = if (state.shuffleEnabled) AccentOrange else TextPrimary,
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
+        // Use the existing space around the icons for touch, keeping their centres fixed.
+        if (!compact) Spacer(Modifier.height(2.dp))
+        Row(Modifier.fillMaxWidth().height(if (compact) 56.dp else 80.dp)) {
+            TransportButton(onToggleShuffle, if (state.shuffleEnabled) "Включено" else "Выключено") {
+                Icon(
+                    Icons.Rounded.Shuffle, "Перемешать", Modifier.size(22.dp),
+                    tint = if (state.shuffleEnabled) AccentOrange else TextPrimary,
+                )
             }
-
-            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                IconButton(
-                    onClick = onSkipPrevious,
-                    modifier = Modifier.size(48.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.SkipPrevious,
-                        contentDescription = "Предыдущий трек",
-                        tint = TextPrimary,
-                        modifier = Modifier.size(32.dp),
-                    )
-                }
+            TransportButton(onSkipPrevious) {
+                Icon(Icons.Rounded.SkipPrevious, "Предыдущий трек", Modifier.size(32.dp), tint = TextPrimary)
             }
-
-            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                val playInteraction = remember { MutableInteractionSource() }
+            TransportButton(onTogglePlayPause) {
                 Box(
-                    modifier = Modifier
-                        .size(if (compact) 48.dp else 60.dp)
-                        .pressScale(playInteraction, pressedScale = 0.91f)
-                        .clip(CircleShape)
-                        .background(Color.White)
-                        .clickable(
-                            interactionSource = playInteraction,
-                            indication = null,
-                            role = Role.Button,
-                            onClick = onTogglePlayPause,
-                        ),
+                    Modifier.size(if (compact) 48.dp else 60.dp).background(Color.White, CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     AnimatedContent(
@@ -497,44 +463,24 @@ private fun PlayerControls(
                     }
                 }
             }
-
-            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                IconButton(
-                    onClick = onSkipNext,
-                    modifier = Modifier.size(48.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.SkipNext,
-                        contentDescription = "Следующий трек",
-                        tint = TextPrimary,
-                        modifier = Modifier.size(32.dp),
-                    )
-                }
+            TransportButton(onSkipNext) {
+                Icon(Icons.Rounded.SkipNext, "Следующий трек", Modifier.size(32.dp), tint = TextPrimary)
             }
-
-            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                val repeatStateDesc = when (state.repeatMode) {
-                    RepeatMode.OFF -> "Выключен"
-                    RepeatMode.ALL -> "Повтор очереди"
-                    RepeatMode.ONE -> "Повтор трека"
-                }
-                IconButton(
-                    onClick = onCycleRepeat,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .semantics { stateDescription = repeatStateDesc },
-                ) {
-                    Icon(
-                        imageVector = if (state.repeatMode == RepeatMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-                        contentDescription = "Повтор",
-                        tint = if (state.repeatMode != RepeatMode.OFF) AccentOrange else TextPrimary,
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
+            val repeatState = when (state.repeatMode) {
+                RepeatMode.OFF -> "Выключен"
+                RepeatMode.ALL -> "Повтор очереди"
+                RepeatMode.ONE -> "Повтор трека"
+            }
+            TransportButton(onCycleRepeat, repeatState) {
+                Icon(
+                    if (state.repeatMode == RepeatMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                    "Повтор", Modifier.size(22.dp),
+                    tint = if (state.repeatMode != RepeatMode.OFF) AccentOrange else TextPrimary,
+                )
             }
         }
 
-        Spacer(Modifier.height(if (compact) 4.dp else 18.dp))
+        if (!compact) Spacer(Modifier.height(8.dp))
         Box(Modifier.fillMaxWidth().height(1.dp).background(BorderSubtle))
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
@@ -592,6 +538,23 @@ private fun PlayerControls(
             )
         }
     }
+}
+
+@Composable
+private fun RowScope.TransportButton(
+    onClick: () -> Unit,
+    status: String? = null,
+    content: @Composable () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    Box(
+        // The entire slot must handle taps before the artwork's play/pause gesture.
+        Modifier.weight(1f).fillMaxHeight()
+            .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
+            .semantics { if (status != null) stateDescription = status }
+            .pressScale(interaction, pressedScale = 0.91f),
+        contentAlignment = Alignment.Center,
+    ) { content() }
 }
 
 @Composable

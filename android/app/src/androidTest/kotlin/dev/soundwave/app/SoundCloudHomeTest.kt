@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -129,11 +130,14 @@ class SoundCloudHomeTest {
         compose.setContent {
             SoundWaveTheme {
                 HomeScreen(state, PaddingValues(), onPlayTrack = { _, ids -> queue = ids.orEmpty() }, onPlayPlaylist = {},
-                    onToggleLike = {}, onQueueNext = {}, onOpenAudioLab = {}, onOpenProfile = {}, onOpenHistory = {},
+                    onToggleLike = {}, onQueueNext = {}, onOpenAudioLab = {}, onOpenProfile = {},
                     onOpenQueue = {}, onOpenLikes = { opened = "likes" }, onOpenPlaylist = { opened = it }, onChartGenre = { genre = it })
             }
         }
         compose.onNodeWithText("Быстрый выбор").assertDoesNotExist()
+        compose.onNodeWithContentDescription("История").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Играть всё").assertDoesNotExist()
+        compose.onNodeWithText("В тренде по жанрам").assertIsDisplayed()
         compose.onNodeWithText("Ваши лайки").performClick()
         assertEquals("likes", opened)
         compose.onNodeWithText("Your Mix 5").assertIsDisplayed().performClick()

@@ -92,6 +92,7 @@ import dev.soundwave.app.ui.components.FilterPill
 import dev.soundwave.app.ui.components.IconActionButton
 import dev.soundwave.app.ui.components.SheetHeader
 import dev.soundwave.app.ui.openSoundCloudTrack
+import dev.soundwave.app.ui.state.PlayerSettings
 import dev.soundwave.app.ui.theme.AccentOrange
 import dev.soundwave.app.ui.theme.AccentOrangeBright
 import dev.soundwave.app.ui.theme.BorderSubtle
@@ -339,6 +340,54 @@ private fun ToggleRow(
     }
 }
 
+@Composable
+internal fun SettingsSheet(
+    settings: PlayerSettings,
+    autoplayRadio: Boolean,
+    onToggleAutoplay: () -> Unit,
+    onSettingsChange: (PlayerSettings) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    PlayerSheet("Настройки", onDismiss) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+            AutoplayToggle(autoplayRadio, onToggleAutoplay)
+            HorizontalDivider(color = BorderSubtle)
+            Text(
+                "Полноэкранный плеер", Modifier.padding(top = 16.dp, bottom = 4.dp),
+                style = MaterialTheme.typography.titleMedium, color = TextPrimary,
+            )
+            ToggleRow(
+                title = "Нажатие на обложку",
+                subtitle = "Пауза и продолжение воспроизведения",
+                checked = settings.tapToPlayPause,
+                onToggle = { onSettingsChange(settings.copy(tapToPlayPause = !settings.tapToPlayPause)) },
+            )
+            ToggleRow(
+                title = "Переключение свайпом",
+                subtitle = "Влево — следующий трек, вправо — назад",
+                checked = settings.swipeToSkip,
+                onToggle = { onSettingsChange(settings.copy(swipeToSkip = !settings.swipeToSkip)) },
+            )
+            ToggleRow(
+                title = "Комментарии на дорожке",
+                subtitle = "Показывать отметки и текст во время звучания",
+                checked = settings.showTimedComments,
+                onToggle = { onSettingsChange(settings.copy(showTimedComments = !settings.showTimedComments)) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun AutoplayToggle(checked: Boolean, onToggle: () -> Unit) {
+    ToggleRow(
+        title = "Автовоспроизведение",
+        subtitle = "Похожие треки после очереди",
+        checked = checked,
+        onToggle = onToggle,
+    )
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun QueueSheet(
@@ -363,12 +412,7 @@ fun QueueSheet(
                     TrackSummary(currentTrack, isCurrent = true)
                     HorizontalDivider(color = BorderSubtle)
                 }
-                ToggleRow(
-                    title = "Автовоспроизведение",
-                    subtitle = "Похожие треки после очереди",
-                    checked = autoplayRadio,
-                    onToggle = onToggleAutoplay,
-                )
+                AutoplayToggle(autoplayRadio, onToggleAutoplay)
                 HorizontalDivider(color = BorderSubtle)
                 if (queueTracks.isEmpty()) {
                     Text(

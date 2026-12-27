@@ -103,8 +103,10 @@ import dev.soundwave.app.ui.sheets.LocalSheetSnackbarHost
 import dev.soundwave.app.ui.sheets.NowPlayingScreen
 import dev.soundwave.app.ui.sheets.PairingLoginScreen
 import dev.soundwave.app.ui.sheets.QueueSheet
+import dev.soundwave.app.ui.sheets.SettingsSheet
 import dev.soundwave.app.ui.sheets.TrackInfoSheet
 import dev.soundwave.app.ui.state.ActiveModalSheet
+import dev.soundwave.app.ui.state.PlayerSettings
 import dev.soundwave.app.ui.state.SoundWaveUiState
 import dev.soundwave.app.ui.state.SoundWaveViewModel
 import dev.soundwave.app.ui.theme.BgCanvas
@@ -230,6 +232,7 @@ fun SoundWaveApp(
             onRemoveQueueItem = viewModel::removeFromQueue,
             onClearQueue = viewModel::clearQueue,
             onToggleAutoplay = viewModel::toggleAutoplayRadio,
+            onPlayerSettingsChange = viewModel::updatePlayerSettings,
             onSelectFeedFilter = viewModel::setFeedFilter,
             onSearchQueryChange = viewModel::setSearchQuery,
             onSubmitSearch = viewModel::submitSearch,
@@ -328,6 +331,7 @@ fun SoundWaveContent(
     onRemoveQueueItem: (Int) -> Unit = {},
     onClearQueue: () -> Unit = {},
     onToggleAutoplay: () -> Unit = {},
+    onPlayerSettingsChange: (PlayerSettings) -> Unit = {},
     onSelectFeedFilter: (dev.soundwave.app.domain.FeedFilter) -> Unit = {},
     onSearchQueryChange: (String) -> Unit = {},
     onSubmitSearch: (String) -> Unit = {},
@@ -505,7 +509,7 @@ fun SoundWaveContent(
                             onToggleLike = onToggleLike,
                             onToggleRepost = onToggleRepost,
                             onQueueNext = onQueueNext,
-                            onOpenAudioLab = { onOpenSheet(ActiveModalSheet.AUDIO_LAB) },
+                            onOpenSheet = onOpenSheet,
                             onRefreshHome = onRefreshHome,
                             onChartGenre = onChartGenre,
                             onSelectFeedFilter = onSelectFeedFilter,
@@ -520,10 +524,8 @@ fun SoundWaveContent(
                             onSelectLibrarySection = onSelectLibrarySection,
                             onCloseLibrarySection = onCloseLibrarySection,
                             onSelectTab = onSelectTab,
-                            onOpenQueue = { onOpenSheet(ActiveModalSheet.QUEUE) },
                             onSelectLibrarySort = onSelectLibrarySort,
                             onSelectArtistFromLibrary = { id -> onOpenArtist(id, null, null) },
-                            onOpenExportBackup = { onOpenSheet(ActiveModalSheet.EXPORT_BACKUP) },
                             onExportDownloads = onExportDownloads,
                             onCreatePlaylist = onCreatePlaylist,
                             onLoginClick = onLoginClick,
@@ -570,7 +572,7 @@ fun SoundWaveContent(
                     onToggleLike = onToggleLike,
                     onToggleRepost = onToggleRepost,
                     onQueueNext = onQueueNext,
-                    onOpenAudioLab = { onOpenSheet(ActiveModalSheet.AUDIO_LAB) },
+                    onOpenSheet = onOpenSheet,
                     onRefreshHome = onRefreshHome,
                     onChartGenre = onChartGenre,
                     onSelectFeedFilter = onSelectFeedFilter,
@@ -585,10 +587,8 @@ fun SoundWaveContent(
                     onSelectLibrarySection = onSelectLibrarySection,
                     onCloseLibrarySection = onCloseLibrarySection,
                     onSelectTab = onSelectTab,
-                    onOpenQueue = { onOpenSheet(ActiveModalSheet.QUEUE) },
                     onSelectLibrarySort = onSelectLibrarySort,
                     onSelectArtistFromLibrary = { id -> onOpenArtist(id, null, null) },
-                    onOpenExportBackup = { onOpenSheet(ActiveModalSheet.EXPORT_BACKUP) },
                     onExportDownloads = onExportDownloads,
                     onCreatePlaylist = onCreatePlaylist,
                     onLoginClick = onLoginClick,
@@ -749,6 +749,14 @@ fun SoundWaveContent(
                         onSelectSleepTimer = onSelectSleepTimer,
                     )
 
+                    ActiveModalSheet.SETTINGS -> SettingsSheet(
+                        settings = state.playerSettings,
+                        autoplayRadio = state.autoplayRadio,
+                        onToggleAutoplay = onToggleAutoplay,
+                        onSettingsChange = onPlayerSettingsChange,
+                        onDismiss = onDismissSheet,
+                    )
+
                     ActiveModalSheet.QUEUE -> QueueSheet(
                         currentTrack = state.currentTrack,
                         queueTracks = state.queueTracks,
@@ -860,8 +868,7 @@ private fun ActiveTabContent(
     onToggleLike: (String) -> Unit,
     onToggleRepost: (String) -> Unit,
     onQueueNext: (String) -> Unit,
-    onOpenAudioLab: () -> Unit,
-    onOpenQueue: () -> Unit,
+    onOpenSheet: (ActiveModalSheet) -> Unit,
     onSelectTab: (AppTab) -> Unit,
     onRefreshHome: () -> Unit,
     onChartGenre: (ChartGenre?) -> Unit,
@@ -875,7 +882,6 @@ private fun ActiveTabContent(
     onSelectLibrarySection: (dev.soundwave.app.domain.LibrarySection) -> Unit,
     onSelectLibrarySort: (dev.soundwave.app.domain.LibrarySort) -> Unit,
     onSelectArtistFromLibrary: (String) -> Unit,
-    onOpenExportBackup: () -> Unit,
     onExportDownloads: () -> Unit,
     onCreatePlaylist: (String) -> Unit,
     onLoginClick: () -> Unit,
@@ -907,19 +913,15 @@ private fun ActiveTabContent(
                     onPlayPlaylist = onPlayPlaylist,
                     onToggleLike = onToggleLike,
                     onQueueNext = onQueueNext,
-                    onOpenAudioLab = onOpenAudioLab,
+                    onOpenAudioLab = { onOpenSheet(ActiveModalSheet.AUDIO_LAB) },
                     onRefresh = onRefreshHome,
                     onChartGenre = onChartGenre,
                     onOpenProfile = if (state.accountName == null) onLoginClick else onOpenProfile,
-                    onOpenQueue = onOpenQueue,
+                    onOpenQueue = { onOpenSheet(ActiveModalSheet.QUEUE) },
                     onOpenPlaylist = onOpenPlaylist,
                     onOpenLikes = {
                         onSelectTab(AppTab.LIBRARY)
                         onSelectLibrarySection(dev.soundwave.app.domain.LibrarySection.LIKED)
-                    },
-                    onOpenHistory = {
-                        onSelectTab(AppTab.LIBRARY)
-                        onSelectLibrarySection(dev.soundwave.app.domain.LibrarySection.HISTORY)
                     },
                 )
 
@@ -967,7 +969,8 @@ private fun ActiveTabContent(
                     onSelectArtist = onSelectArtistFromLibrary,
                     onToggleLike = onToggleLike,
                     onQueueNext = onQueueNext,
-                    onOpenExportBackup = onOpenExportBackup,
+                    onOpenExportBackup = { onOpenSheet(ActiveModalSheet.EXPORT_BACKUP) },
+                    onOpenSettings = { onOpenSheet(ActiveModalSheet.SETTINGS) },
                     onExportDownloads = onExportDownloads,
                     onCreatePlaylist = onCreatePlaylist,
                     onLoginClick = onLoginClick,

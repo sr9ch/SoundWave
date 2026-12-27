@@ -93,6 +93,7 @@ private fun Throwable.catalogMessage(): String = when (this) {
 enum class ActiveModalSheet {
     NONE,
     AUDIO_LAB,
+    SETTINGS,
     QUEUE,
     COMMENTS,
     TRACK_INFO,
@@ -112,6 +113,12 @@ enum class PlaylistLibraryState(val errorMessage: String? = null) {
 
 /** Null IDs while loading; an empty list means no chart is available. */
 data class GenreChart(val genre: ChartGenre, val trackIds: List<String>? = null)
+
+data class PlayerSettings(
+    val tapToPlayPause: Boolean = true,
+    val swipeToSkip: Boolean = true,
+    val showTimedComments: Boolean = true,
+)
 
 data class SoundWaveUiState(
     val activeTab: AppTab = AppTab.HOME,
@@ -153,6 +160,7 @@ data class SoundWaveUiState(
     val shuffleEnabled: Boolean = false,
     val repeatMode: RepeatMode = RepeatMode.OFF,
     val autoplayRadio: Boolean = true,
+    val playerSettings: PlayerSettings = PlayerSettings(),
     val audioLab: AudioLabConfig = AudioLabConfig(),
     // Navigation & Overlays
     val isNowPlayingOpen: Boolean = false,
@@ -488,6 +496,11 @@ class SoundWaveViewModel(
                 ?.let { runCatching { RepeatMode.valueOf(it) }.getOrNull() }
                 ?: RepeatMode.OFF
             val autoplay = prefs.getBoolean(KEY_AUTOPLAY, true)
+            val playerSettings = PlayerSettings(
+                tapToPlayPause = prefs.getBoolean(KEY_TAP_PLAY_PAUSE, true),
+                swipeToSkip = prefs.getBoolean(KEY_SWIPE_SKIP, true),
+                showTimedComments = prefs.getBoolean(KEY_TIMED_COMMENTS, true),
+            )
 
             _uiState.update { state ->
                 state.copy(
@@ -497,6 +510,7 @@ class SoundWaveViewModel(
                     shuffleEnabled = shuffle,
                     repeatMode = repeat,
                     autoplayRadio = autoplay,
+                    playerSettings = playerSettings,
                 )
             }
             savedLab?.let { lab ->
@@ -1560,6 +1574,7 @@ class SoundWaveViewModel(
 
     private fun loadComments(trackId: String?) {
         val state = _uiState.value
+        if (!state.playerSettings.showTimedComments && state.activeSheet != ActiveModalSheet.COMMENTS) return
         if (trackId == null || (trackId in state.commentsByTrack && trackId !in state.failedCommentLoads)) return
         val epoch = accountEpoch
         val key = epoch to trackId
@@ -2607,6 +2622,17 @@ class SoundWaveViewModel(
         }
     }
 
+    fun updatePlayerSettings(settings: PlayerSettings) {
+        val enableComments = settings.showTimedComments && !_uiState.value.playerSettings.showTimedComments
+        _uiState.update { it.copy(playerSettings = settings) }
+        appContext?.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE)?.edit {
+            putBoolean(KEY_TAP_PLAY_PAUSE, settings.tapToPlayPause)
+            putBoolean(KEY_SWIPE_SKIP, settings.swipeToSkip)
+            putBoolean(KEY_TIMED_COMMENTS, settings.showTimedComments)
+        }
+        if (enableComments) loadComments(_uiState.value.currentTrackId)
+    }
+
     fun setFeedFilter(filter: FeedFilter) {
         _uiState.update { it.copy(feedFilter = filter) }
     }
@@ -2971,6 +2997,9 @@ class SoundWaveViewModel(
         const val KEY_SHUFFLE = "shuffle_enabled"
         const val KEY_REPEAT = "repeat_mode"
         const val KEY_AUTOPLAY = "autoplay_radio"
+        const val KEY_TAP_PLAY_PAUSE = "tap_play_pause"
+        const val KEY_SWIPE_SKIP = "swipe_skip"
+        const val KEY_TIMED_COMMENTS = "timed_comments"
         const val SEARCH_DEBOUNCE_MS = 350L
     }
 }

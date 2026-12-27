@@ -2,7 +2,11 @@ package dev.soundwave.app
 
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasScrollToIndexAction
@@ -24,6 +28,7 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.soundwave.app.data.DemoCatalogRepository
@@ -36,6 +41,7 @@ import dev.soundwave.app.data.StreamUnavailableException
 import dev.soundwave.app.domain.Playlist
 import dev.soundwave.app.domain.ProfileConnections
 import dev.soundwave.app.domain.ProfilePosts
+import dev.soundwave.app.domain.RepeatMode
 import dev.soundwave.app.domain.TrackRestriction
 import dev.soundwave.app.domain.TimedComment
 import dev.soundwave.app.domain.Track
@@ -78,6 +84,10 @@ class SoundWaveDeviceTest {
                     onTogglePlayPause = vm::togglePlayPause,
                     onSkipNext = vm::skipNext,
                     onSkipPrevious = vm::skipPrevious,
+                    onToggleShuffle = vm::toggleShuffle,
+                    onCycleRepeat = vm::cycleRepeatMode,
+                    onToggleAutoplay = vm::toggleAutoplayRadio,
+                    onPlayerSettingsChange = vm::updatePlayerSettings,
                     onSeekFraction = { fraction ->
                         seekFractions.add(fraction)
                         vm.seekToFraction(fraction)
@@ -497,6 +507,62 @@ class SoundWaveDeviceTest {
             assertEquals(AppTab.LIBRARY, state.activeTab)
             assertEquals("Новый микс", state.playlists.first().title)
         }
+    }
+
+    @Test
+    fun transportSlotCornersTriggerOnlyTheirOwnButton() {
+        compose.runOnIdle {
+            model.toggleAutoplayRadio()
+            model.playTrack("t1", listOf("t1", "t2"))
+            model.openNowPlaying()
+        }
+        fun tapCorner(label: String) {
+            val slot = compose.onNodeWithContentDescription(label)
+            if (!slot.isDisplayed()) slot.performScrollTo()
+            slot.assertHeightIsAtLeast(56.dp).performTouchInput { click(Offset(4f, 4f)) }
+        }
+        tapCorner("Перемешать")
+        compose.runOnIdle { assertTrue(state.shuffleEnabled && state.isPlaying) }
+        tapCorner("Следующий трек")
+        compose.runOnIdle { assertEquals("t2", state.currentTrackId) }
+        tapCorner("Предыдущий трек")
+        compose.runOnIdle { assertEquals("t1", state.currentTrackId) }
+        tapCorner("Повтор")
+        compose.runOnIdle { assertTrue(state.repeatMode != RepeatMode.OFF && state.isPlaying) }
+        tapCorner("Пауза")
+        compose.runOnIdle { assertFalse(state.isPlaying) }
+        tapCorner("Воспроизвести")
+        compose.runOnIdle { assertTrue(state.isPlaying) }
+    }
+
+    @Test
+    fun playerSettingsDisableGesturesButKeepButtonsAndCommentList() {
+        tapText(AppTab.LIBRARY.label)
+        compose.onNodeWithText("История прослушивания").assertExists()
+        tapIcon("Настройки")
+        for (setting in listOf("Автовоспроизведение", "Нажатие на обложку", "Переключение свайпом", "Комментарии на дорожке")) {
+            compose.onNodeWithText(setting).performScrollTo().assertIsOn().performClick().assertIsOff()
+        }
+        tapIcon("Закрыть")
+        compose.runOnIdle {
+            model.playTrack("t1", listOf("t1", "t2"))
+            model.openNowPlaying()
+        }
+        compose.waitUntil(5_000) { state.currentComments.isNotEmpty() }
+        compose.onNodeWithText(state.currentComments.first().body, substring = true).assertDoesNotExist()
+        val artwork = compose.onNodeWithText(state.currentTrack!!.title)
+        artwork.performTouchInput { click() }
+        compose.runOnIdle { assertTrue(state.isPlaying) }
+        artwork.performTouchInput { swipeLeft() }
+        compose.runOnIdle { assertEquals("t1", state.currentTrackId) }
+        tapIcon("Очередь")
+        compose.onNodeWithText("Автовоспроизведение").assertIsOff()
+        tapIcon("Закрыть")
+        tapIcon("Следующий трек")
+        compose.runOnIdle { assertEquals("t2", state.currentTrackId) }
+        tapIcon("Комментарии")
+        compose.waitUntil(5_000) { state.currentComments.isNotEmpty() }
+        compose.onNodeWithText(state.currentComments.first().body).assertExists()
     }
 
     @Test

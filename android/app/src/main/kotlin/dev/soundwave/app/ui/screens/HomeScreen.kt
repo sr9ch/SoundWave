@@ -13,7 +13,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.QueueMusic
-import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Shuffle
@@ -54,7 +53,6 @@ fun HomeScreen(
     onOpenAudioLab: () -> Unit,
     onOpenProfile: () -> Unit,
     onOpenQueue: () -> Unit,
-    onOpenHistory: () -> Unit,
     modifier: Modifier = Modifier,
     onRefresh: () -> Unit = {},
     onChartGenre: (ChartGenre?) -> Unit = {},
@@ -103,7 +101,6 @@ fun HomeScreen(
                         Icon(Icons.Outlined.Tune, "Audio Lab",
                             tint = if (state.audioLab.hasActiveModifiers) AccentOrange else TextSecondary)
                     }
-                    IconButton(onOpenHistory) { Icon(Icons.Outlined.History, "История", tint = TextSecondary) }
                     IconButton(onOpenQueue) { Icon(Icons.AutoMirrored.Outlined.QueueMusic, "Очередь", tint = TextSecondary) }
                 }
             }
@@ -151,18 +148,7 @@ fun HomeScreen(
                         HomeShelf(section, state, onPlayTrack, onOpenPlaylist, onToggleLike, onQueueNext)
                         return@item
                     }
-                    Row(
-                        Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 17.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            if (home.chartGenres.isEmpty()) "В тренде" else "В тренде по жанрам",
-                            Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium,
-                        )
-                        IconButton({ ids.firstOrNull()?.let { onPlayTrack(it, ids) } }, enabled = ids.isNotEmpty()) {
-                            Icon(Icons.Rounded.PlayArrow, "Играть всё", Modifier.size(26.dp))
-                        }
-                    }
+                    HomeTitle(if (home.chartGenres.isEmpty()) "В тренде" else "В тренде по жанрам")
                     if (home.chartGenres.isNotEmpty()) LazyRow(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
