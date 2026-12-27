@@ -15,9 +15,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.QueueMusic
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
@@ -28,6 +28,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -36,6 +37,7 @@ import dev.soundwave.app.R
 import dev.soundwave.app.domain.*
 import dev.soundwave.app.ui.components.ArtworkTile
 import dev.soundwave.app.ui.components.TrackRow
+import dev.soundwave.app.ui.displaySubtitle
 import dev.soundwave.app.ui.state.SoundWaveUiState
 import dev.soundwave.app.ui.theme.*
 import java.time.LocalDate
@@ -93,22 +95,22 @@ fun HomeScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     IconButton(onOpenProfile) {
-                        Icon(Icons.Rounded.Person, if (state.accountName == null) "Войти" else "Мой профиль",
+                        Icon(Icons.Rounded.Person, if (state.accountName == null) stringResource(R.string.sign_in) else stringResource(R.string.profile),
                             Modifier.size(32.dp), tint = TextSecondary)
                     }
                     Spacer(Modifier.weight(1f))
                     IconButton(onOpenAudioLab) {
                         Icon(Icons.Outlined.Tune, "Audio Lab",
-                            tint = if (state.audioLab.hasActiveModifiers) AccentOrange else TextSecondary)
+                            tint = if (state.audioLab.hasActiveModifiers) Accent else TextSecondary)
                     }
-                    IconButton(onOpenQueue) { Icon(Icons.AutoMirrored.Outlined.QueueMusic, "Очередь", tint = TextSecondary) }
+                    IconButton(onOpenQueue) { Icon(Icons.AutoMirrored.Outlined.QueueMusic, stringResource(R.string.queue), tint = TextSecondary) }
                 }
             }
             if (signedIn) {
                 item("likes") { LikesShortcut(state, onOpenLikes, onPlayTrack) }
                 if (home.sections.isEmpty()) {
                     val saved = state.playlists.filter { it.isPersonalized || it.isStation || it.id.startsWith("soundcloud:system-playlists:") }
-                    if (saved.isNotEmpty()) item("saved") { PlaylistShelf("Сохранённые подборки", saved, onOpenPlaylist) }
+                    if (saved.isNotEmpty()) item("saved") { PlaylistShelf(stringResource(R.string.saved_collections), saved, onOpenPlaylist) }
                 }
             }
             if (home.sections.isEmpty() && (signedIn || (picks.isEmpty() && tracks.isEmpty() && home.stations.isEmpty() && chart == null))) {
@@ -117,16 +119,16 @@ fun HomeScreen(
                         if (state.isLoading || state.isRefreshing) {
                             CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp)
                         } else {
-                            Text(if (signedIn) "Рекомендации не загрузились" else "Не удалось загрузить музыку",
+                            Text(if (signedIn) stringResource(R.string.no_recommendations) else stringResource(R.string.no_music),
                                 style = MaterialTheme.typography.titleLarge)
-                            TextButton(onClick = onRefresh) { Text("Загрузить ещё раз") }
+                            TextButton(onClick = onRefresh) { Text(stringResource(R.string.reload)) }
                         }
                     }
                 }
             }
             if (!signedIn && picks.isNotEmpty()) {
                 item("quick") {
-                    HomeTitle("Быстрый выбор")
+                    HomeTitle(stringResource(R.string.quick_picks))
                     LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                         items(picks, key = { it.id }) { track ->
                             Cover(track.artworkPalette, track.artworkUrl, track.title, track.artist) {
@@ -138,7 +140,7 @@ fun HomeScreen(
             }
             if (mix.size > 1) item("mix") { DailyMix { onPlayTrack(mix.first(), mix) } }
             if (!signedIn && home.stations.isNotEmpty()) {
-                item("stations") { PlaylistShelf("Миксы и станции", home.stations, onPlayPlaylist) }
+                item("stations") { PlaylistShelf(stringResource(R.string.mixes_stations), home.stations, onPlayPlaylist) }
             }
             val showGuestChart = !signedIn && (home.trendingTrackIds.isNotEmpty() || chart != null || home.chartGenres.isNotEmpty())
             val shelves = if (showGuestChart) listOf(HomeSection("guest", "", HomeLayout.TRENDING, emptyList())) else home.sections
@@ -148,14 +150,14 @@ fun HomeScreen(
                         HomeShelf(section, state, onPlayTrack, onOpenPlaylist, onToggleLike, onQueueNext)
                         return@item
                     }
-                    HomeTitle(if (home.chartGenres.isEmpty()) "В тренде" else "В тренде по жанрам")
+                    HomeTitle(if (home.chartGenres.isEmpty()) stringResource(R.string.trending) else stringResource(R.string.trending_by_genre))
                     if (home.chartGenres.isNotEmpty()) LazyRow(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         items(chartFilters) { genre ->
                             val selected = (chart?.genre ?: home.selectedGenre) == genre
-                            val tint = if (selected) AccentOrangeBright else TextSecondary
+                            val tint = if (selected) AccentStrong else TextSecondary
                             Box(
                                 Modifier.heightIn(min = 48.dp).selectable(selected) {
                                     if (!selected) onChartGenre(genre.takeUnless { it == home.selectedGenre })
@@ -163,7 +165,7 @@ fun HomeScreen(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    genre?.label?.uppercase() ?: "ВСЕ ЖАНРЫ",
+                                    genre?.label?.uppercase() ?: stringResource(R.string.all_genres),
                                     Modifier.border(1.dp, tint, CircleShape).padding(horizontal = 13.dp, vertical = 6.dp),
                                     color = tint, style = MaterialTheme.typography.labelSmall,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -176,7 +178,7 @@ fun HomeScreen(
                         Spacer(Modifier.height(160.dp))
                     } else if (tracks.isEmpty()) {
                         TextButton(onClick = { if (chart == null) onRefresh() else onChartGenre(chart.genre) }) {
-                            Text("Чарт недоступен. Повторить")
+                            Text(stringResource(R.string.chart_unavailable))
                         }
                     }
                     if (signedIn && tracks.isNotEmpty()) {
@@ -209,17 +211,17 @@ private fun LikesShortcut(state: SoundWaveUiState, open: () -> Unit, play: (Stri
     }
     Row(
         Modifier.padding(horizontal = 16.dp, vertical = 10.dp).fillMaxWidth().clip(RoundedCornerShape(8.dp))
-            .background(Brush.horizontalGradient(listOf(AccentOrangeSoft, SurfaceElevated)))
+            .background(Brush.horizontalGradient(listOf(AccentSoft, SurfaceElevated)))
             .clickable(onClick = open).padding(horizontal = 8.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Icons.Rounded.Favorite, null, Modifier.size(32.dp), tint = AccentOrange)
-        Text("Ваши лайки", Modifier.weight(1f).padding(start = 10.dp), style = MaterialTheme.typography.titleLarge)
+        Icon(Icons.Rounded.Favorite, null, Modifier.size(32.dp), tint = Accent)
+        Text(stringResource(R.string.your_likes), Modifier.weight(1f).padding(start = 10.dp), style = MaterialTheme.typography.titleLarge)
         IconButton(onClick = {
             val queue = likes.shuffled()
             queue.firstOrNull()?.let { play(it, queue) }
         }, enabled = likes.isNotEmpty()) {
-            Icon(Icons.Rounded.Shuffle, "Перемешать лайки")
+            Icon(Icons.Rounded.Shuffle, stringResource(R.string.shuffle_likes))
         }
     }
 }
@@ -321,18 +323,19 @@ private fun HomeTile(
     }
 }
 
+@Composable
 private fun localTitle(title: String) = when (title.lowercase()) {
-    "liked by people you follow" -> "Лайки ваших подписок"
-    "more of what you like" -> "Больше того, что нравится"
-    "albums for you" -> "Альбомы для вас"
-    "your favorites" -> "Ваше избранное"
-    "liked by" -> "Выбор артистов"
-    "made for you" -> "Создано для вас"
-    "discover with stations" -> "Станции для вас"
-    "curated by soundcloud" -> "Выбор SoundCloud"
-    "latest from artists you follow" -> "Новинки ваших подписок"
-    "artists to watch out for" -> "Артисты на заметку"
-    else -> if (title.startsWith("Mixed for ")) "Миксы для ${title.removePrefix("Mixed for ")}" else title
+    "liked by people you follow" -> stringResource(R.string.liked_by_following)
+    "more of what you like" -> stringResource(R.string.more_likes)
+    "albums for you" -> stringResource(R.string.albums_for_you)
+    "your favorites" -> stringResource(R.string.favorites)
+    "liked by" -> stringResource(R.string.liked_by)
+    "made for you" -> stringResource(R.string.made_for_you)
+    "discover with stations" -> stringResource(R.string.discover_stations)
+    "curated by soundcloud" -> stringResource(R.string.curated)
+    "latest from artists you follow" -> stringResource(R.string.latest_following)
+    "artists to watch out for" -> stringResource(R.string.artists_to_watch)
+    else -> if (title.startsWith("Mixed for ")) stringResource(R.string.mixed_for, title.removePrefix("Mixed for ")) else title
 }
 
 @Composable
@@ -340,7 +343,7 @@ internal fun PlaylistShelf(title: String, playlists: List<Playlist>, onClick: (S
     HomeTitle(title)
     LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         items(playlists, key = { it.id }) { p ->
-            Cover(p.artworkPalette, p.artworkUrl, p.title, ownerName ?: p.subtitle, profile = ownerName != null) { onClick(p.id) }
+            Cover(p.artworkPalette, p.artworkUrl, p.title, ownerName ?: p.displaySubtitle(), profile = ownerName != null) { onClick(p.id) }
         }
     }
 }
@@ -372,7 +375,7 @@ private fun DailyMix(onPlay: () -> Unit) {
     Box(
         Modifier.padding(start = 16.dp, end = 16.dp, top = 29.dp)
             .fillMaxWidth().heightIn(min = 148.dp)
-            .clip(RoundedCornerShape(8.dp)).clickable(onClickLabel = "Слушать микс дня SoundWave", onClick = onPlay),
+            .clip(RoundedCornerShape(8.dp)).clickable(onClickLabel = stringResource(R.string.play_daily_mix), onClick = onPlay),
         contentAlignment = Alignment.CenterStart,
     ) {
         Image(
@@ -382,11 +385,11 @@ private fun DailyMix(onPlay: () -> Unit) {
         Box(Modifier.matchParentSize().background(Brush.horizontalGradient(listOf(Color.Black.copy(.53f), Color.Transparent))))
         Column(Modifier.padding(20.dp)) {
             Text("SoundWave", style = MaterialTheme.typography.labelMedium, color = Color.White)
-            Text("МИКС\nДНЯ", fontSize = 34.sp, lineHeight = 32.sp, fontWeight = FontWeight.Black, letterSpacing = (-1.5).sp)
+            Text(stringResource(R.string.daily_mix), color = Color.White, fontSize = 34.sp, lineHeight = 32.sp, fontWeight = FontWeight.Black, letterSpacing = (-1.5).sp)
             Spacer(Modifier.height(12.dp))
             Icon(
                 Icons.Rounded.PlayArrow, null,
-                Modifier.size(34.dp).background(Color.White, CircleShape).padding(5.dp), tint = BgCanvas,
+                Modifier.size(34.dp).background(Color.White, CircleShape).padding(5.dp), tint = Color.Black,
             )
         }
     }

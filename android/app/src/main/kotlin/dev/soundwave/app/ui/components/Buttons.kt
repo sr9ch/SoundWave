@@ -36,11 +36,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import dev.soundwave.app.ui.theme.AccentOrange
-import dev.soundwave.app.ui.theme.AccentOrangeSoft
+import dev.soundwave.app.R
+import dev.soundwave.app.ui.theme.Accent
+import dev.soundwave.app.ui.theme.AccentSoft
+import dev.soundwave.app.ui.theme.BgCanvas
 import dev.soundwave.app.ui.theme.BorderSubtle
 import dev.soundwave.app.ui.theme.MotionTokens
 import dev.soundwave.app.ui.theme.StatusError
@@ -73,10 +76,10 @@ fun PrimaryButton(
         shape = ControlShape,
         contentPadding = PaddingValues(horizontal = 18.dp),
         colors = ButtonDefaults.buttonColors(
-            containerColor = Color.White,
-            contentColor = Color.Black,
+            containerColor = TextPrimary,
+            contentColor = BgCanvas,
             disabledContainerColor = SurfaceElevated,
-            disabledContentColor = Color.White.copy(alpha = 0.6f),
+            disabledContentColor = TextPrimary.copy(alpha = 0.6f),
         ),
     ) {
         if (icon != null) {
@@ -148,17 +151,17 @@ fun HeaderActionButton(
     val shape = CircleShape
     val interactionSource = remember { MutableInteractionSource() }
     val content by animateColorAsState(
-        targetValue = if (active) AccentOrange else TextPrimary,
+        targetValue = if (active) Accent else TextPrimary,
         animationSpec = MotionTokens.easeOutTween(MotionTokens.DURATION_FAST_MS),
         label = "header_btn_fg",
     )
     val bg by animateColorAsState(
-        targetValue = if (active) AccentOrangeSoft else Color.Transparent,
+        targetValue = if (active) AccentSoft else Color.Transparent,
         animationSpec = MotionTokens.easeOutTween(MotionTokens.DURATION_FAST_MS),
         label = "header_btn_bg",
     )
     val borderColor by animateColorAsState(
-        targetValue = if (active) AccentOrange.copy(alpha = 0.5f) else BorderSubtle,
+        targetValue = if (active) Accent.copy(alpha = 0.5f) else BorderSubtle,
         animationSpec = MotionTokens.easeOutTween(MotionTokens.DURATION_FAST_MS),
         label = "header_btn_border",
     )
@@ -256,7 +259,7 @@ fun SheetHeader(
         }
         IconActionButton(
             icon = Icons.Rounded.Close,
-            contentDescription = "Закрыть",
+            contentDescription = stringResource(R.string.close),
             onClick = onDismiss,
             tint = TextSecondary,
             iconSize = 20.dp,

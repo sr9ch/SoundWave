@@ -1,5 +1,6 @@
 package dev.soundwave.app.ui.state
 
+import dev.soundwave.app.R
 import dev.soundwave.app.data.DemoCatalogRepository
 import dev.soundwave.app.data.playback.AudioPlayer
 import dev.soundwave.app.domain.AppTab
@@ -14,7 +15,6 @@ import dev.soundwave.app.domain.Playlist
 import dev.soundwave.app.domain.SearchResults
 import dev.soundwave.app.domain.SleepTimerOption
 import dev.soundwave.app.domain.Track
-import dev.soundwave.app.domain.formatTrackCount
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -179,10 +179,10 @@ class SoundWaveViewModelTest {
         vm.downloadTrack("fail_null")
         val afterNull = runBlocking {
             withTimeout(5_000) {
-                vm.uiState.first { it.downloadingTrackIds.isEmpty() && it.snackbarMessage?.contains("не удалось") == true }
+                vm.uiState.first { it.downloadingTrackIds.isEmpty() && it.snackbarMessage?.id == R.string.notice_download_empty }
             }
         }
-        assertTrue(afterNull.snackbarMessage!!.contains("не удалось"))
+        assertEquals(UiMessage(R.string.notice_download_empty), afterNull.snackbarMessage)
 
         // Delete download clears localPath and removes from downloads list.
         vm.deleteDownload("t1")
@@ -422,7 +422,7 @@ class SoundWaveViewModelTest {
                 return Playlist(
                     id = "p_saved",
                     title = title,
-                    subtitle = formatTrackCount(tracks.size),
+                    reportedTrackCount = tracks.size,
                     curator = "Вы",
                     trackIds = tracks.map { it.id },
                     artworkPalette = palette,
@@ -496,21 +496,5 @@ class SoundWaveViewModelTest {
         assertTrue(afterLogout.historyTrackIds.isEmpty())
         assertTrue(afterLogout.tracksById.values.none { it.isLiked || it.isReposted })
         assertTrue(afterLogout.artists.isEmpty())
-    }
-
-    @Test
-    fun russianPluralizationFormatsTrackCountsCorrectly() {
-        assertEquals("0 треков", formatTrackCount(0))
-        assertEquals("1 трек", formatTrackCount(1))
-        assertEquals("2 трека", formatTrackCount(2))
-        assertEquals("4 трека", formatTrackCount(4))
-        assertEquals("5 треков", formatTrackCount(5))
-        assertEquals("11 треков", formatTrackCount(11))
-        assertEquals("14 треков", formatTrackCount(14))
-        assertEquals("21 трек", formatTrackCount(21))
-        assertEquals("22 трека", formatTrackCount(22))
-        assertEquals("25 треков", formatTrackCount(25))
-        assertEquals("101 трек", formatTrackCount(101))
-        assertEquals("111 треков", formatTrackCount(111))
     }
 }

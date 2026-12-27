@@ -1,47 +1,87 @@
 package dev.soundwave.app.ui.theme
 
+import android.content.Context
+import android.os.Build
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
+import androidx.core.content.res.use
+import dev.soundwave.app.ui.state.AppTheme
+import dev.soundwave.app.ui.state.AppearanceSettings
 
-private val SoundWaveDarkColorScheme = darkColorScheme(
-    primary = AccentOrange,
-    inversePrimary = AccentOrangeBright,
-    onPrimary = BgCanvas,
-    primaryContainer = AccentOrangeSoft,
-    onPrimaryContainer = AccentOrangeBright,
-    secondary = TextSecondary,
-    onSecondary = BgCanvas,
-    secondaryContainer = SurfaceElevated,
-    onSecondaryContainer = TextPrimary,
-    tertiary = StatusOffline,
-    onTertiary = BgCanvas,
-    background = BgCanvas,
-    onBackground = TextPrimary,
-    surface = SurfaceBase,
-    onSurface = TextPrimary,
-    surfaceVariant = SurfaceElevated,
-    onSurfaceVariant = TextSecondary,
-    surfaceContainerLowest = BgCanvas,
-    surfaceContainerLow = SurfaceBase,
-    surfaceContainer = SurfaceBase,
-    surfaceContainerHigh = SurfaceElevated,
-    surfaceContainerHighest = SurfaceHigh,
-    outline = BorderSubtle,
-    outlineVariant = Color(0xFF202026),
-    error = StatusError,
-    onError = BgCanvas,
+private fun systemAccent(context: Context): AccentTones {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        return AccentTones(dynamicDarkColorScheme(context).primary, dynamicLightColorScheme(context).primary)
+    }
+    return context.obtainStyledAttributes(intArrayOf(android.R.attr.colorAccent)).use {
+        AccentTones(Color(it.getColor(0, 0xFFFF5500.toInt())))
+    }
+}
+
+private fun SoundWaveColors.materialColors() = (if (dark) darkColorScheme() else lightColorScheme()).copy(
+    primary = accent,
+    inversePrimary = inverseAccent,
+    onPrimary = bgCanvas,
+    primaryContainer = accentSoft,
+    onPrimaryContainer = accentStrong,
+    secondary = textSecondary,
+    onSecondary = bgCanvas,
+    secondaryContainer = surfaceElevated,
+    onSecondaryContainer = textPrimary,
+    tertiary = statusOffline,
+    onTertiary = bgCanvas,
+    background = bgCanvas,
+    onBackground = textPrimary,
+    surface = surfaceBase,
+    onSurface = textPrimary,
+    surfaceTint = accent,
+    surfaceVariant = surfaceElevated,
+    onSurfaceVariant = textSecondary,
+    surfaceContainerLowest = bgCanvas,
+    surfaceContainerLow = surfaceBase,
+    surfaceContainer = surfaceBase,
+    surfaceContainerHigh = surfaceElevated,
+    surfaceContainerHighest = surfaceHigh,
+    outline = borderSubtle,
+    outlineVariant = surfaceElevated,
+    error = statusError,
+    onError = bgCanvas,
 )
 
 @Composable
 fun SoundWaveTheme(
+    appearance: AppearanceSettings = AppearanceSettings(),
     content: @Composable () -> Unit,
 ) {
-    CompositionLocalProvider(LocalSoundWaveColors provides SoundWaveColors()) {
+    val dark = when (appearance.theme) {
+        AppTheme.BLACK -> true
+        AppTheme.WHITE -> false
+        AppTheme.SYSTEM -> isSystemInDarkTheme()
+    }
+    val context = LocalContext.current
+    // Android updates color resources when the wallpaper or the system palette changes.
+    val system = remember(context, LocalConfiguration.current) { systemAccent(context) }
+    val custom = remember(appearance.customAccentRgb) { AccentTones(Color(appearance.customAccentRgb or 0xFF000000.toInt())) }
+    val colors = remember(dark, appearance.accent, system, custom) {
+        SoundWaveColors(dark, appearance.accent, system, custom)
+    }
+    // Override only resources. Keep the Activity for intents, login and media controls.
+    val resources = remember(context, LocalConfiguration.current, appearance.language) {
+        appearance.language.resources(context)
+    }
+    CompositionLocalProvider(LocalSoundWaveColors provides colors, LocalResources provides resources) {
         MaterialTheme(
-            colorScheme = SoundWaveDarkColorScheme,
+            colorScheme = remember(colors) { colors.materialColors() },
             typography = SoundWaveTypography,
             content = content,
         )

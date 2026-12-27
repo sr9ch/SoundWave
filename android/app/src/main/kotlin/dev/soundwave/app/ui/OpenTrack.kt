@@ -5,13 +5,14 @@ import android.content.Context
 import android.content.Intent
 import android.widget.Toast
 import androidx.core.net.toUri
+import dev.soundwave.app.R
 
-internal fun Context.openSoundCloudTrack(url: String) {
+internal fun Context.openSoundCloudTrack(url: String, resources: android.content.res.Resources) {
     val uri = url.toUri()
     if (uri.scheme != "https" || uri.host !in setOf("soundcloud.com", "www.soundcloud.com", "m.soundcloud.com") ||
         uri.userInfo != null || uri.pathSegments.size < 2
     ) {
-        Toast.makeText(this, "Ссылка на трек недоступна", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, resources.getString(R.string.track_link_unavailable), Toast.LENGTH_SHORT).show()
         return
     }
     try {
@@ -24,6 +25,6 @@ internal fun Context.openSoundCloudTrack(url: String) {
         }
         startActivity(intent)
     } catch (_: ActivityNotFoundException) {
-        Toast.makeText(this, "Установите SoundCloud или браузер", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, resources.getString(R.string.install_browser), Toast.LENGTH_SHORT).show()
     }
 }

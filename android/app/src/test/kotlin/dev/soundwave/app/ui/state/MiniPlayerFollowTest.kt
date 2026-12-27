@@ -1,5 +1,6 @@
 package dev.soundwave.app.ui.state
 
+import dev.soundwave.app.R
 import dev.soundwave.app.data.DemoCatalogRepository
 import dev.soundwave.app.data.SoundCloudStatusException
 import dev.soundwave.app.domain.CatalogRepository
@@ -81,6 +82,6 @@ class MiniPlayerFollowTest {
         vm.toggleTrackArtistFollow("t2")
         assertEquals(listOf("102" to true), requests)
         assertFalse(vm.uiState.value.currentTrackFollowTarget!!.isFollowing)
-        assertTrue(vm.uiState.value.snackbarMessage.orEmpty().contains("403"))
+        assertEquals(UiMessage(R.string.notice_follow_forbidden), vm.uiState.value.snackbarMessage)
     }
 }

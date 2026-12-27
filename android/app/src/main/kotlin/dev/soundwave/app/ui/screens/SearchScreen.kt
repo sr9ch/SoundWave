@@ -1,12 +1,8 @@
 package dev.soundwave.app.ui.screens
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
 import androidx.compose.foundation.Image
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.graphics.Brush
-import dev.soundwave.app.R
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -57,34 +53,42 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.soundwave.app.R
 import dev.soundwave.app.domain.AppTab
 import dev.soundwave.app.domain.ArtistSummary
 import dev.soundwave.app.domain.GenreTile
 import dev.soundwave.app.domain.Playlist
 import dev.soundwave.app.domain.SearchTab
-import dev.soundwave.app.domain.formatTrackCount
 import dev.soundwave.app.ui.components.ArtworkTile
 import dev.soundwave.app.ui.components.AvatarImage
 import dev.soundwave.app.ui.components.FilterPill
 import dev.soundwave.app.ui.components.IconActionButton
 import dev.soundwave.app.ui.components.SectionHeader
 import dev.soundwave.app.ui.components.TrackRow
+import dev.soundwave.app.ui.displaySubtitle
 import dev.soundwave.app.ui.state.SoundWaveUiState
-import dev.soundwave.app.ui.theme.AccentOrange
+import dev.soundwave.app.ui.theme.Accent
+import dev.soundwave.app.ui.theme.BgCanvas
 import dev.soundwave.app.ui.theme.SurfaceElevated
 import dev.soundwave.app.ui.theme.TextPrimary
 import dev.soundwave.app.ui.theme.TextSecondary
@@ -162,7 +166,7 @@ fun SearchScreen(
         ) {
             if (!hasQuery) {
                 if (focused && state.recentSearches.isNotEmpty()) {
-                    item(key = "search_recents") { SectionHeader(title = "Недавние запросы") }
+                    item(key = "search_recents") { SectionHeader(title = stringResource(R.string.recent_searches)) }
                     items(state.recentSearches, key = { "recent_$it" }) { term ->
                         Row(
                             modifier = Modifier
@@ -189,7 +193,7 @@ fun SearchScreen(
                             )
                             IconActionButton(
                                 icon = Icons.Rounded.Close,
-                                contentDescription = "Удалить $term",
+                                contentDescription = stringResource(R.string.remove_search, term),
                                 onClick = { onRemoveRecent(term) },
                                 modifier = Modifier.size(48.dp),
                                 iconSize = 18.dp,
@@ -216,7 +220,7 @@ fun SearchScreen(
                 } else {
                     item {
                         Text(
-                            text = "Найди трек, артиста или плейлист по названию.",
+                            text = stringResource(R.string.search_hint),
                             style = MaterialTheme.typography.bodyMedium,
                             color = TextSecondary,
                             modifier = Modifier.padding(horizontal = 16.dp),
@@ -237,7 +241,7 @@ fun SearchScreen(
                 ) {
                     SearchTab.entries.forEach { tab ->
                         FilterPill(
-                            label = tab.label,
+                            label = stringResource(tab.labelRes),
                             selected = state.searchTab == tab,
                             modifier = Modifier.semantics { selected = state.searchTab == tab },
                             onClick = { onSelectSearchTab(tab) },
@@ -264,19 +268,19 @@ fun SearchScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         CircularProgressIndicator(
-                            color = AccentOrange,
+                            color = Accent,
                             strokeWidth = 2.5.dp,
                             modifier = Modifier.size(34.dp),
                         )
                         Spacer(modifier = Modifier.height(14.dp))
                         Text(
-                            text = "Ищем «${state.searchQuery.trim()}»",
+                            text = stringResource(R.string.searching_for, state.searchQuery.trim()),
                             style = MaterialTheme.typography.titleMedium,
                             color = TextPrimary,
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Треки, артисты и плейлисты SoundCloud",
+                            text = stringResource(R.string.search_content),
                             style = MaterialTheme.typography.bodyMedium,
                             color = TextSecondary,
                         )
@@ -291,20 +295,20 @@ fun SearchScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Text(
-                            text = "Поиск не удался",
+                            text = stringResource(R.string.search_failed),
                             style = MaterialTheme.typography.titleMedium,
                             color = TextPrimary,
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = state.searchError.orEmpty(),
+                            text = state.searchError.resolve(LocalResources.current),
                             style = MaterialTheme.typography.bodyMedium,
                             color = TextSecondary,
                             textAlign = TextAlign.Center,
                         )
                         Spacer(modifier = Modifier.height(14.dp))
                         FilterPill(
-                            label = "Повторить",
+                            label = stringResource(R.string.retry),
                             selected = true,
                             onClick = { submit(state.searchQuery) },
                         )
@@ -319,21 +323,21 @@ fun SearchScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Text(
-                            text = "Ничего не найдено по «${state.searchQuery.trim()}»",
+                            text = stringResource(R.string.nothing_found, state.searchQuery.trim()),
                             style = MaterialTheme.typography.titleMedium,
                             color = TextPrimary,
                             textAlign = TextAlign.Center,
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "Попробуй название жанра (Techno, Phonk, Ambient) или имя артиста.",
+                            text = stringResource(R.string.search_genre_hint),
                             style = MaterialTheme.typography.bodyMedium,
                             color = TextSecondary,
                             textAlign = TextAlign.Center,
                         )
                         Spacer(modifier = Modifier.height(14.dp))
                         FilterPill(
-                            label = "Очистить поиск",
+                            label = stringResource(R.string.clear_search),
                             selected = true,
                             onClick = { onQueryChange("") },
                         )
@@ -348,13 +352,13 @@ fun SearchScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Text(
-                            text = "Ищем по SoundCloud…",
+                            text = stringResource(R.string.searching),
                             style = MaterialTheme.typography.titleMedium,
                             color = TextPrimary,
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "Продолжай вводить запрос или нажми «Поиск» на клавиатуре.",
+                            text = stringResource(R.string.search_keyboard_hint),
                             style = MaterialTheme.typography.bodyMedium,
                             color = TextSecondary,
                             textAlign = TextAlign.Center,
@@ -372,12 +376,12 @@ fun SearchScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             CircularProgressIndicator(
-                                color = AccentOrange,
+                                color = Accent,
                                 strokeWidth = 2.dp,
                                 modifier = Modifier.size(14.dp),
                             )
                             Text(
-                                text = "Обновляем результаты из SoundCloud…",
+                                text = stringResource(R.string.refresh_search),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextSecondary,
                             )
@@ -386,7 +390,7 @@ fun SearchScreen(
                 }
                 if (showTracks && results.tracks.isNotEmpty()) {
                     item(key = "sr_tracks_hdr", contentType = "section_header") {
-                        SectionHeader(title = "Треки (${results.tracks.size})")
+                        SectionHeader(title = stringResource(R.string.tracks_results, results.tracks.size))
                     }
                     items(
                         items = results.tracks,
@@ -410,7 +414,7 @@ fun SearchScreen(
                 if (showArtists && results.artists.isNotEmpty()) {
                     item(key = "sr_artists_hdr", contentType = "section_header") {
                         Spacer(modifier = Modifier.height(8.dp))
-                        SectionHeader(title = "Артисты")
+                        SectionHeader(title = stringResource(R.string.artists))
                     }
                     items(
                         items = results.artists,
@@ -427,7 +431,7 @@ fun SearchScreen(
                 if (showPlaylists && results.playlists.isNotEmpty()) {
                     item(key = "sr_playlists_hdr", contentType = "section_header") {
                         Spacer(modifier = Modifier.height(8.dp))
-                        SectionHeader(title = "Плейлисты")
+                        SectionHeader(title = stringResource(R.string.playlists))
                     }
                     items(
                         items = results.playlists,
@@ -463,25 +467,26 @@ private fun SearchInputBar(
         if (editing) {
             IconActionButton(
                 icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                contentDescription = "Закрыть поиск",
+                contentDescription = stringResource(R.string.close_search),
                 onClick = onBack,
                 modifier = Modifier.size(48.dp),
                 iconSize = 24.dp,
                 tint = TextPrimary,
             )
         }
+        val searchDescription = stringResource(R.string.search_description)
         BasicTextField(
             value = query,
             onValueChange = onQueryChange,
             singleLine = true,
             textStyle = MaterialTheme.typography.bodyLarge.copy(color = TextPrimary, fontSize = 16.sp),
-            cursorBrush = SolidColor(AccentOrange),
+            cursorBrush = SolidColor(Accent),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
             modifier = Modifier
                 .weight(1f)
                 .onFocusChanged { onFocusChange(it.isFocused) }
-                .semantics { contentDescription = "Поиск треков, артистов и плейлистов" },
+                .semantics { contentDescription = searchDescription },
             decorationBox = { input ->
                 Row(
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
@@ -498,7 +503,7 @@ private fun SearchInputBar(
                     Box(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                         if (query.isEmpty()) {
                             Text(
-                                text = "Поиск",
+                                text = stringResource(R.string.search),
                                 style = MaterialTheme.typography.bodyLarge,
                                 fontSize = 16.sp,
                                 color = TextSecondary,
@@ -512,7 +517,7 @@ private fun SearchInputBar(
         if (query.isNotEmpty()) {
             IconActionButton(
                 icon = Icons.Rounded.Close,
-                contentDescription = "Очистить поиск",
+                contentDescription = stringResource(R.string.clear_search),
                 onClick = { onQueryChange("") },
                 modifier = Modifier.size(48.dp),
             )
@@ -559,7 +564,7 @@ private fun GenreGrid(genres: List<GenreTile>, onSearch: (String) -> Unit) {
                                         contentScale = ContentScale.Crop,
                                         alignment = Alignment.Center,
                                     )
-                                    val fade = listOf(Color.Black, Color.Transparent)
+                                    val fade = listOf(BgCanvas, Color.Transparent)
                                     val distance = with(LocalDensity.current) { 20.dp.toPx() }
                                     val edge = if (compact) Brush.horizontalGradient(fade, endX = distance)
                                         else Brush.verticalGradient(fade, endY = distance)
@@ -633,7 +638,7 @@ fun ArtistRow(
                     Icon(
                         imageVector = Icons.Rounded.CheckCircle,
                         contentDescription = null,
-                        tint = AccentOrange,
+                        tint = Accent,
                         modifier = Modifier.size(14.dp),
                     )
                 }
@@ -685,9 +690,9 @@ fun PlaylistRow(
                 overflow = TextOverflow.Ellipsis,
             )
             val countText = if (!playlist.isPartial && playlist.trackIds.isNotEmpty()) {
-                formatTrackCount(playlist.trackIds.size)
+                pluralStringResource(R.plurals.tracks, playlist.trackIds.size, playlist.trackIds.size)
             } else {
-                playlist.subtitle
+                playlist.displaySubtitle()
             }
             Text(
                 text = "${playlist.curator} · $countText",
@@ -707,8 +712,8 @@ fun PlaylistRow(
         ) {
             Icon(
                 imageVector = Icons.Rounded.PlayArrow,
-                contentDescription = if (onPlayClick != null) "Играть ${playlist.title}" else "Открыть плейлист",
-                tint = AccentOrange,
+                contentDescription = if (onPlayClick != null) stringResource(R.string.play_playlist, playlist.title) else stringResource(R.string.open_playlist),
+                tint = Accent,
                 modifier = Modifier.size(18.dp),
             )
         }

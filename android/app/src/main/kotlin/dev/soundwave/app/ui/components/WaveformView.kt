@@ -27,6 +27,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
@@ -34,16 +35,16 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import dev.soundwave.app.R
 import dev.soundwave.app.domain.TimedComment
 import dev.soundwave.app.domain.formatDuration
-import dev.soundwave.app.ui.theme.AccentOrange
-import dev.soundwave.app.ui.theme.AccentOrangeBright
+import dev.soundwave.app.ui.theme.Accent
+import dev.soundwave.app.ui.theme.AccentStrong
+import dev.soundwave.app.ui.theme.LocalSoundWaveColors
 import dev.soundwave.app.ui.theme.SurfaceElevated
 import dev.soundwave.app.ui.theme.TabularTelemetryStyle
 import dev.soundwave.app.ui.theme.TextPrimary
 import dev.soundwave.app.ui.theme.TextSecondary
-import dev.soundwave.app.ui.theme.WaveformPlayed
-import dev.soundwave.app.ui.theme.WaveformPlayedReflection
 
 private data class CommentPin(val fraction: Float, val color: Color)
 
@@ -65,6 +66,8 @@ fun WaveformScrubber(
     var isDragging by remember(waveform, durationMs) { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
     val seek by rememberUpdatedState(onSeekFraction)
+    val resources = LocalResources.current
+    val colors = LocalSoundWaveColors.current
 
     // Downsample comment markers to well-spaced pins so 200+ comments stay clean.
     val commentPins = remember(comments, durationMs) {
@@ -92,7 +95,7 @@ fun WaveformScrubber(
                 .fillMaxWidth()
                 .height(height)
                 .semantics {
-                    contentDescription = "Дорожка перемотки трека, длительность ${formatDuration(durationMs)}"
+                    contentDescription = resources.getString(R.string.waveform_description, formatDuration(durationMs))
                     if (durationMs > 0) {
                         val fraction = if (isDragging) dragFraction else positionMsProvider().toFloat() / durationMs
                         progressBarRangeInfo = ProgressBarRangeInfo(fraction.coerceIn(0f, 1f), 0f..1f)
@@ -147,7 +150,7 @@ fun WaveformScrubber(
                     val playheadPad = 2.dp.toPx()
                     val dragStroke = 2.dp.toPx()
                     val normalStroke = 1.dp.toPx()
-                    val unplayedReflection = Color.White.copy(alpha = 0.42f)
+                    val unplayedReflection = colors.textPrimary.copy(alpha = 0.42f)
                     val amplitudes = FloatArray(count) { i ->
                         val index = i.toFloat() / (count - 1) * waveform.lastIndex
                         val left = index.toInt()
@@ -171,14 +174,14 @@ fun WaveformScrubber(
                             val amp = amplitudes[idx]
                             val isPlayed = idx + 0.5f <= playedBars
                             drawLine(
-                                color = if (isPlayed) WaveformPlayed else Color.White,
+                                color = if (isPlayed) colors.accent else colors.textPrimary,
                                 start = Offset(x, upperBottom * (1f - amp)),
                                 end = Offset(x, upperBottom),
                                 strokeWidth = barWidth,
                                 cap = StrokeCap.Butt,
                             )
                             drawLine(
-                                color = if (isPlayed) WaveformPlayedReflection else unplayedReflection,
+                                color = if (isPlayed) colors.accent.copy(alpha = 0.4f) else unplayedReflection,
                                 start = Offset(x, lowerTop),
                                 end = Offset(x, lowerTop + (size.height - lowerTop) * amp),
                                 strokeWidth = barWidth,
@@ -190,7 +193,7 @@ fun WaveformScrubber(
                             val pin = commentPins[i]
                             val cx = pin.fraction * size.width
                             drawCircle(
-                                color = Color(0xFF0D0D0F),
+                                color = colors.bgCanvas,
                                 radius = outerR,
                                 center = Offset(cx, splitY),
                             )
@@ -203,7 +206,7 @@ fun WaveformScrubber(
 
                         val playheadX = (frac * size.width).coerceIn(1f, size.width - 1f)
                         drawLine(
-                            color = Color.White,
+                            color = colors.textPrimary,
                             start = Offset(playheadX, playheadPad),
                             end = Offset(playheadX, size.height - playheadPad),
                             strokeWidth = if (isDragging) dragStroke else normalStroke,
@@ -222,7 +225,7 @@ fun WaveformScrubber(
                     Text(
                         text = "${formatDuration(dragMs)} / ${formatDuration(durationMs)}",
                         style = TabularTelemetryStyle,
-                        color = AccentOrange,
+                        color = Accent,
                     )
                 }
             }
@@ -232,7 +235,7 @@ fun WaveformScrubber(
             modifier = Modifier
                 .align(Alignment.CenterHorizontally)
                 .padding(top = 4.dp)
-                .background(Color.Black.copy(alpha = 0.8f))
+                .background(colors.bgCanvas.copy(alpha = 0.8f))
                 .padding(horizontal = 6.dp, vertical = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
@@ -271,7 +274,7 @@ private fun LiveElapsedTimeLabel(
     Text(
         text = formatDuration(displayedSec * 1000L),
         style = TabularTelemetryStyle,
-        color = AccentOrangeBright,
+        color = AccentStrong,
     )
 }
 
@@ -284,6 +287,7 @@ fun MiniWaveformPreview(
     progressFractionProvider: () -> Float,
     modifier: Modifier = Modifier,
 ) {
+    val accent = LocalSoundWaveColors.current.accentOnArtwork
     val sampled = remember(waveform) {
         val target = 36
         if (waveform.size <= target) waveform
@@ -315,7 +319,7 @@ fun MiniWaveformPreview(
                 lowerBottoms[idx] = (midY + 1.dp.toPx() + lower - halfBar).coerceAtLeast(lowerTop)
             }
             val unplayedTop = Color.White.copy(alpha = 0.55f)
-            val playedBottom = AccentOrange.copy(alpha = 0.42f)
+            val playedBottom = accent.copy(alpha = 0.42f)
             val unplayedBottom = Color.White.copy(alpha = 0.20f)
 
             onDrawBehind {
@@ -324,7 +328,7 @@ fun MiniWaveformPreview(
                     val x = xs[idx]
                     val played = idx < playedIdx
                     drawLine(
-                        color = if (played) AccentOrange else unplayedTop,
+                        color = if (played) accent else unplayedTop,
                         start = Offset(x, upperTops[idx]),
                         end = Offset(x, upperBottom),
                         strokeWidth = barW,

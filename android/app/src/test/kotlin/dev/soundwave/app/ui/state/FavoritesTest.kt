@@ -1,5 +1,6 @@
 package dev.soundwave.app.ui.state
 
+import dev.soundwave.app.R
 import dev.soundwave.app.data.CloudLikesCache
 import dev.soundwave.app.data.CloudLikesSnapshot
 import dev.soundwave.app.data.DemoCatalogRepository
@@ -92,7 +93,7 @@ class FavoritesTest {
         val count = vm.uiState.value.tracksById.getValue("t3").likesCount
         vm.toggleLike("t3")
         val failed = vm.uiState.value
-        assertTrue(failed.snackbarMessage.orEmpty().contains("CAPTCHA (403)"))
+        assertEquals(UiMessage(R.string.notice_local_only, UiMessage(R.string.notice_captcha)), failed.snackbarMessage)
         assertEquals("https://soundcloud.com/test/t3", failed.snackbarTrackUrl)
         assertEquals(setOf("t3"), failed.localLikeIds)
         assertEquals(count, failed.tracksById.getValue("t3").likesCount)
@@ -118,7 +119,7 @@ class FavoritesTest {
         assertTrue(after.tracksById.getValue("t1").isLiked)
         assertEquals(before.likesCount, after.tracksById.getValue("t1").likesCount)
         assertTrue(after.localLikeIds.isEmpty())
-        assertTrue(after.snackbarMessage.orEmpty().contains("Лайк не снят"))
+        assertEquals(UiMessage(R.string.notice_unlike_failed, UiMessage(R.string.notice_no_network)), after.snackbarMessage)
         assertTrue(saved.isEmpty())
     }
 
@@ -127,7 +128,7 @@ class FavoritesTest {
         val repo = Catalog().apply { mutation = { throw IOException() } }
         val vm = open(repo)
         vm.toggleLike("t3")
-        assertTrue(vm.uiState.value.snackbarMessage.orEmpty().contains("Нет связи"))
+        assertEquals(UiMessage(R.string.notice_local_only, UiMessage(R.string.notice_no_network)), vm.uiState.value.snackbarMessage)
         vm.logout()
         assertTrue(vm.uiState.value.localLikeIds.isEmpty())
         assertFalse(vm.uiState.value.tracksById.getValue("t3").isLiked)
@@ -156,7 +157,7 @@ class FavoritesTest {
         repo.offline = true
         val restored = SoundWaveViewModel(repository = repo, favorites = store, ioDispatcher = dispatcher)
         assertEquals(setOf("t3"), restored.uiState.value.localLikeIds)
-        assertTrue(restored.uiState.value.snackbarMessage.orEmpty().contains("Нет связи"))
+        assertEquals(UiMessage(R.string.notice_no_network), restored.uiState.value.snackbarMessage)
         assertEquals(1, repo.calls)
         assertEquals("41", repo.accountId)
     }

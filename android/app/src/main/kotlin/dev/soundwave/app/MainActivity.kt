@@ -16,7 +16,6 @@ import androidx.core.content.ContextCompat
 import dev.soundwave.app.data.WebMutationClient
 import dev.soundwave.app.playback.PlaybackCommandBridge
 import dev.soundwave.app.ui.SoundWaveApp
-import dev.soundwave.app.ui.theme.SoundWaveTheme
 
 class MainActivity : ComponentActivity() {
 
@@ -49,13 +48,11 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            SoundWaveTheme {
-                SoundWaveApp(
-                    startWithLogin = BuildConfig.DEBUG && intent?.getBooleanExtra("open_login", false) == true,
-                    openNowPlayingSignal = openNowPlayingSignal.intValue,
-                    onPlaybackStarted = ::ensureNotificationPermission,
-                )
-            }
+            SoundWaveApp(
+                startWithLogin = BuildConfig.DEBUG && intent?.getBooleanExtra("open_login", false) == true,
+                openNowPlayingSignal = openNowPlayingSignal.intValue,
+                onPlaybackStarted = ::ensureNotificationPermission,
+            )
         }
     }
 

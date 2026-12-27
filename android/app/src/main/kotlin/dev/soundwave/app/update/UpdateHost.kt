@@ -14,6 +14,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import dev.soundwave.app.R
 import dev.soundwave.app.ui.sheets.UpdateSheet
 import kotlinx.coroutines.delay
 
@@ -34,15 +35,15 @@ internal fun UpdateHost(model: UpdateViewModel, canShow: Boolean) {
     fun openInstaller() {
         if (model.state.value.stage != UpdateStage.READY) return
         if (!model.apk.isFile) {
-            model.fail("Файл обновления удалён. Скачай его ещё раз.")
+            model.fail(R.string.update_removed)
             return
         }
         try {
             context.startActivity(installationIntent(context, model.apk))
         } catch (_: ActivityNotFoundException) {
-            model.fail("На устройстве нет установщика APK.")
+            model.fail(R.string.no_installer)
         } catch (_: SecurityException) {
-            model.fail("Android запретил установку приложений из SoundWave.")
+            model.fail(R.string.install_denied)
         }
     }
 
@@ -73,7 +74,7 @@ internal fun UpdateHost(model: UpdateViewModel, canShow: Boolean) {
                     } catch (_: ActivityNotFoundException) {
                         openInstaller()
                     } catch (_: SecurityException) {
-                        model.fail("Android не разрешил открыть настройки установки.")
+                        model.fail(R.string.settings_denied)
                     }
                 }
             },

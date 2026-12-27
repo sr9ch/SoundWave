@@ -1,5 +1,6 @@
 package dev.soundwave.app.update
 
+import dev.soundwave.app.R
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -187,7 +188,7 @@ class UpdateViewModelTest {
         val vm = model()
         vm.checkAutomatically()
         assertFalse(vm.state.value.visible)
-        assertNull(vm.state.value.message)
+        assertNull(vm.state.value.messageRes)
         assertNull(preferences.lastSuccess)
         now += TimeUnit.MINUTES.toMillis(15) - 1
         vm.checkAutomatically()
@@ -229,7 +230,7 @@ class UpdateViewModelTest {
         assertEquals(1, checks)
         assertEquals(UpdateStage.ERROR, vm.state.value.stage)
         assertTrue(vm.state.value.visible)
-        assertFalse(vm.state.value.message.isNullOrBlank())
+        assertEquals(R.string.update_error_check, vm.state.value.messageRes)
         checkRelease = { release }
         vm.checkManually()
         assertEquals(2, checks)
@@ -272,7 +273,7 @@ class UpdateViewModelTest {
     }
 
     @Test fun signatureFailureDeletesDownloadedApkAndNeverOffersInstallation() = runBlocking {
-        val reason = "Некорректная подпись"
+        val reason = R.string.update_error_signature
         val vm = model { file, _ ->
             assertTrue(file.isFile)
             throw UpdateValidationException(reason)
@@ -282,7 +283,7 @@ class UpdateViewModelTest {
         // The rejected file is removed on Dispatchers.IO before reporting the failure.
         val failure = withTimeout(5_000) { vm.state.first { it.stage == UpdateStage.ERROR } }
         assertTrue(failure.visible)
-        assertEquals(reason, failure.message)
+        assertEquals(reason, failure.messageRes)
         assertFalse(apk.exists())
         vm.checkManually()
         assertEquals(UpdateStage.AVAILABLE, vm.state.value.stage)

@@ -16,12 +16,14 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.soundwave.app.BuildConfig
+import dev.soundwave.app.R
 import dev.soundwave.app.ui.components.PrimaryButton
 import dev.soundwave.app.ui.components.SecondaryButton
-import dev.soundwave.app.ui.theme.AccentOrange
+import dev.soundwave.app.ui.theme.Accent
 import dev.soundwave.app.ui.theme.BorderSubtle
 import dev.soundwave.app.ui.theme.TextPrimary
 import dev.soundwave.app.ui.theme.TextSecondary
@@ -39,12 +41,12 @@ internal fun UpdateSheet(
     onRetry: () -> Unit,
 ) {
     val title = when (state.stage) {
-        UpdateStage.CHECKING -> "Проверка обновлений"
-        UpdateStage.CURRENT -> "Обновлений нет"
-        UpdateStage.AVAILABLE -> "Доступно обновление"
-        UpdateStage.DOWNLOADING -> "Загрузка обновления"
-        UpdateStage.READY -> "Обновление готово"
-        UpdateStage.ERROR -> "Не удалось обновить SoundWave"
+        UpdateStage.CHECKING -> stringResource(R.string.check_updates)
+        UpdateStage.CURRENT -> stringResource(R.string.no_updates)
+        UpdateStage.AVAILABLE -> stringResource(R.string.update_available)
+        UpdateStage.DOWNLOADING -> stringResource(R.string.update_downloading)
+        UpdateStage.READY -> stringResource(R.string.update_ready)
+        UpdateStage.ERROR -> stringResource(R.string.update_failed)
     }
     PlayerSheet(title, onDismiss) {
         Column(
@@ -53,26 +55,26 @@ internal fun UpdateSheet(
         ) {
             when (state.stage) {
                 UpdateStage.CHECKING -> {
-                    UpdateDetail("Ищем новую версию на GitHub…")
+                    UpdateDetail(stringResource(R.string.looking_for_update))
                     LinearProgressIndicator(
                         modifier = Modifier.fillMaxWidth(),
-                        color = AccentOrange,
+                        color = Accent,
                         trackColor = BorderSubtle,
                     )
                 }
                 UpdateStage.CURRENT -> {
-                    UpdateDetail("Установлена последняя версия SoundWave ${BuildConfig.VERSION_NAME}.")
-                    PrimaryButton("Готово", onClick = onDismiss, modifier = Modifier.fillMaxWidth())
+                    UpdateDetail(stringResource(R.string.up_to_date, BuildConfig.VERSION_NAME))
+                    PrimaryButton(stringResource(R.string.done), onClick = onDismiss, modifier = Modifier.fillMaxWidth())
                 }
                 UpdateStage.AVAILABLE -> {
                     val release = checkNotNull(state.release)
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            text = "SoundWave ${release.version} · %.1f МБ".format(release.size / (1024.0 * 1024.0)),
+                            text = stringResource(R.string.version_size, release.version, release.size / (1024.0 * 1024.0)),
                             style = MaterialTheme.typography.titleMedium,
                             color = TextPrimary,
                         )
-                        UpdateDetail("Сейчас установлена версия ${BuildConfig.VERSION_NAME}. Файл загрузится с GitHub.")
+                        UpdateDetail(stringResource(R.string.update_source, BuildConfig.VERSION_NAME))
                     }
                     UpdateActions(onDownload, onDismiss, onIgnore)
                 }
@@ -82,20 +84,20 @@ internal fun UpdateSheet(
                     LinearProgressIndicator(
                         progress = { percent / 100f },
                         modifier = Modifier.fillMaxWidth(),
-                        color = AccentOrange,
+                        color = Accent,
                         trackColor = BorderSubtle,
                     )
-                    SecondaryButton("Отменить", onClick = onCancel, modifier = Modifier.fillMaxWidth())
+                    SecondaryButton(stringResource(R.string.cancel_download), onClick = onCancel, modifier = Modifier.fillMaxWidth())
                 }
                 UpdateStage.READY -> {
                     UpdateDetail(
-                        "Подтверди обновление в Android. Если потребуется, разреши установку приложений из SoundWave.",
+                        stringResource(R.string.confirm_update),
                     )
-                    PrimaryButton("Установить", onClick = onInstall, modifier = Modifier.fillMaxWidth())
+                    PrimaryButton(stringResource(R.string.install), onClick = onInstall, modifier = Modifier.fillMaxWidth())
                 }
                 UpdateStage.ERROR -> {
-                    UpdateDetail(state.message ?: "Проверь подключение к интернету и попробуй снова.")
-                    PrimaryButton("Повторить", onClick = onRetry, modifier = Modifier.fillMaxWidth())
+                    UpdateDetail(stringResource(state.messageRes ?: R.string.check_connection))
+                    PrimaryButton(stringResource(R.string.retry), onClick = onRetry, modifier = Modifier.fillMaxWidth())
                 }
             }
         }
@@ -113,18 +115,18 @@ private fun UpdateActions(onDownload: () -> Unit, onDismiss: () -> Unit, onIgnor
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             if (maxWidth < 264.dp * LocalDensity.current.fontScale) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PrimaryButton("Обновить", onClick = onDownload, modifier = Modifier.fillMaxWidth())
-                    SecondaryButton("Позже", onClick = onDismiss, modifier = Modifier.fillMaxWidth())
+                    PrimaryButton(stringResource(R.string.update), onClick = onDownload, modifier = Modifier.fillMaxWidth())
+                    SecondaryButton(stringResource(R.string.later), onClick = onDismiss, modifier = Modifier.fillMaxWidth())
                 }
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    PrimaryButton("Обновить", onClick = onDownload, modifier = Modifier.weight(1f))
-                    SecondaryButton("Позже", onClick = onDismiss, modifier = Modifier.weight(1f))
+                    PrimaryButton(stringResource(R.string.update), onClick = onDownload, modifier = Modifier.weight(1f))
+                    SecondaryButton(stringResource(R.string.later), onClick = onDismiss, modifier = Modifier.weight(1f))
                 }
             }
         }
         TextButton(onClick = onIgnore, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-            Text("Больше не показывать эту версию", color = TextSecondary, textAlign = TextAlign.Center)
+            Text(stringResource(R.string.ignore_version), color = TextSecondary, textAlign = TextAlign.Center)
         }
     }
 }

@@ -6,8 +6,10 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.content.pm.Signature
 import android.os.Build
+import androidx.annotation.StringRes
 import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
+import dev.soundwave.app.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -15,7 +17,7 @@ import java.io.IOException
 
 class UpdateFileProvider : FileProvider()
 
-internal class UpdateValidationException(message: String) : IOException(message)
+internal class UpdateValidationException(@get:StringRes val messageRes: Int) : IOException()
 
 internal fun updateFile(context: Context) = File(context.cacheDir, "updates/SoundWave.apk")
 
@@ -30,14 +32,14 @@ private fun PackageInfo.currentSigners(): Set<Signature> =
 /** Verify the current signing key as well as the SHA-256 checked during download. */
 internal fun checkUpdatePackage(installed: PackageInfo, candidate: PackageInfo, version: String) {
     if (candidate.packageName != installed.packageName || candidate.versionName != version) {
-        throw UpdateValidationException("Файл не соответствует приложению или версии обновления.")
+        throw UpdateValidationException(R.string.update_error_package)
     }
     if (PackageInfoCompat.getLongVersionCode(candidate) <= PackageInfoCompat.getLongVersionCode(installed)) {
-        throw UpdateValidationException("Установлена более новая или такая же сборка.")
+        throw UpdateValidationException(R.string.update_error_version)
     }
     val signers = installed.currentSigners()
     if (signers.isEmpty() || signers != candidate.currentSigners()) {
-        throw UpdateValidationException("Подпись APK не совпадает с установленным SoundWave.")
+        throw UpdateValidationException(R.string.update_error_signature)
     }
 }
 
@@ -57,7 +59,7 @@ internal suspend fun verifyUpdate(context: Context, apk: File, release: AppRelea
     val packages = context.packageManager
     val current = packages.getPackageInfo(context.packageName, flags)
     val next = packages.getPackageArchiveInfo(apk.absolutePath, flags)
-        ?: throw UpdateValidationException("Не удалось прочитать загруженный APK.")
+        ?: throw UpdateValidationException(R.string.update_error_read)
     checkUpdatePackage(current, next, release.version)
 }
 

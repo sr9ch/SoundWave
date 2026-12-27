@@ -12,11 +12,15 @@ import dev.soundwave.app.domain.HomeFeedData
 import dev.soundwave.app.domain.Playlist
 import dev.soundwave.app.domain.TimedComment
 import dev.soundwave.app.domain.Track
+import java.time.Instant
+import java.time.temporal.ChronoUnit
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.sin
 
 class DemoCatalogRepository : CatalogRepository {
+
+    private val today = Instant.now().truncatedTo(ChronoUnit.HOURS)
 
     private val tracks: List<Track> = listOf(
         Track(
@@ -46,7 +50,7 @@ class DemoCatalogRepository : CatalogRepository {
                 bpm = 132,
                 musicalKey = "F min",
             ),
-            uploadedAgo = "3 ч назад",
+            uploadedAt = today.minus(3, ChronoUnit.HOURS),
             tags = listOf("ukg", "electronic", "vip", "nightdrive"),
         ),
         Track(
@@ -76,7 +80,7 @@ class DemoCatalogRepository : CatalogRepository {
                 bpm = 138,
                 musicalKey = "A min",
             ),
-            uploadedAgo = "8 ч назад",
+            uploadedAt = today.minus(8, ChronoUnit.HOURS),
             tags = listOf("techno", "live set", "hypnotic"),
         ),
         Track(
@@ -106,7 +110,7 @@ class DemoCatalogRepository : CatalogRepository {
                 bpm = 172,
                 musicalKey = "C# min",
             ),
-            uploadedAgo = "Вчера",
+            uploadedAt = today.minus(1, ChronoUnit.DAYS),
             tags = listOf("breakcore", "dnb", "jungle"),
         ),
         Track(
@@ -136,7 +140,7 @@ class DemoCatalogRepository : CatalogRepository {
                 bpm = 84,
                 musicalKey = "D maj",
             ),
-            uploadedAgo = "2 дня назад",
+            uploadedAt = today.minus(2, ChronoUnit.DAYS),
             tags = listOf("ambient", "tape", "focus", "rain"),
         ),
         Track(
@@ -167,7 +171,7 @@ class DemoCatalogRepository : CatalogRepository {
                 bpm = 146,
                 musicalKey = "G min",
             ),
-            uploadedAgo = "3 дня назад",
+            uploadedAt = today.minus(3, ChronoUnit.DAYS),
             tags = listOf("underground", "rap", "trap", "808"),
         ),
         Track(
@@ -197,7 +201,7 @@ class DemoCatalogRepository : CatalogRepository {
                 bpm = 174,
                 musicalKey = "E min",
             ),
-            uploadedAgo = "4 дня назад",
+            uploadedAt = today.minus(4, ChronoUnit.DAYS),
             tags = listOf("dnb", "liquid", "dubplate"),
         ),
         Track(
@@ -227,7 +231,7 @@ class DemoCatalogRepository : CatalogRepository {
                 bpm = 78,
                 musicalKey = "Bb maj",
             ),
-            uploadedAgo = "5 дней назад",
+            uploadedAt = today.minus(5, ChronoUnit.DAYS),
             tags = listOf("lofi", "beats", "study", "cassette"),
         ),
         Track(
@@ -257,7 +261,7 @@ class DemoCatalogRepository : CatalogRepository {
                 bpm = 126,
                 musicalKey = "D min",
             ),
-            uploadedAgo = "1 нед назад",
+            uploadedAt = today.minus(7, ChronoUnit.DAYS),
             tags = listOf("phonk", "drift", "memphis", "car"),
         ),
         Track(
@@ -287,7 +291,7 @@ class DemoCatalogRepository : CatalogRepository {
                 bpm = 130,
                 musicalKey = "G min",
             ),
-            uploadedAgo = "1 нед назад",
+            uploadedAt = today.minus(7, ChronoUnit.DAYS),
             tags = listOf("radio", "mix", "ukg", "house"),
         ),
         Track(
@@ -317,7 +321,7 @@ class DemoCatalogRepository : CatalogRepository {
                 bpm = 96,
                 musicalKey = "A maj",
             ),
-            uploadedAgo = "2 нед назад",
+            uploadedAt = today.minus(14, ChronoUnit.DAYS),
             tags = listOf("ambient", "synth", "demo"),
         ),
     )
@@ -390,21 +394,21 @@ class DemoCatalogRepository : CatalogRepository {
             id = "f1",
             trackId = "t1",
             repostedBy = null,
-            postedAgo = "3 ч назад",
+            postedAt = today.minus(3, ChronoUnit.HOURS),
             caption = "Финальный VIP-мастер перед релизом на виниле. Слушать в наушниках.",
         ),
         FeedItem(
             id = "f2",
             trackId = "t5",
             repostedBy = "KROWN",
-            postedAgo = "6 ч назад",
+            postedAt = today.minus(6, ChronoUnit.HOURS),
             caption = "Жёсткий 808 и переход на 1:05 — огонь.",
         ),
         FeedItem(
             id = "f3",
             trackId = "t2",
             repostedBy = null,
-            postedAgo = "8 ч назад",
+            postedAt = today.minus(8, ChronoUnit.HOURS),
             caption = "Запись субботнего сета целиком без склеек.",
             isLongSet = true,
         ),
@@ -412,14 +416,14 @@ class DemoCatalogRepository : CatalogRepository {
             id = "f4",
             trackId = "t3",
             repostedBy = "Hertz & Vale",
-            postedAgo = "Вчера",
+            postedAt = today.minus(1, ChronoUnit.DAYS),
             caption = "Свежий 24-bit мастер с брейкбит-разгонкой в финале.",
         ),
         FeedItem(
             id = "f5",
             trackId = "t9",
             repostedBy = null,
-            postedAgo = "1 нед назад",
+            postedAt = today.minus(7, ChronoUnit.DAYS),
             caption = "42-й выпуск ночного радиошоу + треклист в комментариях.",
             isLongSet = true,
         ),
@@ -447,20 +451,20 @@ class DemoCatalogRepository : CatalogRepository {
 
     private val commentsByTrack: Map<String, List<TimedComment>> = mapOf(
         "t1" to listOf(
-            TimedComment("c1", "t1", "danil_k", "Вступление с этим ревербом просто космос", 18_000L, "2 ч", Color(0xFF38BDF8)),
-            TimedComment("c2", "t1", "alx.prod", "Дроп на 1:09 сносит голову!!", 69_000L, "1 ч", Color(0xFFFF5500)),
-            TimedComment("c3", "t1", "v_synth", "Бас-линия через Club Bass EQ звучит чисто", 134_000L, "45 м", Color(0xFF34D399)),
-            TimedComment("c4", "t1", "krown_audio", "Спасибо всем, скоро выложу стемы", 198_000L, "20 м", Color(0xFFF59E0B)),
+            TimedComment("c1", "t1", "danil_k", "Вступление с этим ревербом просто космос", 18_000L, today.minus(2, ChronoUnit.HOURS), Color(0xFF38BDF8)),
+            TimedComment("c2", "t1", "alx.prod", "Дроп на 1:09 сносит голову!!", 69_000L, today.minus(1, ChronoUnit.HOURS), Color(0xFFFF5500)),
+            TimedComment("c3", "t1", "v_synth", "Бас-линия через Club Bass EQ звучит чисто", 134_000L, today.minus(45, ChronoUnit.MINUTES), Color(0xFF34D399)),
+            TimedComment("c4", "t1", "krown_audio", "Спасибо всем, скоро выложу стемы", 198_000L, today.minus(20, ChronoUnit.MINUTES), Color(0xFFF59E0B)),
         ),
         "t2" to listOf(
-            TimedComment("c5", "t2", "nina_m", "ID трека на 12:40 пожалуйста!", 760_000L, "6 ч", Color(0xFFC084FC)),
-            TimedComment("c6", "t2", "rave_arch", "Переход на 24:15 лучший за весь сет", 1_455_000L, "4 ч", Color(0xFF38BDF8)),
-            TimedComment("c7", "t2", "sora04", "Это unreleased от Hertz & Vale", 1_470_000L, "3 ч", Color(0xFFFF5500)),
+            TimedComment("c5", "t2", "nina_m", "ID трека на 12:40 пожалуйста!", 760_000L, today.minus(6, ChronoUnit.HOURS), Color(0xFFC084FC)),
+            TimedComment("c6", "t2", "rave_arch", "Переход на 24:15 лучший за весь сет", 1_455_000L, today.minus(4, ChronoUnit.HOURS), Color(0xFF38BDF8)),
+            TimedComment("c7", "t2", "sora04", "Это unreleased от Hertz & Vale", 1_470_000L, today.minus(3, ChronoUnit.HOURS), Color(0xFFFF5500)),
         ),
         "t5" to listOf(
-            TimedComment("c8", "t5", "moscow_tape", "В замедлении 0.85x вообще другой вайб", 32_000L, "2 д", Color(0xFFF59E0B)),
-            TimedComment("c9", "t5", "k0stya", "Партия YUN с 1:05 — 10/10", 65_000L, "1 д", Color(0xFFF43F5E)),
-            TimedComment("c10", "t5", "dusk99", "Второй куплет записали с первого дубля", 118_000L, "18 ч", Color(0xFF34D399)),
+            TimedComment("c8", "t5", "moscow_tape", "В замедлении 0.85x вообще другой вайб", 32_000L, today.minus(2, ChronoUnit.DAYS), Color(0xFFF59E0B)),
+            TimedComment("c9", "t5", "k0stya", "Партия YUN с 1:05 — 10/10", 65_000L, today.minus(1, ChronoUnit.DAYS), Color(0xFFF43F5E)),
+            TimedComment("c10", "t5", "dusk99", "Второй куплет записали с первого дубля", 118_000L, today.minus(18, ChronoUnit.HOURS), Color(0xFF34D399)),
         ),
     )
 
@@ -501,7 +505,7 @@ class DemoCatalogRepository : CatalogRepository {
                 author = "listener_01",
                 body = "Отличный звук на этом моменте",
                 timestampMs = 42_000L,
-                postedAgo = "1 д",
+                postedAt = today.minus(1, ChronoUnit.DAYS),
                 avatarColor = Color(0xFFFF5500),
             ),
         )
@@ -516,7 +520,7 @@ class DemoCatalogRepository : CatalogRepository {
         author = "ты",
         body = body,
         timestampMs = timestampMs,
-        postedAgo = "сейчас",
+        postedAt = Instant.now(),
         avatarColor = Color(0xFFFF5500),
     )
 

@@ -100,14 +100,14 @@ class SoundCloudAccountTest {
         assertEquals("Artist", feed.last().repostedBy)
         assertFalse(feed.first().repostedBy.orEmpty().contains("soundcloud:"))
         assertNull(feed.first().caption)
-        assertTrue(feed.first().postedAgo.endsWith("г."))
+        assertEquals(java.time.Instant.parse("2020-10-12T12:03:00Z"), feed.first().postedAt)
     }
 
     @Test fun commentsReadPublicDatesUrnsAndNulls() {
         val row = JSONObject("""{"urn":"soundcloud:comments:9","body":"ok","timestamp":null,
             "user":{"username":null},"created_at":"2007/09/11 15:40:24 +0000"}""")
         val comment = checkNotNull(parseJsonComment(row, "42"))
-        assertTrue(comment.postedAgo.endsWith("г."))
+        assertEquals(java.time.Instant.parse("2007-09-11T15:40:24Z"), comment.postedAt)
         assertEquals("9", comment.id)
         assertEquals(-1L, comment.timestampMs)
         assertEquals("SoundCloud", comment.author)

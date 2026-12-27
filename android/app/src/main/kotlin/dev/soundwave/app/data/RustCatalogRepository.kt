@@ -26,7 +26,6 @@ import dev.soundwave.app.domain.TimedComment
 import dev.soundwave.app.domain.Track
 import dev.soundwave.app.domain.TrackRestriction
 import dev.soundwave.app.domain.formatCompactCount
-import dev.soundwave.app.domain.formatTrackCount
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -36,28 +35,27 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.util.concurrent.atomic.AtomicLong
-import uniffi.sc_ffi.FfiException
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
+import org.json.JSONTokener
 import uniffi.sc_ffi.FfiComment
+import uniffi.sc_ffi.FfiException
 import uniffi.sc_ffi.FfiFeedItem
 import uniffi.sc_ffi.FfiPlaylist
 import uniffi.sc_ffi.FfiTrack
 import uniffi.sc_ffi.FfiUser
 import uniffi.sc_ffi.ScClient
-import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.Request
-import org.json.JSONArray
-import org.json.JSONObject
-import org.json.JSONException
-import org.json.JSONTokener
 import java.io.File
 import java.io.IOException
-import java.time.Duration
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.PI
 import kotlin.math.sin
 
@@ -512,7 +510,7 @@ class RustCatalogRepository(
             artworkPalette = paletteFor(seed, title),
             waveform = waveformFor(seed),
             audioFormat = AudioFormatInfo(codec = ext, bitrateKbps = entry.optInt("bitrateKbps", 160)),
-            uploadedAgo = "Скачано",
+            uploadedAt = null,
             tags = tags,
             localPath = file.absolutePath,
         )
@@ -790,7 +788,7 @@ class RustCatalogRepository(
                         id = "feed_${uiTrack.id}_$index",
                         trackId = uiTrack.id,
                         repostedBy = entry.repostedBy?.takeIf { it.isNotBlank() },
-                        postedAgo = entry.createdAt?.let(::ageLabel) ?: uiTrack.uploadedAgo,
+                        postedAt = parseInstant(entry.createdAt) ?: uiTrack.uploadedAt,
                         caption = entry.track.description
                             ?.replace(Regex("\\s+"), " ")
                             ?.trim()
@@ -842,7 +840,7 @@ class RustCatalogRepository(
                 id = "following_${uiTrack.id}_$index",
                 trackId = uiTrack.id,
                 repostedBy = null,
-                postedAgo = uiTrack.uploadedAgo,
+                postedAt = uiTrack.uploadedAt,
                 caption = ffi.description
                     ?.replace(Regex("\\s+"), " ")
                     ?.trim()
@@ -863,7 +861,7 @@ class RustCatalogRepository(
                 id = "discover_${uiTrack.id}_$index",
                 trackId = uiTrack.id,
                 repostedBy = null,
-                postedAgo = uiTrack.uploadedAgo,
+                postedAt = uiTrack.uploadedAt,
                 caption = h.captions[uiTrack.id]
                     ?.replace(Regex("\\s+"), " ")
                     ?.trim()
@@ -1025,8 +1023,8 @@ class RustCatalogRepository(
         val root = runCatching { JSONObject(response) }.getOrNull()
         val comment = root?.optJSONObject("comment") ?: root
         comment?.let { parseJsonComment(it, trackId) } ?: TimedComment(
-            id = "accepted_${System.nanoTime()}", trackId = trackId, author = "ты", body = clean,
-            timestampMs = timestampMs.coerceAtLeast(0L), postedAgo = "сейчас", avatarColor = accentFor(0L),
+            id = "accepted_${System.nanoTime()}", trackId = trackId, author = "", body = clean,
+            timestampMs = timestampMs.coerceAtLeast(0L), postedAt = Instant.now(), avatarColor = accentFor(0L),
         )
     }
 
@@ -1316,7 +1314,7 @@ internal fun parseAccountFeed(page: JSONObject): List<FeedItem> {
             val reposter = if (isRepost) {
                 entry.optJSONObject("reposter")?.text("username")
                     ?: entry.optJSONObject("user")?.text("username")
-                    ?: "Репост"
+                    ?: ""
             } else null
             val reposterId = if (isRepost) entry.text("reposter")?.userUrnId() else null
             val createdAt = entry.text("created_at") ?: trackObj.text("created_at")
@@ -1327,7 +1325,7 @@ internal fun parseAccountFeed(page: JSONObject): List<FeedItem> {
                     trackId = uiTrack.id,
                     repostedBy = reposter,
                     reposterId = reposterId,
-                    postedAgo = ageLabel(createdAt),
+                    postedAt = parseInstant(createdAt),
                     caption = caption,
                     isLongSet = uiTrack.durationMs >= LONG_SET_MS,
                     track = uiTrack,
@@ -1469,7 +1467,7 @@ internal fun parseJsonTrack(
         artworkPalette = paletteFor(id, title),
         waveform = waveformFor(id),
         audioFormat = AudioFormatInfo(codec = codec, bitrateKbps = bitrate),
-        uploadedAgo = ageLabel(obj.optString("created_at")),
+        uploadedAt = parseInstant(obj.optString("created_at")),
         tags = tags,
         permalinkUrl = obj.text("permalink_url"),
     )
@@ -1487,7 +1485,7 @@ internal fun parseJsonComment(obj: JSONObject, trackId: String): TimedComment? {
         author = author,
         body = body,
         timestampMs = if (obj.isNull("timestamp")) -1L else obj.optLong("timestamp", -1L),
-        postedAgo = ageLabel(obj.optString("created_at")),
+        postedAt = parseInstant(obj.optString("created_at")),
         avatarColor = accentFor(author.hashCode().toLong()),
         authorAvatarUrl = user?.imageUrl("avatar_url"),
     )
@@ -1526,7 +1524,7 @@ internal fun parseJsonPlaylist(obj: JSONObject, allowPreviews: Boolean = false):
     return Playlist(
         id = id,
         title = title,
-        subtitle = formatTrackCount(trackCount),
+        reportedTrackCount = trackCount,
         curator = curator,
         trackIds = tracks.map { it.id },
         artworkPalette = paletteFor(id.toLongOrNull() ?: id.hashCode().toLong(), title),
@@ -1605,7 +1603,7 @@ internal fun encodeCachedTracks(tracks: List<Track>): JSONArray {
                 .put("artworkUrl", t.artworkUrl ?: "")
                 .put("codec", t.audioFormat.codec)
                 .put("bitrate", t.audioFormat.bitrateKbps)
-                .put("uploadedAgo", t.uploadedAgo)
+                .put("uploadedAt", t.uploadedAt?.toString())
                 .put("tags", JSONArray(t.tags))
                 .put("permalinkUrl", t.permalinkUrl ?: ""),
         )
@@ -1653,7 +1651,7 @@ internal fun parseCachedTracks(array: JSONArray?): List<Track> {
                         codec = obj.optString("codec").ifBlank { "AAC" },
                         bitrateKbps = obj.optInt("bitrate", 160),
                     ),
-                    uploadedAgo = obj.optString("uploadedAgo").ifBlank { "недавно" },
+                    uploadedAt = parseInstant(obj.optString("uploadedAt")),
                     tags = tags,
                     permalinkUrl = obj.optString("permalinkUrl").takeIf { it.isNotBlank() },
                 ),
@@ -1683,7 +1681,7 @@ internal fun FfiTrack.toUi(): Track {
         artworkPalette = paletteFor(seed, title),
         waveform = waveformFor(seed),
         audioFormat = audioFormat(transcodings),
-        uploadedAgo = uploadedAgo(),
+        uploadedAt = parseInstant(createdAt),
         tags = tags,
         permalinkUrl = permalinkUrl?.takeIf { it.isNotBlank() },
     )
@@ -1695,7 +1693,7 @@ private fun FfiComment.toUi(trackId: String = ""): TimedComment = TimedComment(
     author = author.ifBlank { "Unknown" },
     body = body,
     timestampMs = timestampMs.toLong(),
-    postedAgo = ageLabel(createdAt),
+    postedAt = parseInstant(createdAt),
     avatarColor = accentFor(author.hashCode().toLong()),
     authorAvatarUrl = authorAvatarUrl?.takeIf { it.isNotBlank() },
 )
@@ -1705,7 +1703,7 @@ private fun FfiPlaylist.toUi(): Playlist {
     return Playlist(
         id = id.toString(),
         title = title.ifBlank { "Untitled playlist" },
-        subtitle = formatTrackCount(trackCount.toInt()),
+        reportedTrackCount = trackCount.toInt(),
         curator = user?.username ?: "SoundCloud",
         trackIds = mappedTracks.map { it.id },
         artworkPalette = paletteFor(id.toLong(), title),
@@ -1778,23 +1776,6 @@ private fun audioFormat(transcodings: List<uniffi.sc_ffi.FfiTranscoding>): Audio
 }
 
 // -------------------------------------------------------------------- labels
-
-private fun FfiTrack.uploadedAgo(): String = ageLabel(createdAt)
-
-private fun ageLabel(raw: String?): String {
-    val created = parseInstant(raw) ?: return "недавно"
-    val age = Duration.between(created, Instant.now())
-    val days = age.toDays()
-    return when {
-        days >= 365 -> "${days / 365} г."
-        days >= 30 -> "${days / 30} мес."
-        days >= 7 -> "${days / 7} нед."
-        days >= 1 -> "$days дн."
-        age.toHours() >= 1 -> "${age.toHours()} ч."
-        age.toMinutes() >= 1 -> "${age.toMinutes()} мин"
-        else -> "сейчас"
-    }
-}
 
 private val accountDateFormat = DateTimeFormatter.ofPattern("uuuu/MM/dd HH:mm:ss Z", Locale.ROOT)
 

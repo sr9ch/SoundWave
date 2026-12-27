@@ -45,7 +45,6 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Share
-import dev.soundwave.app.ui.components.CreatePlaylistDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -74,12 +73,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.soundwave.app.R
 import dev.soundwave.app.domain.AudioLabConfig
 import dev.soundwave.app.domain.EqPreset
 import dev.soundwave.app.domain.SleepTimerOption
@@ -88,13 +90,14 @@ import dev.soundwave.app.domain.Track
 import dev.soundwave.app.domain.formatDuration
 import dev.soundwave.app.ui.components.ArtworkTile
 import dev.soundwave.app.ui.components.AvatarImage
+import dev.soundwave.app.ui.components.CreatePlaylistDialog
 import dev.soundwave.app.ui.components.FilterPill
 import dev.soundwave.app.ui.components.IconActionButton
 import dev.soundwave.app.ui.components.SheetHeader
+import dev.soundwave.app.ui.displayAuthor
 import dev.soundwave.app.ui.openSoundCloudTrack
-import dev.soundwave.app.ui.state.PlayerSettings
-import dev.soundwave.app.ui.theme.AccentOrange
-import dev.soundwave.app.ui.theme.AccentOrangeBright
+import dev.soundwave.app.ui.theme.Accent
+import dev.soundwave.app.ui.theme.AccentStrong
 import dev.soundwave.app.ui.theme.BorderSubtle
 import dev.soundwave.app.ui.theme.MotionTokens
 import dev.soundwave.app.ui.theme.StatusError
@@ -105,10 +108,11 @@ import dev.soundwave.app.ui.theme.TabularTelemetryStyle
 import dev.soundwave.app.ui.theme.TextMuted
 import dev.soundwave.app.ui.theme.TextPrimary
 import dev.soundwave.app.ui.theme.TextSecondary
-import java.io.File
-import kotlin.math.roundToInt
+import dev.soundwave.app.ui.timeAgo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
+import kotlin.math.roundToInt
 
 // ModalBottomSheet uses its own window, above the activity's snackbar host.
 internal val LocalSheetSnackbarHost = staticCompositionLocalOf<@Composable () -> Unit> { {} }
@@ -156,10 +160,10 @@ fun AudioLabSheet(
     onUpdateCrossfade: (Int) -> Unit,
     onSelectSleepTimer: (SleepTimerOption) -> Unit,
 ) {
-    val bands = listOf("60 Гц", "230 Гц", "910 Гц", "3,6 кГц", "14 кГц")
+    val bands = listOf(stringResource(R.string.hz_60), stringResource(R.string.hz_230), stringResource(R.string.hz_910), stringResource(R.string.khz_3), stringResource(R.string.khz_14))
     PlayerSheet("Audio Lab", onDismiss) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 20.dp)) {
-            ToggleRow("Эквалайзер", config.eqEnabled, onToggleEq)
+            ToggleRow(stringResource(R.string.equalizer), config.eqEnabled, onToggleEq)
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -179,7 +183,7 @@ fun AudioLabSheet(
                     animationSpec = MotionTokens.SpringSnappy,
                     label = "eq_band_$index",
                 )
-                val frequency = bands.getOrElse(index) { "Полоса ${index + 1}" }
+                val frequency = bands.getOrElse(index) { stringResource(R.string.band_number, index + 1) }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = frequency,
@@ -206,13 +210,13 @@ fun AudioLabSheet(
             }
 
             HorizontalDivider(color = BorderSubtle, modifier = Modifier.padding(vertical = 10.dp))
-            SettingLabel("Скорость", "%.2f×".format(config.playbackSpeed))
-            AudioSlider("Скорость", config.playbackSpeed, onUpdateSpeed, 0.5f..2f)
+            SettingLabel(stringResource(R.string.speed), "%.2f×".format(config.playbackSpeed))
+            AudioSlider(stringResource(R.string.speed), config.playbackSpeed, onUpdateSpeed, 0.5f..2f)
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                listOf(0.85f to "0,85×", 1f to "Оригинал", 1.25f to "1,25×").forEach { (speed, label) ->
+                listOf(0.85f to "0,85×", 1f to stringResource(R.string.original), 1.25f to "1,25×").forEach { (speed, label) ->
                     FilterPill(
                         label = label,
                         selected = kotlin.math.abs(config.playbackSpeed - speed) < 0.03f,
@@ -223,14 +227,14 @@ fun AudioLabSheet(
 
             Spacer(Modifier.height(6.dp))
             ToggleRow(
-                title = "Сохранять тональность",
-                subtitle = "При изменении скорости",
+                title = stringResource(R.string.pitch_lock),
+                subtitle = stringResource(R.string.pitch_lock_hint),
                 checked = config.pitchLock,
                 onToggle = onTogglePitchLock,
             )
             HorizontalDivider(color = BorderSubtle)
             ToggleRow(
-                title = "Выравнивать громкость",
+                title = stringResource(R.string.normalize),
                 subtitle = "ReplayGain",
                 checked = config.replayGainEnabled,
                 onToggle = onToggleReplayGain,
@@ -238,11 +242,11 @@ fun AudioLabSheet(
 
             Spacer(Modifier.height(8.dp))
             SettingLabel(
-                "Плавный переход",
-                if (config.crossfadeSeconds == 0) "Выкл" else "${config.crossfadeSeconds} с",
+                stringResource(R.string.crossfade),
+                if (config.crossfadeSeconds == 0) stringResource(R.string.off) else stringResource(R.string.crossfade_seconds, config.crossfadeSeconds),
             )
             AudioSlider(
-                label = "Плавный переход",
+                label = stringResource(R.string.crossfade),
                 value = config.crossfadeSeconds.toFloat(),
                 onValueChange = { onUpdateCrossfade(it.roundToInt()) },
                 range = 0f..12f,
@@ -250,7 +254,7 @@ fun AudioLabSheet(
             )
             HorizontalDivider(color = BorderSubtle, modifier = Modifier.padding(vertical = 10.dp))
             SettingLabel(
-                "Таймер сна",
+                stringResource(R.string.sleep_timer),
                 config.sleepTimerRemainingSec?.takeIf { it > 0 }?.let { formatDuration(it * 1000L) }.orEmpty(),
             )
             Spacer(Modifier.height(10.dp))
@@ -260,7 +264,11 @@ fun AudioLabSheet(
             ) {
                 SleepTimerOption.entries.forEach { option ->
                     FilterPill(
-                        label = option.label,
+                        label = when (option) {
+                            SleepTimerOption.OFF -> stringResource(R.string.off)
+                            SleepTimerOption.END_OF_TRACK -> stringResource(R.string.end_track)
+                            else -> stringResource(R.string.minutes, checkNotNull(option.seconds) / 60)
+                        },
                         selected = config.sleepTimer == option,
                         onClick = { onSelectSleepTimer(option) },
                     )
@@ -309,7 +317,7 @@ private fun AudioSlider(
 }
 
 @Composable
-private fun ToggleRow(
+internal fun ToggleRow(
     title: String,
     checked: Boolean,
     onToggle: () -> Unit,
@@ -330,8 +338,8 @@ private fun ToggleRow(
             checked = checked,
             onCheckedChange = null,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = TextPrimary,
-                checkedTrackColor = AccentOrange,
+                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                checkedTrackColor = Accent,
                 uncheckedThumbColor = TextSecondary,
                 uncheckedTrackColor = SurfaceHigh,
                 uncheckedBorderColor = BorderSubtle,
@@ -341,48 +349,10 @@ private fun ToggleRow(
 }
 
 @Composable
-internal fun SettingsSheet(
-    settings: PlayerSettings,
-    autoplayRadio: Boolean,
-    onToggleAutoplay: () -> Unit,
-    onSettingsChange: (PlayerSettings) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    PlayerSheet("Настройки", onDismiss) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
-            AutoplayToggle(autoplayRadio, onToggleAutoplay)
-            HorizontalDivider(color = BorderSubtle)
-            Text(
-                "Полноэкранный плеер", Modifier.padding(top = 16.dp, bottom = 4.dp),
-                style = MaterialTheme.typography.titleMedium, color = TextPrimary,
-            )
-            ToggleRow(
-                title = "Нажатие на обложку",
-                subtitle = "Пауза и продолжение воспроизведения",
-                checked = settings.tapToPlayPause,
-                onToggle = { onSettingsChange(settings.copy(tapToPlayPause = !settings.tapToPlayPause)) },
-            )
-            ToggleRow(
-                title = "Переключение свайпом",
-                subtitle = "Влево — следующий трек, вправо — назад",
-                checked = settings.swipeToSkip,
-                onToggle = { onSettingsChange(settings.copy(swipeToSkip = !settings.swipeToSkip)) },
-            )
-            ToggleRow(
-                title = "Комментарии на дорожке",
-                subtitle = "Показывать отметки и текст во время звучания",
-                checked = settings.showTimedComments,
-                onToggle = { onSettingsChange(settings.copy(showTimedComments = !settings.showTimedComments)) },
-            )
-        }
-    }
-}
-
-@Composable
-private fun AutoplayToggle(checked: Boolean, onToggle: () -> Unit) {
+internal fun AutoplayToggle(checked: Boolean, onToggle: () -> Unit) {
     ToggleRow(
-        title = "Автовоспроизведение",
-        subtitle = "Похожие треки после очереди",
+        title = stringResource(R.string.autoplay),
+        subtitle = stringResource(R.string.autoplay_hint),
         checked = checked,
         onToggle = onToggle,
     )
@@ -404,7 +374,8 @@ fun QueueSheet(
 ) {
     var showSaveDialog by rememberSaveable { mutableStateOf(false) }
     var playlistTitle by rememberSaveable { mutableStateOf("") }
-    PlayerSheet("Очередь", onDismiss) {
+    val resources = LocalResources.current
+    PlayerSheet(stringResource(R.string.queue), onDismiss) {
         // Keep the autoplay and playlist controls reachable on landscape displays.
         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 552.dp)) {
             item {
@@ -416,7 +387,7 @@ fun QueueSheet(
                 HorizontalDivider(color = BorderSubtle)
                 if (queueTracks.isEmpty()) {
                     Text(
-                        text = "Очередь пуста. Добавьте треки из ленты или поиска.",
+                        text = stringResource(R.string.queue_empty),
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextSecondary,
                         modifier = Modifier.padding(vertical = 24.dp),
@@ -428,7 +399,7 @@ fun QueueSheet(
                     ) {
                         Box(Modifier.heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
                             Text(
-                                text = "Далее · ${queueTracks.size}",
+                                text = stringResource(R.string.queue_count, queueTracks.size),
                                 style = MaterialTheme.typography.titleMedium,
                                 color = TextPrimary,
                             )
@@ -436,15 +407,15 @@ fun QueueSheet(
                         Row {
                             TextButton(
                                 onClick = {
-                                    playlistTitle = currentTrack?.title?.let { "Микс · $it" } ?: "Моя очередь"
+                                    playlistTitle = currentTrack?.title?.let { resources.getString(R.string.mix_name, it) } ?: resources.getString(R.string.my_queue)
                                     showSaveDialog = true
                                 },
                             ) {
                                 Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null, Modifier.size(20.dp), tint = TextPrimary)
                                 Spacer(Modifier.width(6.dp))
-                                Text("В плейлист", color = TextPrimary)
+                                Text(stringResource(R.string.to_playlist), color = TextPrimary)
                             }
-                            TextButton(onClick = onClearQueue) { Text("Очистить", color = TextSecondary) }
+                            TextButton(onClick = onClearQueue) { Text(stringResource(R.string.clear), color = TextSecondary) }
                         }
                     }
                 }
@@ -456,27 +427,27 @@ fun QueueSheet(
             ) { index, track ->
                 Row(
                     modifier = Modifier.fillMaxWidth()
-                        .clickable(onClickLabel = "Воспроизвести") { onPlayFromQueue(track.id) },
+                        .clickable(onClickLabel = stringResource(R.string.start_playback)) { onPlayFromQueue(track.id) },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     TrackSummary(track, modifier = Modifier.weight(1f))
                     IconActionButton(
                         icon = Icons.Rounded.ArrowUpward,
-                        contentDescription = "Выше",
+                        contentDescription = stringResource(R.string.move_up),
                         onClick = { onMoveItem(index, -1) },
                         enabled = index > 0,
                         iconSize = 18.dp,
                     )
                     IconActionButton(
                         icon = Icons.Rounded.ArrowDownward,
-                        contentDescription = "Ниже",
+                        contentDescription = stringResource(R.string.move_down),
                         onClick = { onMoveItem(index, 1) },
                         enabled = index < queueTracks.lastIndex,
                         iconSize = 18.dp,
                     )
                     IconActionButton(
                         icon = Icons.Rounded.DeleteOutline,
-                        contentDescription = "Убрать из очереди",
+                        contentDescription = stringResource(R.string.remove_queue),
                         onClick = { onRemoveItem(index) },
                         iconSize = 19.dp,
                     )
@@ -491,7 +462,7 @@ fun QueueSheet(
             onDismiss = { showSaveDialog = false },
             onCreate = onSaveQueueAsPlaylist,
             initialTitle = playlistTitle,
-            action = "Сохранить",
+            action = stringResource(R.string.save),
         )
     }
 }
@@ -519,7 +490,7 @@ private fun TrackSummary(
             Text(
                 text = track.title,
                 style = MaterialTheme.typography.titleMedium,
-                color = if (isCurrent) AccentOrangeBright else TextPrimary,
+                color = if (isCurrent) AccentStrong else TextPrimary,
                 maxLines = if (details) Int.MAX_VALUE else 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -538,8 +509,8 @@ private fun TrackSummary(
         if (isCurrent) {
             Icon(
                 imageVector = Icons.Rounded.GraphicEq,
-                contentDescription = "Сейчас играет",
-                tint = AccentOrange,
+                contentDescription = stringResource(R.string.now_playing),
+                tint = Accent,
                 modifier = Modifier.size(24.dp),
             )
         }
@@ -563,10 +534,11 @@ fun CommentsSheet(
     onPostComment: (String) -> Unit,
 ) {
     val title = when {
-        !loaded -> "Комментарии"
-        total > comments.size -> "Комментарии · ${comments.size} из $total"
-        else -> "Комментарии · ${comments.size}"
+        !loaded -> stringResource(R.string.comments)
+        total > comments.size -> stringResource(R.string.comments_of, comments.size, total)
+        else -> stringResource(R.string.comments_count, comments.size)
     }
+    val commentLabel = stringResource(R.string.comment)
     PlayerSheet(title, onDismiss) {
         LazyColumn(
             modifier = Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 400.dp),
@@ -574,16 +546,16 @@ fun CommentsSheet(
             if (failed) {
                 item {
                     TextButton(onClick = onRetry, modifier = Modifier.fillMaxWidth()) {
-                        Text("Не удалось загрузить. Повторить", color = TextPrimary)
+                        Text(stringResource(R.string.comments_failed), color = TextPrimary)
                     }
                 }
             } else if (comments.isEmpty()) {
                 item {
                     Text(
                         text = when {
-                            !loaded -> "Загружаем комментарии…"
-                            total > 0 -> "Нет доступных комментариев"
-                            else -> "Пока нет комментариев"
+                            !loaded -> stringResource(R.string.comments_loading)
+                            total > 0 -> stringResource(R.string.comments_unavailable)
+                            else -> stringResource(R.string.comments_empty)
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextSecondary,
@@ -601,7 +573,7 @@ fun CommentsSheet(
                 val time = formatDuration(comment.timestampMs)
                 Row(
                     modifier = Modifier.fillMaxWidth()
-                        .clickable(enabled = canSeek, onClickLabel = "Перейти к $time") {
+                        .clickable(enabled = canSeek, onClickLabel = stringResource(R.string.jump_time, time)) {
                             onSeekToComment(comment.timestampMs)
                             onDismiss()
                         }
@@ -610,7 +582,7 @@ fun CommentsSheet(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     AvatarImage(
-                        name = comment.author,
+                        name = comment.displayAuthor(),
                         avatarUrl = comment.authorAvatarUrl,
                         accent = comment.avatarColor,
                         textStyle = MaterialTheme.typography.labelMedium,
@@ -623,7 +595,7 @@ fun CommentsSheet(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = comment.author,
+                                text = comment.displayAuthor(),
                                 modifier = Modifier.weight(1f, fill = false),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = TextSecondary,
@@ -631,10 +603,10 @@ fun CommentsSheet(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             if (canSeek) {
-                                Text(time, style = MaterialTheme.typography.labelMedium, color = AccentOrangeBright)
+                                Text(time, style = MaterialTheme.typography.labelMedium, color = AccentStrong)
                             }
                             Text(
-                                text = comment.postedAgo,
+                                text = LocalResources.current.timeAgo(comment.postedAt),
                                 color = TextMuted,
                                 style = MaterialTheme.typography.bodySmall,
                                 maxLines = 1,
@@ -655,9 +627,9 @@ fun CommentsSheet(
             BasicTextField(
                 value = draft,
                 onValueChange = onEditDraft,
-                modifier = Modifier.weight(1f).semantics { contentDescription = "Комментарий" },
+                modifier = Modifier.weight(1f).semantics { contentDescription = commentLabel },
                 textStyle = MaterialTheme.typography.bodyMedium.copy(color = TextPrimary),
-                cursorBrush = SolidColor(AccentOrange),
+                cursorBrush = SolidColor(Accent),
                 maxLines = 4,
                 decorationBox = { field ->
                     Box(Modifier.fillMaxWidth().heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
@@ -668,11 +640,11 @@ fun CommentsSheet(
             )
             IconActionButton(
                 icon = Icons.AutoMirrored.Rounded.Send,
-                contentDescription = if (sending) "Отправка комментария" else "Отправить комментарий",
+                contentDescription = if (sending) stringResource(R.string.sending_comment) else stringResource(R.string.send_comment),
                 onClick = { onPostComment(draft) },
                 enabled = !sending && draft.isNotBlank(),
                 iconSize = 22.dp,
-                tint = AccentOrange,
+                tint = Accent,
             )
         }
     }
@@ -684,7 +656,7 @@ private fun CommentTimestampPlaceholder(positionMsProvider: () -> Long) {
         derivedStateOf { (positionMsProvider() / 1000L).coerceAtLeast(0L) }
     }
     Text(
-        text = "Комментарий на ${formatDuration(sec * 1000L)}…",
+        text = stringResource(R.string.comment_time, formatDuration(sec * 1000L)),
         style = MaterialTheme.typography.bodyMedium,
         color = TextMuted,
     )
@@ -701,6 +673,7 @@ fun TrackInfoSheet(
     onAddToPlaylist: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     var playlistMenuExpanded by remember { mutableStateOf(false) }
     val offlineSizeLabel by produceState<String?>(initialValue = null, track.localPath) {
         val path = track.localPath
@@ -709,19 +682,19 @@ fun TrackInfoSheet(
         } else {
             withContext(Dispatchers.IO) {
                 val bytes = runCatching { File(path).length() }.getOrDefault(0L)
-                if (bytes > 0L) "%.1f МБ · доступно офлайн".format(bytes / (1024.0 * 1024.0))
-                else "Доступно офлайн"
+                if (bytes > 0L) resources.getString(R.string.offline_size, bytes / (1024.0 * 1024.0))
+                else resources.getString(R.string.offline)
             }
         }
     }
-    PlayerSheet("О треке", onDismiss) {
+    PlayerSheet(stringResource(R.string.about_track), onDismiss) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
             TrackSummary(track, details = true)
             HorizontalDivider(color = BorderSubtle)
             if (playlists.isNotEmpty()) {
                 Box(Modifier.fillMaxWidth()) {
                     SheetAction(
-                        text = "Добавить в плейлист",
+                        text = stringResource(R.string.add_playlist),
                         onClick = { playlistMenuExpanded = true },
                         icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
                     )
@@ -743,19 +716,19 @@ fun TrackInfoSheet(
             }
             if (!track.permalinkUrl.isNullOrBlank()) {
                 SheetAction(
-                    text = "Открыть в SoundCloud",
-                    onClick = { context.openSoundCloudTrack(track.permalinkUrl) },
+                    text = stringResource(R.string.open_soundcloud),
+                    onClick = { context.openSoundCloudTrack(track.permalinkUrl, resources) },
                     icon = Icons.AutoMirrored.Rounded.OpenInNew,
                 )
                 SheetAction(
-                    text = "Поделиться треком",
+                    text = resources.getString(R.string.share_track),
                     onClick = {
                         val share = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
                             putExtra(Intent.EXTRA_SUBJECT, "${track.artist} — ${track.title}")
                             putExtra(Intent.EXTRA_TEXT, "${track.artist} — ${track.title}\n${track.permalinkUrl}")
                         }
-                        runCatching { context.startActivity(Intent.createChooser(share, "Поделиться треком")) }
+                        runCatching { context.startActivity(Intent.createChooser(share, resources.getString(R.string.share_track))) }
                     },
                     icon = Icons.Rounded.Share,
                 )
@@ -763,9 +736,9 @@ fun TrackInfoSheet(
             if (!track.isPreview) {
                 SheetAction(
                     text = when {
-                        isDownloading -> "Скачивание…"
-                        track.localPath == null -> "Скачать для офлайна"
-                        else -> "Обновить офлайн-файл"
+                        isDownloading -> stringResource(R.string.downloading)
+                        track.localPath == null -> stringResource(R.string.download_offline)
+                        else -> stringResource(R.string.refresh_offline)
                     },
                     enabled = !isDownloading && !track.id.startsWith("local_"),
                     onClick = onDownload,
@@ -774,7 +747,7 @@ fun TrackInfoSheet(
             }
             if (track.localPath != null) {
                 SheetAction(
-                    text = "Удалить скачанное",
+                    text = stringResource(R.string.delete_download),
                     enabled = !isDownloading,
                     onClick = onDeleteDownload,
                     icon = Icons.Rounded.DeleteOutline,
@@ -783,14 +756,17 @@ fun TrackInfoSheet(
             }
 
             HorizontalDivider(color = BorderSubtle, modifier = Modifier.padding(vertical = 10.dp))
-            InfoRow("Длительность", formatDuration(track.durationMs))
-            InfoRow("Опубликовано", track.uploadedAgo)
+            InfoRow(stringResource(R.string.duration), formatDuration(track.durationMs))
+            val published = if (track.uploadedAt == null && track.localPath != null) {
+                stringResource(R.string.downloaded)
+            } else resources.timeAgo(track.uploadedAt)
+            InfoRow(stringResource(R.string.published), published)
             val audio = track.audioFormat
-            InfoRow("Формат", "${audio.codec} · ${audio.bitrateKbps} кбит/с")
-            InfoRow("Частота", "${audio.sampleRateHz} Гц")
-            audio.bpm?.let { InfoRow("Темп", "$it BPM") }
-            audio.musicalKey?.takeIf { it.isNotBlank() }?.let { InfoRow("Тональность", it) }
-            offlineSizeLabel?.let { InfoRow("На устройстве", it, valueColor = StatusOffline) }
+            InfoRow(stringResource(R.string.format), stringResource(R.string.audio_format, audio.codec, audio.bitrateKbps))
+            InfoRow(stringResource(R.string.sample_rate), stringResource(R.string.sample_rate_value, audio.sampleRateHz))
+            audio.bpm?.let { InfoRow(stringResource(R.string.tempo), "$it BPM") }
+            audio.musicalKey?.takeIf { it.isNotBlank() }?.let { InfoRow(stringResource(R.string.key_signature), it) }
+            offlineSizeLabel?.let { InfoRow(stringResource(R.string.on_device), it, valueColor = StatusOffline) }
 
             if (track.tags.isNotEmpty()) {
                 Text(
@@ -851,17 +827,18 @@ fun ExportBackupSheet(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     var copied by remember(jsonPreview) { mutableStateOf(false) }
-    PlayerSheet("Экспорт библиотеки", onDismiss) {
+    PlayerSheet(resources.getString(R.string.export_library), onDismiss) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
             Text(
-                text = "Список лайков и плейлистов, а также число скачанных треков в формате JSON.",
+                text = stringResource(R.string.export_hint),
                 style = MaterialTheme.typography.bodyMedium,
                 color = TextSecondary,
                 modifier = Modifier.padding(vertical = 12.dp),
             )
             SheetAction(
-                text = if (copied) "Скопировано в буфер" else "Скопировать JSON",
+                text = if (copied) stringResource(R.string.copied_clipboard) else stringResource(R.string.copy_json),
                 icon = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
                 onClick = {
                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -870,7 +847,7 @@ fun ExportBackupSheet(
                 },
             )
             SheetAction(
-                text = "Поделиться копией",
+                text = stringResource(R.string.share_backup),
                 icon = Icons.Rounded.Share,
                 onClick = {
                     val share = Intent(Intent.ACTION_SEND).apply {
@@ -878,7 +855,7 @@ fun ExportBackupSheet(
                         putExtra(Intent.EXTRA_SUBJECT, "SoundWave library backup")
                         putExtra(Intent.EXTRA_TEXT, jsonPreview)
                     }
-                    runCatching { context.startActivity(Intent.createChooser(share, "Экспорт библиотеки")) }
+                    runCatching { context.startActivity(Intent.createChooser(share, resources.getString(R.string.export_library))) }
                 },
             )
             HorizontalDivider(color = BorderSubtle)

@@ -45,6 +45,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
@@ -53,11 +54,10 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.soundwave.app.R
 import dev.soundwave.app.domain.Track
-import dev.soundwave.app.ui.theme.AccentOrange
+import dev.soundwave.app.ui.theme.LocalSoundWaveColors
 import dev.soundwave.app.ui.theme.MotionTokens
-import dev.soundwave.app.ui.theme.SurfaceBase
-import dev.soundwave.app.ui.theme.SurfaceElevated
 import dev.soundwave.app.ui.theme.TextPrimary
 import dev.soundwave.app.ui.theme.TextSecondary
 import dev.soundwave.app.ui.theme.likePopScale
@@ -80,7 +80,9 @@ fun MiniPlayerBar(
     val dragOffset = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
 
-    val surface = remember { Brush.horizontalGradient(listOf(SurfaceElevated, SurfaceBase)) }
+    val resources = LocalResources.current
+    val colors = LocalSoundWaveColors.current
+    val surface = remember(colors) { Brush.horizontalGradient(listOf(colors.surfaceElevated, colors.surfaceBase)) }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
@@ -90,8 +92,8 @@ fun MiniPlayerBar(
             .testTag("mini_player")
             .semantics {
                 customActions = listOf(
-                    CustomAccessibilityAction("Предыдущий трек") { onSkipPrevious(); true },
-                    CustomAccessibilityAction("Следующий трек") { onSkipNext(); true },
+                    CustomAccessibilityAction(resources.getString(R.string.previous_track)) { onSkipPrevious(); true },
+                    CustomAccessibilityAction(resources.getString(R.string.next_track)) { onSkipNext(); true },
                 )
             }
             .clip(CircleShape)
@@ -131,27 +133,27 @@ fun MiniPlayerBar(
                     },
                 )
             }
-            .clickable(onClickLabel = "Открыть плеер", onClick = onExpand)
+            .clickable(onClickLabel = resources.getString(R.string.open_player), onClick = onExpand)
             .padding(start = 6.dp, end = 5.dp),
     ) {
         IconButton(
             onClick = onTogglePlayPause,
             modifier = Modifier
                 .size(48.dp)
-                .semantics { stateDescription = if (isPlaying) "Воспроизводится" else "На паузе" },
+                .semantics { stateDescription = if (isPlaying) resources.getString(R.string.playing) else resources.getString(R.string.paused) },
         ) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier.size(40.dp).drawBehind {
-                    drawCircle(color = TextPrimary, radius = 17.dp.toPx())
+                    drawCircle(color = colors.textPrimary, radius = 17.dp.toPx())
                     val ring = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
-                    drawCircle(color = TextPrimary.copy(alpha = 0.16f), style = ring)
+                    drawCircle(color = colors.textPrimary.copy(alpha = 0.16f), style = ring)
                     // Read playback position only in the draw phase.
                     val duration = track.durationMs
                     if (duration > 0L) {
                         val fraction = (positionMsProvider().toFloat() / duration).coerceIn(0f, 1f)
                         if (fraction > 0f) {
-                            drawArc(AccentOrange, -90f, 360f * fraction, useCenter = false, style = ring)
+                            drawArc(colors.accent, -90f, 360f * fraction, useCenter = false, style = ring)
                         }
                     }
                 },
@@ -168,8 +170,8 @@ fun MiniPlayerBar(
                 ) { playing ->
                     Icon(
                         imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (playing) "Пауза" else "Играть",
-                        tint = Color.Black,
+                        contentDescription = if (playing) resources.getString(R.string.pause) else resources.getString(R.string.play),
+                        tint = colors.bgCanvas,
                         modifier = Modifier.size(23.dp),
                     )
                 }
@@ -200,7 +202,7 @@ fun MiniPlayerBar(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = if (displayTrack.isPreview) "Фрагмент · ${displayTrack.artist}" else displayTrack.artist,
+                    text = if (displayTrack.isPreview) resources.getString(R.string.preview_artist, displayTrack.artist) else displayTrack.artist,
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary,
                     maxLines = 1,
@@ -216,8 +218,8 @@ fun MiniPlayerBar(
             ) {
                 Icon(
                     imageVector = if (isFollowingArtist) Icons.Outlined.HowToReg else Icons.Outlined.PersonAddAlt,
-                    contentDescription = if (isFollowingArtist) "Отписаться от ${track.artist}"
-                        else "Подписаться на ${track.artist}",
+                    contentDescription = if (isFollowingArtist) resources.getString(R.string.unfollow_artist, track.artist)
+                        else resources.getString(R.string.follow_artist, track.artist),
                     tint = TextPrimary,
                     modifier = Modifier.size(24.dp),
                 )
@@ -228,12 +230,12 @@ fun MiniPlayerBar(
             onClick = onToggleLike,
             modifier = Modifier
                 .size(48.dp)
-                .semantics { stateDescription = if (track.isLiked) "В избранном" else "Не в избранном" },
+                .semantics { stateDescription = if (track.isLiked) resources.getString(R.string.liked) else resources.getString(R.string.not_liked) },
         ) {
             Icon(
                 imageVector = if (track.isLiked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
-                contentDescription = if (track.isLiked) "Убрать лайк" else "Лайк",
-                tint = if (track.isLiked) AccentOrange else TextPrimary,
+                contentDescription = if (track.isLiked) resources.getString(R.string.unlike) else resources.getString(R.string.like),
+                tint = if (track.isLiked) colors.accent else TextPrimary,
                 modifier = Modifier
                     .likePopScale(track.isLiked)
                     .size(22.dp),

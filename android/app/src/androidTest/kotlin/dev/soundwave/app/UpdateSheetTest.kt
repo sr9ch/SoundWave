@@ -58,8 +58,8 @@ class UpdateSheetTest {
         }
         compose.onNodeWithText("42%", substring = true).assertIsDisplayed()
         tap("Отменить")
-        compose.runOnIdle { state.value = state.value.copy(stage = UpdateStage.ERROR, message = "Ошибка сети") }
-        compose.onNodeWithText("Ошибка сети").assertIsDisplayed()
+        compose.runOnIdle { state.value = state.value.copy(stage = UpdateStage.ERROR, messageRes = R.string.notice_no_network) }
+        compose.onNodeWithText("Нет связи с SoundCloud").assertIsDisplayed()
         tap("Повторить")
         compose.runOnIdle { state.value = state.value.copy(stage = UpdateStage.READY) }
         tap("Установить")

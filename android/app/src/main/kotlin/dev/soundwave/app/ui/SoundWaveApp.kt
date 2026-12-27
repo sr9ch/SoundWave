@@ -2,6 +2,7 @@ package dev.soundwave.app.ui
 
 import android.content.Context
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -12,7 +13,6 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
-import androidx.core.content.edit
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -25,9 +25,9 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -48,14 +48,14 @@ import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -73,27 +73,29 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import dev.soundwave.app.ui.theme.AccentOrangeBright
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.core.content.edit
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import dev.soundwave.app.R
 import dev.soundwave.app.SoundWaveApplication
-import dev.soundwave.app.update.UpdateHost
-import dev.soundwave.app.update.UpdateViewModel
 import dev.soundwave.app.data.WebMutationClient
 import dev.soundwave.app.domain.AppTab
 import dev.soundwave.app.domain.ArtistSummary
-import dev.soundwave.app.domain.ProfileConnections
 import dev.soundwave.app.domain.ChartGenre
-import dev.soundwave.app.ui.components.MiniPlayerBar
+import dev.soundwave.app.domain.ProfileConnections
 import dev.soundwave.app.ui.components.CreatePlaylistDialog
+import dev.soundwave.app.ui.components.MiniPlayerBar
 import dev.soundwave.app.ui.screens.ArtistScreen
-import dev.soundwave.app.ui.screens.MyProfileScreen
 import dev.soundwave.app.ui.screens.FeedScreen
 import dev.soundwave.app.ui.screens.HomeScreen
 import dev.soundwave.app.ui.screens.LibraryScreen
+import dev.soundwave.app.ui.screens.MyProfileScreen
 import dev.soundwave.app.ui.screens.PlaylistScreen
 import dev.soundwave.app.ui.screens.SearchScreen
 import dev.soundwave.app.ui.sheets.AudioLabSheet
@@ -106,19 +108,24 @@ import dev.soundwave.app.ui.sheets.QueueSheet
 import dev.soundwave.app.ui.sheets.SettingsSheet
 import dev.soundwave.app.ui.sheets.TrackInfoSheet
 import dev.soundwave.app.ui.state.ActiveModalSheet
+import dev.soundwave.app.ui.state.AppearanceSettings
 import dev.soundwave.app.ui.state.PlayerSettings
 import dev.soundwave.app.ui.state.SoundWaveUiState
 import dev.soundwave.app.ui.state.SoundWaveViewModel
+import dev.soundwave.app.ui.state.UI_PREFS
+import dev.soundwave.app.ui.theme.AccentStrong
 import dev.soundwave.app.ui.theme.BgCanvas
 import dev.soundwave.app.ui.theme.BorderSubtle
+import dev.soundwave.app.ui.theme.LocalSoundWaveColors
 import dev.soundwave.app.ui.theme.MotionTokens
 import dev.soundwave.app.ui.theme.SoundWaveTheme
 import dev.soundwave.app.ui.theme.SurfaceBase
 import dev.soundwave.app.ui.theme.SurfaceElevated
 import dev.soundwave.app.ui.theme.TextMuted
 import dev.soundwave.app.ui.theme.TextPrimary
+import dev.soundwave.app.update.UpdateHost
+import dev.soundwave.app.update.UpdateViewModel
 
-private const val UI_PREFS = "sc_ui_prefs"
 private const val KEY_LOGIN_DISMISSED = "login_prompt_dismissed"
 
 private class LastValueHolder<T>(var value: T)
@@ -143,6 +150,32 @@ fun SoundWaveApp(
         onDispose { application.detachClient(viewModel) }
     }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    SoundWaveTheme(state.appearance) {
+        val window = LocalActivity.current?.window
+        val dark = LocalSoundWaveColors.current.dark
+        DisposableEffect(window, dark) {
+            window?.let {
+                val controller = WindowCompat.getInsetsController(it, it.decorView)
+                controller.isAppearanceLightStatusBars = !dark
+                controller.isAppearanceLightNavigationBars = !dark
+            }
+            onDispose { }
+        }
+        SoundWaveHost(state, viewModel, updates, startWithLogin, openNowPlayingSignal, onPlaybackStarted)
+    }
+}
+
+@Composable
+private fun SoundWaveHost(
+    state: SoundWaveUiState,
+    viewModel: SoundWaveViewModel,
+    updates: UpdateViewModel,
+    startWithLogin: Boolean,
+    openNowPlayingSignal: Int,
+    onPlaybackStarted: () -> Unit,
+) {
+    val context = LocalContext.current
+    val resources = LocalResources.current
     // Collected as a State object (not delegated) so reading `.value` happens
     // strictly inside Draw/leaf scopes without recomposing the root app tree!
     val positionMsState = viewModel.playbackPositionMs.collectAsStateWithLifecycle()
@@ -170,16 +203,16 @@ fun SoundWaveApp(
         lastPlayingState.value = state.isPlaying
     }
 
-    LaunchedEffect(state.snackbarMessage, state.snackbarTrackUrl) {
+    LaunchedEffect(state.snackbarMessage, state.snackbarTrackUrl, resources) {
         val msg = state.snackbarMessage
         if (msg != null) {
             val url = state.snackbarTrackUrl
             val result = snackbarHostState.showSnackbar(
-                message = msg,
-                actionLabel = if (url != null) "Открыть в SoundCloud" else null,
+                message = msg.resolve(resources),
+                actionLabel = if (url != null) resources.getString(R.string.open_soundcloud) else null,
                 duration = if (url == null) SnackbarDuration.Short else SnackbarDuration.Long,
             )
-            if (url != null && result == SnackbarResult.ActionPerformed) context.openSoundCloudTrack(url)
+            if (url != null && result == SnackbarResult.ActionPerformed) context.openSoundCloudTrack(url, resources)
             viewModel.clearSnackbar()
         }
     }
@@ -233,6 +266,7 @@ fun SoundWaveApp(
             onClearQueue = viewModel::clearQueue,
             onToggleAutoplay = viewModel::toggleAutoplayRadio,
             onPlayerSettingsChange = viewModel::updatePlayerSettings,
+            onAppearanceChange = viewModel::updateAppearance,
             onSelectFeedFilter = viewModel::setFeedFilter,
             onSearchQueryChange = viewModel::setSearchQuery,
             onSubmitSearch = viewModel::submitSearch,
@@ -332,6 +366,7 @@ fun SoundWaveContent(
     onClearQueue: () -> Unit = {},
     onToggleAutoplay: () -> Unit = {},
     onPlayerSettingsChange: (PlayerSettings) -> Unit = {},
+    onAppearanceChange: (AppearanceSettings) -> Unit = {},
     onSelectFeedFilter: (dev.soundwave.app.domain.FeedFilter) -> Unit = {},
     onSearchQueryChange: (String) -> Unit = {},
     onSubmitSearch: (String) -> Unit = {},
@@ -481,7 +516,7 @@ fun SoundWaveContent(
                             selected = selected,
                             onClick = { onSelectTab(tab) },
                             icon = { Icon(tabIcon(tab, selected), contentDescription = null) },
-                            label = { Text(tab.label) },
+                            label = { Text(stringResource(tab.labelRes)) },
                             colors = NavigationRailItemDefaults.colors(
                                 selectedIconColor = TextPrimary,
                                 selectedTextColor = TextPrimary,
@@ -751,6 +786,8 @@ fun SoundWaveContent(
 
                     ActiveModalSheet.SETTINGS -> SettingsSheet(
                         settings = state.playerSettings,
+                        appearance = state.appearance,
+                        onAppearanceChange = onAppearanceChange,
                         autoplayRadio = state.autoplayRadio,
                         onToggleAutoplay = onToggleAutoplay,
                         onSettingsChange = onPlayerSettingsChange,
@@ -852,7 +889,7 @@ private fun SoundWaveSnackbarHost(hostState: SnackbarHostState, modifier: Modifi
             snackbarData = data,
             containerColor = SurfaceElevated,
             contentColor = TextPrimary,
-            actionColor = AccentOrangeBright,
+            actionColor = AccentStrong,
         )
     }
 }

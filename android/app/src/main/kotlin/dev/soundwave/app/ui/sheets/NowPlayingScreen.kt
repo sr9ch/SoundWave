@@ -74,12 +74,14 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.soundwave.app.R
 import dev.soundwave.app.domain.RepeatMode
 import dev.soundwave.app.domain.TimedComment
 import dev.soundwave.app.domain.Track
@@ -88,10 +90,11 @@ import dev.soundwave.app.domain.formatDuration
 import dev.soundwave.app.ui.components.ArtworkTile
 import dev.soundwave.app.ui.components.AvatarImage
 import dev.soundwave.app.ui.components.WaveformScrubber
+import dev.soundwave.app.ui.displayAuthor
 import dev.soundwave.app.ui.state.ActiveModalSheet
 import dev.soundwave.app.ui.state.SoundWaveUiState
-import dev.soundwave.app.ui.theme.AccentOrange
-import dev.soundwave.app.ui.theme.AccentOrangeBright
+import dev.soundwave.app.ui.theme.Accent
+import dev.soundwave.app.ui.theme.AccentStrong
 import dev.soundwave.app.ui.theme.BgCanvas
 import dev.soundwave.app.ui.theme.BorderSubtle
 import dev.soundwave.app.ui.theme.MotionTokens
@@ -258,14 +261,15 @@ private fun PlayerArtwork(track: Track, split: Boolean) {
         )
     }
 
+    val canvas = BgCanvas
     Box(
         Modifier.fillMaxSize().drawWithCache {
             val shade = Brush.verticalGradient(
-                0f to Color.Black.copy(alpha = 0.78f),
+                0f to canvas.copy(alpha = 0.78f),
                 0.24f to Color.Transparent,
-                0.44f to Color.Black.copy(alpha = 0.07f),
-                0.67f to Color.Black.copy(alpha = 0.66f),
-                0.84f to Color.Black,
+                0.44f to canvas.copy(alpha = 0.07f),
+                0.67f to canvas.copy(alpha = 0.66f),
+                0.84f to canvas,
             )
             onDrawBehind { drawRect(shade) }
         },
@@ -287,7 +291,7 @@ private fun PlayerHeader(
         IconButton(onClick = onCollapse) {
             Icon(
                 imageVector = Icons.Rounded.KeyboardArrowDown,
-                contentDescription = "Свернуть плеер",
+                contentDescription = stringResource(R.string.collapse_player),
                 tint = TextPrimary,
                 modifier = Modifier.size(32.dp),
             )
@@ -304,7 +308,7 @@ private fun PlayerHeader(
             val speed = if (abs(playbackSpeed - 1f) > 0.02f) " · %.2f×".format(playbackSpeed) else ""
             Text(
                 text = if (track.isPreview) {
-                    "Фрагмент · ${formatDuration(track.durationMs)}$speed"
+                    stringResource(R.string.preview_duration, formatDuration(track.durationMs), speed)
                 } else {
                     "${track.audioFormat.shortBadge}$bpm$speed"
                 },
@@ -317,7 +321,7 @@ private fun PlayerHeader(
         IconButton(onClick = onInfo) {
             Icon(
                 imageVector = Icons.Rounded.MoreVert,
-                contentDescription = "Информация о треке",
+                contentDescription = stringResource(R.string.track_information),
                 tint = TextPrimary,
             )
         }
@@ -330,11 +334,11 @@ private fun PlayerHeader(
             color = TextPrimary,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.background(Color.Black).padding(horizontal = 6.dp, vertical = 3.dp),
+            modifier = Modifier.background(BgCanvas).padding(horizontal = 6.dp, vertical = 3.dp),
         )
         Row(
             modifier = Modifier
-                .clickable(enabled = track.artistId != null, onClickLabel = "Открыть артиста") {
+                .clickable(enabled = track.artistId != null, onClickLabel = stringResource(R.string.open_artist)) {
                     track.artistId?.let { id -> onOpenArtist(id, track.artist, track.artistHandle) }
                 }
                 .heightIn(min = 48.dp)
@@ -343,7 +347,7 @@ private fun PlayerHeader(
         ) {
             Row(
                 modifier = Modifier.weight(1f, fill = false)
-                    .background(Color.Black).padding(horizontal = 6.dp, vertical = 3.dp),
+                    .background(BgCanvas).padding(horizontal = 6.dp, vertical = 3.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -358,8 +362,8 @@ private fun PlayerHeader(
                 if (track.isVerifiedArtist) {
                     Icon(
                         imageVector = Icons.Rounded.CheckCircle,
-                        contentDescription = "Подтверждённый артист",
-                        tint = AccentOrange,
+                        contentDescription = stringResource(R.string.verified_artist),
+                        tint = Accent,
                         modifier = Modifier.size(15.dp),
                     )
                 }
@@ -373,7 +377,7 @@ private fun PlayerHeader(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.widthIn(max = 110.dp)
-                        .padding(start = 4.dp).background(Color.Black)
+                        .padding(start = 4.dp).background(BgCanvas)
                         .padding(horizontal = 6.dp, vertical = 5.dp),
                 )
             }
@@ -430,18 +434,18 @@ private fun PlayerControls(
         // Use the existing space around the icons for touch, keeping their centres fixed.
         if (!compact) Spacer(Modifier.height(2.dp))
         Row(Modifier.fillMaxWidth().height(if (compact) 56.dp else 80.dp)) {
-            TransportButton(onToggleShuffle, if (state.shuffleEnabled) "Включено" else "Выключено") {
+            TransportButton(onToggleShuffle, if (state.shuffleEnabled) stringResource(R.string.enabled) else stringResource(R.string.disabled)) {
                 Icon(
-                    Icons.Rounded.Shuffle, "Перемешать", Modifier.size(22.dp),
-                    tint = if (state.shuffleEnabled) AccentOrange else TextPrimary,
+                    Icons.Rounded.Shuffle, stringResource(R.string.shuffle), Modifier.size(22.dp),
+                    tint = if (state.shuffleEnabled) Accent else TextPrimary,
                 )
             }
             TransportButton(onSkipPrevious) {
-                Icon(Icons.Rounded.SkipPrevious, "Предыдущий трек", Modifier.size(32.dp), tint = TextPrimary)
+                Icon(Icons.Rounded.SkipPrevious, stringResource(R.string.previous_track), Modifier.size(32.dp), tint = TextPrimary)
             }
             TransportButton(onTogglePlayPause) {
                 Box(
-                    Modifier.size(if (compact) 48.dp else 60.dp).background(Color.White, CircleShape),
+                    Modifier.size(if (compact) 48.dp else 60.dp).background(TextPrimary, CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     AnimatedContent(
@@ -456,26 +460,26 @@ private fun PlayerControls(
                     ) { playing ->
                         Icon(
                             imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = if (playing) "Пауза" else "Воспроизвести",
-                            tint = Color.Black,
+                            contentDescription = if (playing) stringResource(R.string.pause) else stringResource(R.string.start_playback),
+                            tint = BgCanvas,
                             modifier = Modifier.size(34.dp),
                         )
                     }
                 }
             }
             TransportButton(onSkipNext) {
-                Icon(Icons.Rounded.SkipNext, "Следующий трек", Modifier.size(32.dp), tint = TextPrimary)
+                Icon(Icons.Rounded.SkipNext, stringResource(R.string.next_track), Modifier.size(32.dp), tint = TextPrimary)
             }
             val repeatState = when (state.repeatMode) {
-                RepeatMode.OFF -> "Выключен"
-                RepeatMode.ALL -> "Повтор очереди"
-                RepeatMode.ONE -> "Повтор трека"
+                RepeatMode.OFF -> stringResource(R.string.repeat_off)
+                RepeatMode.ALL -> stringResource(R.string.repeat_queue)
+                RepeatMode.ONE -> stringResource(R.string.repeat_track)
             }
             TransportButton(onCycleRepeat, repeatState) {
                 Icon(
                     if (state.repeatMode == RepeatMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-                    "Повтор", Modifier.size(22.dp),
-                    tint = if (state.repeatMode != RepeatMode.OFF) AccentOrange else TextPrimary,
+                    stringResource(R.string.repeat), Modifier.size(22.dp),
+                    tint = if (state.repeatMode != RepeatMode.OFF) Accent else TextPrimary,
                 )
             }
         }
@@ -488,7 +492,7 @@ private fun PlayerControls(
         ) {
             DockAction(
                 icon = if (track.isLiked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
-                label = if (track.isLiked) "Убрать лайк" else "Лайк",
+                label = if (track.isLiked) stringResource(R.string.unlike) else stringResource(R.string.like),
                 active = track.isLiked,
                 count = track.likesCount,
                 onClick = onToggleLike,
@@ -497,7 +501,7 @@ private fun PlayerControls(
             )
             DockAction(
                 icon = Icons.Outlined.ChatBubbleOutline,
-                label = "Комментарии",
+                label = stringResource(R.string.comments),
                 count = track.commentsCount.toLong(),
                 onClick = { onOpenSheet(ActiveModalSheet.COMMENTS) },
                 modifier = Modifier.weight(1.3f),
@@ -513,12 +517,12 @@ private fun PlayerControls(
                 DockAction(
                     icon = if (track.localPath != null) Icons.Rounded.OfflinePin else Icons.Rounded.SaveAlt,
                     label = when {
-                        isDownloading -> "Загрузка"
-                        track.localPath != null -> "Скачано"
-                        else -> "Скачать"
+                        isDownloading -> stringResource(R.string.loading)
+                        track.localPath != null -> stringResource(R.string.downloaded)
+                        else -> stringResource(R.string.download)
                     },
                     active = track.localPath != null || isDownloading,
-                    activeTint = if (isDownloading) AccentOrange else StatusOffline,
+                    activeTint = if (isDownloading) Accent else StatusOffline,
                     isBusy = isDownloading,
                     onClick = {
                         when {
@@ -532,7 +536,7 @@ private fun PlayerControls(
             }
             DockAction(
                 icon = Icons.AutoMirrored.Rounded.QueueMusic,
-                label = "Очередь",
+                label = stringResource(R.string.queue),
                 onClick = { onOpenSheet(ActiveModalSheet.QUEUE) },
                 modifier = Modifier.weight(1f),
             )
@@ -576,22 +580,22 @@ private fun LiveCommentTicker(
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
             .clip(RoundedCornerShape(6.dp))
-            .background(Color.Black.copy(alpha = 0.65f))
-            .clickable(onClickLabel = "Все комментарии", onClick = onClick)
+            .background(BgCanvas.copy(alpha = 0.65f))
+            .clickable(onClickLabel = stringResource(R.string.all_comments), onClick = onClick)
             .heightIn(min = 48.dp)
             .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         AvatarImage(
-            name = active.author,
+            name = active.displayAuthor(),
             avatarUrl = active.authorAvatarUrl,
             accent = active.avatarColor,
             textStyle = MaterialTheme.typography.labelSmall,
             modifier = Modifier.size(28.dp),
         )
         Text(
-            text = "${active.author}: ${active.body}",
+            text = "${active.displayAuthor()}: ${active.body}",
             style = MaterialTheme.typography.bodySmall,
             color = TextPrimary,
             maxLines = 1,
@@ -601,7 +605,7 @@ private fun LiveCommentTicker(
         Text(
             text = formatDuration(active.timestampMs),
             style = TabularTelemetryStyle,
-            color = AccentOrangeBright,
+            color = AccentStrong,
         )
     }
 }
@@ -614,7 +618,7 @@ private fun DockAction(
     modifier: Modifier = Modifier,
     active: Boolean = false,
     count: Long? = null,
-    activeTint: Color = AccentOrange,
+    activeTint: Color = Accent,
     isBusy: Boolean = false,
     iconModifier: Modifier = Modifier,
 ) {

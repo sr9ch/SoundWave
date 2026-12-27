@@ -35,14 +35,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.soundwave.app.R
 import dev.soundwave.app.domain.Track
 import dev.soundwave.app.domain.formatCompactCount
 import dev.soundwave.app.domain.formatDuration
-import dev.soundwave.app.ui.theme.AccentOrange
+import dev.soundwave.app.ui.theme.Accent
+import dev.soundwave.app.ui.theme.AccentOnArtwork
 import dev.soundwave.app.ui.theme.BorderSubtle
 import dev.soundwave.app.ui.theme.MotionTokens
 import dev.soundwave.app.ui.theme.StatusOffline
@@ -91,8 +92,8 @@ fun TrackRow(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Equalizer,
-                        contentDescription = "Играет",
-                        tint = AccentOrange,
+                        contentDescription = stringResource(R.string.playing_track),
+                        tint = AccentOnArtwork,
                         modifier = Modifier.size(22.dp),
                     )
                 }
@@ -106,7 +107,7 @@ fun TrackRow(
             Text(
                 text = track.title,
                 style = MaterialTheme.typography.titleMedium,
-                color = if (isCurrentTrack && isPlaying) AccentOrange else TextPrimary,
+                color = if (isCurrentTrack && isPlaying) Accent else TextPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -127,7 +128,7 @@ fun TrackRow(
                     Icon(
                         imageVector = Icons.Rounded.CheckCircle,
                         contentDescription = null,
-                        tint = AccentOrange,
+                        tint = Accent,
                         modifier = Modifier.size(12.dp),
                     )
                 }
@@ -139,17 +140,17 @@ fun TrackRow(
                 if (!track.isPreview && track.localPath != null) {
                     Icon(
                         imageVector = Icons.Rounded.OfflinePin,
-                        contentDescription = "Скачано",
+                        contentDescription = stringResource(R.string.downloaded),
                         tint = StatusOffline,
                         modifier = Modifier.size(12.dp),
                     )
                 }
-                val telemetryText = remember(track.isPreview, track.playsCount, track.durationMs) {
-                    val label = if (track.isPreview) "Фрагмент" else "▶ ${formatCompactCount(track.playsCount)}"
+                val label = if (track.isPreview) stringResource(R.string.preview) else "▶ ${formatCompactCount(track.playsCount)}"
+                val telemetryText = remember(label, track.durationMs) {
                     "$label · ${formatDuration(track.durationMs)}"
                 }
                 Text(
-                    text = if (track.isAvailable) telemetryText else track.restriction!!.label,
+                    text = if (track.isAvailable) telemetryText else stringResource(track.restriction!!.labelRes),
                     style = MaterialTheme.typography.bodySmall,
                     color = if (track.isPreview) TextSecondary else TextMuted,
                     maxLines = 1,
@@ -164,7 +165,7 @@ fun TrackRow(
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Outlined.PlaylistAdd,
-                    contentDescription = "Добавить следующим в очередь",
+                    contentDescription = stringResource(R.string.queue_next),
                     tint = TextSecondary,
                     modifier = Modifier.size(20.dp),
                 )
@@ -173,16 +174,12 @@ fun TrackRow(
 
         IconButton(
             onClick = onToggleLike,
-            modifier = Modifier
-                .size(48.dp)
-                .semantics {
-                    contentDescription = if (track.isLiked) "Убрать лайк" else "Лайкнуть трек"
-                },
+            modifier = Modifier.size(48.dp),
         ) {
             Icon(
                 imageVector = if (track.isLiked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
-                contentDescription = null,
-                tint = if (track.isLiked) AccentOrange else TextSecondary,
+                contentDescription = stringResource(if (track.isLiked) R.string.unlike else R.string.like_track),
+                tint = if (track.isLiked) Accent else TextSecondary,
                 modifier = Modifier
                     .likePopScale(track.isLiked)
                     .size(20.dp),
@@ -236,17 +233,17 @@ fun FilterPill(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val bg by animateColorAsState(
-        targetValue = if (selected) AccentOrange else SurfaceElevated,
+        targetValue = if (selected) Accent else SurfaceElevated,
         animationSpec = MotionTokens.easeOutTween(MotionTokens.DURATION_FAST_MS),
         label = "pill_bg",
     )
     val fg by animateColorAsState(
-        targetValue = if (selected) Color.Black else TextSecondary,
+        targetValue = if (selected) MaterialTheme.colorScheme.onPrimary else TextSecondary,
         animationSpec = MotionTokens.easeOutTween(MotionTokens.DURATION_FAST_MS),
         label = "pill_fg",
     )
     val borderColor by animateColorAsState(
-        targetValue = if (selected) AccentOrange else BorderSubtle,
+        targetValue = if (selected) Accent else BorderSubtle,
         animationSpec = MotionTokens.easeOutTween(MotionTokens.DURATION_FAST_MS),
         label = "pill_border",
     )

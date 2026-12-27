@@ -38,10 +38,17 @@ android {
     minSdk = 26
     targetSdk = 36
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-    versionCode = providers.gradleProperty("versionCode").map { it.toInt() }.getOrElse(18)
-    versionName = providers.gradleProperty("versionName").getOrElse("1.1.11")
+    versionCode = providers.gradleProperty("versionCode").map { it.toInt() }.getOrElse(19)
+    versionName = providers.gradleProperty("versionName").getOrElse("1.2.0")
     ndk {
       abiFilters += "arm64-v8a"
+    }
+  }
+
+  // Language is chosen inside SoundWave, independently of the device language.
+  bundle {
+    language {
+      enableSplit = false
     }
   }
 

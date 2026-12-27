@@ -9,12 +9,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,18 +32,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import dev.soundwave.app.R
 import dev.soundwave.app.domain.ArtistSummary
 import dev.soundwave.app.domain.Playlist
 import dev.soundwave.app.domain.Track
-import dev.soundwave.app.domain.formatTrackCount
 import dev.soundwave.app.ui.components.AvatarImage
 import dev.soundwave.app.ui.components.TrackRow
-import dev.soundwave.app.ui.theme.AccentOrange
+import dev.soundwave.app.ui.theme.Accent
 import dev.soundwave.app.ui.theme.BgCanvas
 import dev.soundwave.app.ui.theme.SurfaceHigh
 import dev.soundwave.app.ui.theme.TextPrimary
@@ -76,14 +78,15 @@ fun ArtistScreen(
         if (artist.handle.isNotBlank()) add(artist.handle)
         artist.city?.takeIf { it.isNotBlank() }?.let(::add)
     }.joinToString(" · ")
+    val resources = LocalResources.current
     val counts = buildList {
-        if (artist.followersLabel.isNotBlank()) add(formatCount(artist.followersLabel, "подписчик", "подписчика", "подписчиков"))
-        artist.followingsLabel?.let { add(formatCount(it, "подписка", "подписки", "подписок")) }
-        if (artist.trackCount > 0) add(formatTrackCount(artist.trackCount))
+        if (artist.followersLabel.isNotBlank()) add(resources.getQuantityString(R.plurals.followers, artist.followersLabel.toIntOrNull() ?: 0, artist.followersLabel))
+        artist.followingsLabel?.let { add(resources.getQuantityString(R.plurals.following, it.toIntOrNull() ?: 0, it)) }
+        if (artist.trackCount > 0) add(resources.getQuantityString(R.plurals.tracks, artist.trackCount, artist.trackCount))
     }.joinToString(" · ")
 
     CollectionPage(
-        type = "Артист",
+        type = stringResource(R.string.artist),
         name = artist.name,
         onBack = onBack,
         modifier = modifier,
@@ -103,8 +106,8 @@ fun ArtistScreen(
                     if (artist.isVerified) {
                         Icon(
                             imageVector = Icons.Rounded.CheckCircle,
-                            contentDescription = "Проверенный артист",
-                            tint = AccentOrange,
+                            contentDescription = stringResource(R.string.artist_verified),
+                            tint = Accent,
                             modifier = Modifier.padding(start = 6.dp).size(20.dp),
                         )
                     }
@@ -135,7 +138,7 @@ fun ArtistScreen(
                     }
                     if (onToggleArtistPlayback != null) {
                         CollectionPlayButton(
-                            contentDescription = if (isPlaying) "Приостановить трек артиста" else "Продолжить трек артиста",
+                            contentDescription = if (isPlaying) stringResource(R.string.pause_artist) else stringResource(R.string.resume_artist),
                             isPlaying = isPlaying,
                             onClick = onToggleArtistPlayback,
                         )
@@ -152,7 +155,7 @@ fun ArtistScreen(
 
         if (tracks.isNotEmpty()) {
             item(key = "artist_tracks_hdr", contentType = "section_header") {
-                ArtistSectionHeader("Треки", tracks.size)
+                ArtistSectionHeader(stringResource(R.string.tracks), tracks.size)
             }
             items(
                 items = tracks,
@@ -172,7 +175,7 @@ fun ArtistScreen(
 
         if (playlists.isNotEmpty()) {
             item(key = "artist_playlists_hdr", contentType = "section_header") {
-                ArtistSectionHeader("Плейлисты", playlists.size)
+                ArtistSectionHeader(stringResource(R.string.playlists), playlists.size)
             }
             items(
                 items = playlists,
@@ -190,7 +193,7 @@ fun ArtistScreen(
         if (!isLoading && tracks.isEmpty() && playlists.isEmpty()) {
             item(key = "artist_empty", contentType = "empty") {
                 Text(
-                    text = "Здесь пока нет доступных треков и плейлистов",
+                    text = stringResource(R.string.no_artist_tracks),
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary,
                     modifier = Modifier.padding(16.dp),
@@ -212,7 +215,7 @@ internal fun ArtistHeaderImage(artist: ArtistSummary, edgeToEdge: Boolean = fals
             artist.bannerUrl?.let { banner ->
                 AsyncImage(
                     model = banner,
-                    contentDescription = "Баннер профиля",
+                    contentDescription = stringResource(R.string.profile_banner),
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.matchParentSize(),
                 )
@@ -228,17 +231,6 @@ internal fun ArtistHeaderImage(artist: ArtistSummary, edgeToEdge: Boolean = fals
                 .size(if (edgeToEdge) 128.dp else 112.dp).background(BgCanvas, CircleShape),
         )
     }
-}
-
-internal fun formatCount(label: String, one: String, few: String, many: String): String {
-    val count = label.toIntOrNull()
-    val word = when {
-        count == null || count % 100 in 11..19 -> many
-        count % 10 == 1 -> one
-        count % 10 in 2..4 -> few
-        else -> many
-    }
-    return "$label $word"
 }
 
 @Composable
@@ -258,7 +250,7 @@ private fun FollowButton(following: Boolean, onClick: () -> Unit) {
             Spacer(Modifier.size(6.dp))
         }
         Text(
-            text = if (following) "Вы подписаны" else "Подписаться",
+            text = if (following) stringResource(R.string.is_following) else stringResource(R.string.follow),
             style = MaterialTheme.typography.titleMedium,
         )
     }

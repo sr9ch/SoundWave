@@ -57,12 +57,15 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.soundwave.app.R
 import dev.soundwave.app.domain.FeedFilter
 import dev.soundwave.app.domain.FeedItem
 import dev.soundwave.app.domain.Track
@@ -74,10 +77,11 @@ import dev.soundwave.app.ui.components.MiniWaveformPreview
 import dev.soundwave.app.ui.components.PrimaryButton
 import dev.soundwave.app.ui.components.SecondaryButton
 import dev.soundwave.app.ui.state.SoundWaveUiState
-import dev.soundwave.app.ui.theme.AccentOrange
+import dev.soundwave.app.ui.theme.AccentOnArtwork
 import dev.soundwave.app.ui.theme.BorderSubtle
 import dev.soundwave.app.ui.theme.TextPrimary
 import dev.soundwave.app.ui.theme.TextSecondary
+import dev.soundwave.app.ui.timeAgo
 
 private val FeedShape = RoundedCornerShape(16.dp)
 private val FeedScrim = Brush.verticalGradient(
@@ -219,7 +223,7 @@ private fun FeedFilters(selected: FeedFilter, onSelectFilter: (FeedFilter) -> Un
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = filter.label,
+                    text = stringResource(filter.labelRes),
                     color = Color.White.copy(alpha = if (active) 1f else 0.8f),
                     fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                     style = MaterialTheme.typography.bodyMedium,
@@ -257,16 +261,16 @@ private fun EmptyFeed(
             return@Column
         }
         Text(
-            text = if (showLogin || !filtered) "Лента подписок" else "По этому фильтру пока пусто",
+            text = if (showLogin || !filtered) stringResource(R.string.following_feed) else stringResource(R.string.empty_filter),
             style = MaterialTheme.typography.headlineMedium,
             color = TextPrimary,
             textAlign = TextAlign.Center,
         )
         Text(
             text = when {
-                showLogin -> "Войди в SoundCloud, чтобы видеть новые треки и репосты любимых артистов."
-                filtered -> "Выбери другой фильтр, чтобы посмотреть остальные треки."
-                else -> "Подпишись на артистов, чтобы их свежие треки появлялись здесь."
+                showLogin -> stringResource(R.string.feed_login_hint)
+                filtered -> stringResource(R.string.filter_hint)
+                else -> stringResource(R.string.feed_follow_hint)
             },
             modifier = Modifier.padding(top = 8.dp, bottom = 20.dp),
             style = MaterialTheme.typography.bodyMedium,
@@ -274,9 +278,9 @@ private fun EmptyFeed(
             textAlign = TextAlign.Center,
         )
         if (showLogin) {
-            PrimaryButton(text = "Войти в SoundCloud", onClick = onLoginClick)
+            PrimaryButton(text = stringResource(R.string.sign_in_soundcloud), onClick = onLoginClick)
         } else if (filtered) {
-            SecondaryButton(text = "Сбросить фильтр", onClick = { onSelectFilter(FeedFilter.ALL) })
+            SecondaryButton(text = stringResource(R.string.reset_filter), onClick = { onSelectFilter(FeedFilter.ALL) })
         }
     }
 }
@@ -295,7 +299,7 @@ private fun FeedTrackCard(
     onArtistClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val playLabel = if (isPlaying) "Пауза" else "Играть"
+    val playLabel = if (isPlaying) stringResource(R.string.pause) else stringResource(R.string.play)
     Box(
         modifier = modifier
             .clip(FeedShape)
@@ -325,16 +329,16 @@ private fun FeedTrackCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                if (!item.repostedBy.isNullOrBlank()) {
+                if (item.repostedBy != null) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
                             imageVector = Icons.Rounded.Repeat,
-                            contentDescription = "Репост",
+                            contentDescription = stringResource(R.string.repost),
                             tint = Color.White,
                             modifier = Modifier.size(16.dp),
                         )
                         Text(
-                            text = item.repostedBy,
+                            text = item.repostedBy.ifBlank { stringResource(R.string.repost) },
                             modifier = Modifier.padding(start = 6.dp),
                             color = Color.White,
                             style = MaterialTheme.typography.labelMedium,
@@ -366,7 +370,7 @@ private fun FeedTrackCard(
                         .heightIn(min = 48.dp)
                         .clickable(
                             enabled = track.artistId != null,
-                            onClickLabel = "Открыть профиль",
+                            onClickLabel = stringResource(R.string.open_profile),
                             onClick = onArtistClick,
                         ),
                     verticalAlignment = Alignment.CenterVertically,
@@ -389,7 +393,7 @@ private fun FeedTrackCard(
                     if (track.isVerifiedArtist) {
                         Icon(
                             imageVector = Icons.Rounded.CheckCircle,
-                            contentDescription = "Проверенный артист",
+                            contentDescription = stringResource(R.string.artist_verified),
                             tint = Color.White,
                             modifier = Modifier.size(16.dp),
                         )
@@ -398,14 +402,15 @@ private fun FeedTrackCard(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
                         imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = "Прослушивания",
+                        contentDescription = stringResource(R.string.plays),
                         tint = Color.White,
                         modifier = Modifier.size(14.dp),
                     )
+                    val resources = LocalResources.current
                     Text(
                         text = buildList {
                             add(formatCompactCount(track.playsCount))
-                            if (item.postedAgo.isNotBlank()) add(item.postedAgo)
+                            add(resources.timeAgo(item.postedAt))
                             if (track.genre.isNotBlank()) add("#${track.genre}")
                         }.joinToString(" · "),
                         style = MaterialTheme.typography.bodySmall,
@@ -437,27 +442,27 @@ private fun FeedTrackCard(
                 FeedAction(
                     icon = if (track.isLiked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
                     label = formatCompactCount(track.likesCount),
-                    description = if (track.isLiked) "Убрать из понравившихся" else "Нравится",
+                    description = if (track.isLiked) stringResource(R.string.remove_liked) else stringResource(R.string.like_action),
                     active = track.isLiked,
                     onClick = onToggleLike,
                 )
                 FeedAction(
                     icon = Icons.Outlined.ChatBubbleOutline,
                     label = formatCompactCount(track.commentsCount.toLong()),
-                    description = "Комментарии",
+                    description = stringResource(R.string.comments),
                     onClick = onOpenComments,
                 )
                 FeedAction(
                     icon = Icons.Rounded.Repeat,
-                    label = "Репост",
-                    description = if (track.isReposted) "Отменить репост" else "Сделать репост",
+                    label = stringResource(R.string.repost),
+                    description = if (track.isReposted) stringResource(R.string.undo_repost) else stringResource(R.string.repost_track),
                     active = track.isReposted,
                     onClick = onToggleRepost,
                 )
                 FeedAction(
                     icon = Icons.AutoMirrored.Outlined.PlaylistAdd,
-                    label = "Далее",
-                    description = "Слушать следующим",
+                    label = stringResource(R.string.up_next),
+                    description = stringResource(R.string.play_next),
                     onClick = onQueueNext,
                 )
                 IconButton(
@@ -499,7 +504,7 @@ private fun FeedAction(
         Icon(
             imageVector = icon,
             contentDescription = description,
-            tint = if (active) AccentOrange else Color.White,
+            tint = if (active) AccentOnArtwork else Color.White,
             modifier = Modifier.size(25.dp),
         )
         Text(

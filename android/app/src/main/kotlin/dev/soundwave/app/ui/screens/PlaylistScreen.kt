@@ -38,15 +38,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.soundwave.app.R
 import dev.soundwave.app.domain.Playlist
 import dev.soundwave.app.domain.formatDuration
-import dev.soundwave.app.domain.formatTrackCount
 import dev.soundwave.app.ui.components.ArtworkTile
 import dev.soundwave.app.ui.components.TrackRow
+import dev.soundwave.app.ui.displaySubtitle
 import dev.soundwave.app.ui.theme.BgCanvas
 import dev.soundwave.app.ui.theme.TextPrimary
 import dev.soundwave.app.ui.theme.TextSecondary
@@ -71,22 +74,24 @@ fun PlaylistScreen(
     val totalDurationMs = remember(tracks) { tracks.sumOf { it.durationMs } }
     val coverUrl = playlist.artworkUrl ?: tracks.firstOrNull { !it.artworkUrl.isNullOrBlank() }?.artworkUrl
     val count = maxOf(tracks.size, playlist.trackIds.size)
+    val resources = LocalResources.current
+    val subtitle = playlist.displaySubtitle()
     val metadata = buildList {
         when {
             previewCount > 0 -> {
                 if (fullCount == 0) {
-                    add(formatTrackCount(previewCount))
-                    add(if (previewCount == 1) "Только фрагмент" else "Только фрагменты")
+                    add(resources.getQuantityString(R.plurals.tracks, previewCount, previewCount))
+                    add(if (previewCount == 1) resources.getString(R.string.preview_only) else resources.getString(R.string.previews_only))
                 } else {
-                    add("${formatTrackCount(fullCount)} целиком")
-                    add(formatPreviewCount(previewCount))
+                    add(resources.getQuantityString(R.plurals.full_tracks, fullCount, fullCount))
+                    add(resources.getQuantityString(R.plurals.previews, previewCount, previewCount))
                 }
-                if (playlist.unavailableTrackCount > 0) add("Недоступно ещё ${playlist.unavailableTrackCount}")
+                if (playlist.unavailableTrackCount > 0) add(resources.getString(R.string.unavailable_count, playlist.unavailableTrackCount))
             }
             !playlist.isPartial && playlist.unavailableTrackCount > 0 ->
-                add("Доступно: $count из ${count + playlist.unavailableTrackCount}")
-            !playlist.isPartial && count > 0 -> add(formatTrackCount(count))
-            playlist.subtitle.isNotBlank() -> add(playlist.subtitle)
+                add(resources.getString(R.string.available_count, count, count + playlist.unavailableTrackCount))
+            !playlist.isPartial && count > 0 -> add(resources.getQuantityString(R.plurals.tracks, count, count))
+            subtitle.isNotBlank() -> add(subtitle)
         }
         if (previewCount == 0 && !playlist.isPartial && totalDurationMs > 0L && count == tracks.size) {
             add(formatDuration(totalDurationMs))
@@ -94,7 +99,7 @@ fun PlaylistScreen(
     }.joinToString(" · ")
 
     CollectionPage(
-        type = if (playlist.isStation) "Станция" else "Плейлист",
+        type = if (playlist.isStation) stringResource(R.string.station) else stringResource(R.string.playlist),
         name = playlist.title,
         onBack = onBack,
         modifier = modifier,
@@ -155,12 +160,12 @@ fun PlaylistScreen(
                         Spacer(Modifier.size(12.dp))
                         CollectionPlayButton(
                             contentDescription = when {
-                                onTogglePlaylistPlayback != null && isPlaying -> "Приостановить трек плейлиста"
-                                onTogglePlaylistPlayback != null -> "Продолжить трек плейлиста"
-                                previewCount == 0 -> "Слушать"
-                                fullCount > 0 -> "Слушать только полные треки"
-                                previewCount == 1 -> "Слушать фрагмент"
-                                else -> "Слушать фрагменты"
+                                onTogglePlaylistPlayback != null && isPlaying -> stringResource(R.string.pause_playlist)
+                                onTogglePlaylistPlayback != null -> stringResource(R.string.resume_playlist)
+                                previewCount == 0 -> stringResource(R.string.listen)
+                                fullCount > 0 -> stringResource(R.string.play_full)
+                                previewCount == 1 -> stringResource(R.string.play_preview)
+                                else -> stringResource(R.string.play_previews)
                             },
                             isPlaying = onTogglePlaylistPlayback != null && isPlaying,
                             onClick = onTogglePlaylistPlayback ?: onPlayAll,
@@ -175,7 +180,7 @@ fun PlaylistScreen(
         } else if (tracks.isEmpty()) {
             item {
                 Text(
-                    text = "В этом плейлисте пока нет доступных треков",
+                    text = stringResource(R.string.empty_playlist),
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary,
                     modifier = Modifier.padding(16.dp),
@@ -207,16 +212,6 @@ fun PlaylistScreen(
     }
 }
 
-private fun formatPreviewCount(count: Int): String {
-    val word = when {
-        count % 100 in 11..14 -> "фрагментов"
-        count % 10 == 1 -> "фрагмент"
-        count % 10 in 2..4 -> "фрагмента"
-        else -> "фрагментов"
-    }
-    return "$count $word"
-}
-
 /** Shared full-screen navigation and scroll treatment for artists and playlists. */
 @Composable
 internal fun CollectionPage(
@@ -241,7 +236,7 @@ internal fun CollectionPage(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Назад", tint = TextPrimary)
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.back), tint = TextPrimary)
             }
             Text(
                 text = if (showName) name else type,
@@ -263,7 +258,7 @@ internal fun CollectionPage(
 
 @Composable
 internal fun CollectionPlayButton(
-    contentDescription: String = "Слушать",
+    contentDescription: String = stringResource(R.string.listen),
     isPlaying: Boolean = false,
     modifier: Modifier = Modifier.size(52.dp),
     onClick: () -> Unit,
@@ -275,7 +270,7 @@ internal fun CollectionPlayButton(
         Icon(
             imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
             contentDescription = contentDescription,
-            tint = Color.Black,
+            tint = BgCanvas,
             modifier = Modifier.size(32.dp),
         )
     }

@@ -5,13 +5,14 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
-import androidx.media3.common.PlaybackException
 import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSourceBitmapLoader
@@ -34,6 +35,8 @@ import dev.soundwave.app.MainActivity
 import dev.soundwave.app.R
 import dev.soundwave.app.data.playback.AudioDspController
 import dev.soundwave.app.data.playback.ReplayGainProcessor
+import dev.soundwave.app.ui.state.AppearanceSettings
+import dev.soundwave.app.ui.state.UI_PREFS
 
 /**
  * Owns playback for the whole process lifetime.
@@ -51,8 +54,18 @@ class PlaybackService : MediaSessionService() {
     private var exoPlayer: ExoPlayer? = null
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    private val preferences by lazy { getSharedPreferences(UI_PREFS, MODE_PRIVATE) }
+    private val localizedResources get() = AppearanceSettings.load(this).language.resources(this)
+    private val languageListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == AppearanceSettings.LANGUAGE) {
+            createChannel()
+            mediaSession?.let { updateLikeButton(it, PlaybackCommandBridge.lastKnownLiked) }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
+        preferences.registerOnSharedPreferenceChangeListener(languageListener)
         createChannel()
 
         val replayGainProcessor = ReplayGainProcessor()
@@ -200,7 +213,7 @@ class PlaybackService : MediaSessionService() {
 
     private fun updateLikeButton(session: MediaSession, isLiked: Boolean) {
         val icon = if (isLiked) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED
-        val label = if (isLiked) "Убрать лайк" else "Лайк"
+        val label = localizedResources.getString(if (isLiked) R.string.unlike else R.string.like)
         val button = CommandButton.Builder(icon)
             .setSessionCommand(SessionCommand(PlaybackCommandBridge.ACTION_TOGGLE_LIKE, Bundle.EMPTY))
             .setDisplayName(label)
@@ -212,6 +225,7 @@ class PlaybackService : MediaSessionService() {
         mediaSession
 
     override fun onDestroy() {
+        preferences.unregisterOnSharedPreferenceChangeListener(languageListener)
         PlaybackCommandBridge.onLikeStateChanged = null
         mainHandler.removeCallbacksAndMessages(null)
         mediaSession?.release()
@@ -224,12 +238,13 @@ class PlaybackService : MediaSessionService() {
 
     private fun createChannel() {
         val manager = getSystemService(NotificationManager::class.java)
+        val labels = localizedResources
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "Воспроизведение",
+            labels.getString(R.string.playback),
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = "Плеер SoundWave: обложка, трек и управление воспроизведением"
+            description = labels.getString(R.string.channel_description)
             setShowBadge(false)
         }
         manager.createNotificationChannel(channel)

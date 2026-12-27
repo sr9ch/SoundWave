@@ -21,11 +21,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.soundwave.app.R
 import dev.soundwave.app.domain.ArtistSummary
 import dev.soundwave.app.domain.ProfileConnections
 import dev.soundwave.app.domain.Track
@@ -52,6 +55,7 @@ internal fun MyProfileScreen(
     onQueueNext: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val resources = LocalResources.current
     val list = rememberLazyListState()
     val collapseAt = with(LocalDensity.current) { 140.dp.roundToPx() - WindowInsets.statusBars.getTop(this) - 56.dp.roundToPx() }
     val collapsed by remember(list, collapseAt) {
@@ -70,8 +74,8 @@ internal fun MyProfileScreen(
         state.cloudLikeIds.orEmpty().mapNotNull(state.tracksById::get)
     }
     val loading = state.isArtistLoading || state.playlistLibraryState == PlaylistLibraryState.LOADING
-    val error = state.playlistLibraryState.errorMessage
-        ?: if (state.profilePostsFailed) "Не удалось загрузить публикации SoundCloud." else null
+    val error = state.playlistLibraryState.errorMessage?.let { stringResource(it) }
+        ?: if (state.profilePostsFailed) stringResource(R.string.posts_failed) else null
     val current = state.currentTrackId
     val started = state.isPlaying || state.positionMs > 0 || state.historyTrackIds.firstOrNull() == current
     val controlsCurrent = current != null && started && (current in state.profileRepostIds ||
@@ -97,20 +101,20 @@ internal fun MyProfileScreen(
                 ) {
                     if (edit != null) {
                         IconButton(onClick = edit) {
-                            Icon(Icons.Outlined.Edit, "Редактировать профиль в SoundCloud", tint = TextSecondary)
+                            Icon(Icons.Outlined.Edit, stringResource(R.string.edit_profile), tint = TextSecondary)
                         }
                     }
                     Spacer(Modifier.weight(1f))
                     if (canPlay || controlsCurrent) {
                         IconButton(onClick = { onPlayProfile(true) }, enabled = canPlay) {
-                            Icon(Icons.Rounded.Shuffle, "Перемешать треки профиля",
-                                tint = if (controlsCurrent && state.shuffleEnabled) AccentOrange else TextSecondary)
+                            Icon(Icons.Rounded.Shuffle, stringResource(R.string.shuffle_profile),
+                                tint = if (controlsCurrent && state.shuffleEnabled) Accent else TextSecondary)
                         }
                         Spacer(Modifier.width(10.dp))
                         val playing = controlsCurrent && state.isPlaying
                         CollectionPlayButton(
                             modifier = Modifier.size(48.dp),
-                            contentDescription = if (playing) "Приостановить профиль" else "Слушать профиль",
+                            contentDescription = if (playing) stringResource(R.string.pause_profile) else stringResource(R.string.play_profile),
                             isPlaying = playing,
                         ) {
                             if (controlsCurrent) onTogglePlayPause() else onPlayProfile(false)
@@ -121,7 +125,7 @@ internal fun MyProfileScreen(
             if (error != null) item("error") {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(error, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
-                    PrimaryButton(text = "Повторить", onClick = onRefresh)
+                    PrimaryButton(text = stringResource(R.string.retry), onClick = onRefresh)
                 }
             }
             if (loading) item("loading") { CollectionLoading() }
@@ -133,16 +137,16 @@ internal fun MyProfileScreen(
                         onPlay = { onPlayTrack(it, ids) }, onToggleLike, onToggleRepost, onQueueNext)
                 }
             }
-            section("Треки", uploads)
+            section(resources.getString(R.string.tracks), uploads)
             if (playlists.isNotEmpty()) item("playlists") {
-                PlaylistShelf("Плейлисты", playlists, onOpenPlaylist, ownerName = artist.name)
+                PlaylistShelf(stringResource(R.string.playlists), playlists, onOpenPlaylist, ownerName = artist.name)
             }
-            section("Репосты", reposts)
-            section("Лайки", likes)
+            section(resources.getString(R.string.reposts), reposts)
+            section(resources.getString(R.string.likes), likes)
             artist.description?.let { bio ->
                 item("bio") {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("О себе", style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
+                        Text(stringResource(R.string.about_me), style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
                         Text(bio, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
                     }
                 }
@@ -150,7 +154,7 @@ internal fun MyProfileScreen(
             if (!loading && !state.isLoadingLikes && error == null && uploads.isEmpty() && playlists.isEmpty() &&
                 reposts.isEmpty() && likes.isEmpty()
             ) item("empty") {
-                Text("Здесь пока нет публикаций", Modifier.padding(16.dp), color = TextSecondary)
+                Text(stringResource(R.string.no_posts), Modifier.padding(16.dp), color = TextSecondary)
             }
         }
         ProfileToolbar(artist, collapsed, onBack, onRefresh)
@@ -170,7 +174,7 @@ private fun ProfileDetails(artist: ArtistSummary, onConnection: (ProfileConnecti
             Text(artist.name, Modifier.weight(1f, fill = false).semantics { heading() },
                 style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
             if (artist.isVerified) {
-                Icon(Icons.Rounded.CheckCircle, "Проверенный аккаунт", Modifier.padding(start = 6.dp).size(18.dp), tint = AccentOrange)
+                Icon(Icons.Rounded.CheckCircle, stringResource(R.string.verified_account), Modifier.padding(start = 6.dp).size(18.dp), tint = Accent)
             }
         }
         val location = listOfNotNull(artist.city, artist.country).distinct().joinToString(", ")
@@ -181,13 +185,13 @@ private fun ProfileDetails(artist: ArtistSummary, onConnection: (ProfileConnecti
             val followers = artist.followersLabel.takeIf { it.isNotBlank() }
             val following = artist.followingsLabel
             if (followers != null) {
-                Text(formatCount(followers, "подписчик", "подписчика", "подписчиков"),
+                Text(LocalResources.current.getQuantityString(R.plurals.followers, followers.toIntOrNull() ?: 0, followers),
                     Modifier.clickable { onConnection(ProfileConnections.FOLLOWERS) }.padding(vertical = 12.dp),
                     style = MaterialTheme.typography.bodySmall, color = TextSecondary)
             }
             if (followers != null && following != null) Text(" · ", color = TextSecondary)
             if (following != null) {
-                Text(formatCount(following, "подписка", "подписки", "подписок"),
+                Text(LocalResources.current.getQuantityString(R.plurals.following, following.toIntOrNull() ?: 0, following),
                     Modifier.clickable { onConnection(ProfileConnections.FOLLOWING) }.padding(vertical = 12.dp),
                     style = MaterialTheme.typography.bodySmall, color = TextSecondary)
             }
@@ -211,7 +215,7 @@ private fun ProfileTrackSection(
     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 20.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
         if (tracks.size > 3) {
-            Text("Смотреть все", Modifier.clip(CircleShape).background(SurfaceHigh).clickable { showAll = true }
+            Text(stringResource(R.string.see_all), Modifier.clip(CircleShape).background(SurfaceHigh).clickable { showAll = true }
                 .padding(horizontal = 12.dp, vertical = 7.dp), style = MaterialTheme.typography.labelMedium, color = TextPrimary)
         }
     }
@@ -225,22 +229,22 @@ private fun ProfileTrackSection(
                 Text(track.artist, style = MaterialTheme.typography.bodySmall, color = TextSecondary,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(track.title, style = MaterialTheme.typography.titleSmall,
-                    color = if (track.id == current && playing) AccentOrange else TextPrimary,
+                    color = if (track.id == current && playing) Accent else TextPrimary,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val notice = if (!track.isAvailable) track.restriction?.label else if (track.isPreview) "Фрагмент" else null
+                val notice = if (!track.isAvailable) track.restriction?.let { stringResource(it.labelRes) } else if (track.isPreview) stringResource(R.string.preview) else null
                 if (notice != null) Text(notice, style = MaterialTheme.typography.bodySmall, color = TextMuted)
             }
             Box {
                 IconButton(onClick = { menu = true }) {
-                    Icon(Icons.Rounded.MoreVert, "Действия с треком ${track.title}", tint = TextPrimary)
+                    Icon(Icons.Rounded.MoreVert, stringResource(R.string.track_actions, track.title), tint = TextPrimary)
                 }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    DropdownMenuItem(text = { Text(if (track.isLiked) "Убрать лайк" else "Лайкнуть трек") },
+                    DropdownMenuItem(text = { Text(if (track.isLiked) stringResource(R.string.unlike) else stringResource(R.string.like_track)) },
                         onClick = { menu = false; onLike(track.id) })
-                    DropdownMenuItem(text = { Text(if (track.isReposted) "Отменить репост" else "Сделать репост") },
+                    DropdownMenuItem(text = { Text(if (track.isReposted) stringResource(R.string.undo_repost) else stringResource(R.string.repost_track)) },
                         onClick = { menu = false; onRepost(track.id) })
                     if (track.isAvailable && !track.isPreview) {
-                        DropdownMenuItem(text = { Text("Слушать следующим") }, onClick = { menu = false; onQueue(track.id) })
+                        DropdownMenuItem(text = { Text(stringResource(R.string.play_next)) }, onClick = { menu = false; onQueue(track.id) })
                     }
                 }
             }

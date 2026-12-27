@@ -20,13 +20,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Sort
-import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.Settings
-import dev.soundwave.app.ui.components.CreatePlaylistDialog
-import androidx.compose.material3.Icon
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -39,6 +38,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -46,18 +48,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.soundwave.app.BuildConfig
+import dev.soundwave.app.R
 import dev.soundwave.app.domain.LibrarySection
 import dev.soundwave.app.domain.LibrarySort
-import dev.soundwave.app.domain.formatTrackCount
+import dev.soundwave.app.ui.components.CreatePlaylistDialog
 import dev.soundwave.app.ui.components.HeaderActionButton
-import dev.soundwave.app.ui.components.PrimaryButton
 import dev.soundwave.app.ui.components.IconActionButton
+import dev.soundwave.app.ui.components.PrimaryButton
 import dev.soundwave.app.ui.components.SecondaryButton
 import dev.soundwave.app.ui.components.SectionHeader
 import dev.soundwave.app.ui.components.TrackRow
 import dev.soundwave.app.ui.state.PlaylistLibraryState
 import dev.soundwave.app.ui.state.SoundWaveUiState
-import dev.soundwave.app.ui.theme.AccentOrange
+import dev.soundwave.app.ui.theme.Accent
 import dev.soundwave.app.ui.theme.SurfaceElevated
 import dev.soundwave.app.ui.theme.TabularTelemetryStyle
 import dev.soundwave.app.ui.theme.TextPrimary
@@ -127,7 +130,7 @@ fun LibraryScreen(
             if (inSection) {
                 IconActionButton(
                     icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "Назад в библиотеку",
+                    contentDescription = stringResource(R.string.back_library),
                     onClick = onCloseSection,
                     modifier = Modifier.size(48.dp),
                     iconSize = 24.dp,
@@ -137,7 +140,7 @@ fun LibraryScreen(
                 Box {
                     IconActionButton(
                         icon = Icons.Outlined.AccountCircle,
-                        contentDescription = state.accountName?.let { "Аккаунт $it" } ?: "Войти в SoundCloud",
+                        contentDescription = state.accountName?.let { stringResource(R.string.account_name, it) } ?: stringResource(R.string.sign_in_soundcloud),
                         onClick = {
                             if (state.accountName == null) onLoginClick()
                             else accountMenuExpanded = true
@@ -151,14 +154,14 @@ fun LibraryScreen(
                         containerColor = SurfaceElevated,
                     ) {
                         DropdownMenuItem(
-                            text = { Text("Мой профиль · @${state.accountName.orEmpty()}", color = TextPrimary) },
+                            text = { Text(stringResource(R.string.profile_handle, state.accountName.orEmpty()), color = TextPrimary) },
                             onClick = {
                                 accountMenuExpanded = false
                                 onOpenProfile()
                             },
                         )
                         DropdownMenuItem(
-                            text = { Text("Выйти из аккаунта", color = TextPrimary) },
+                            text = { Text(stringResource(R.string.sign_out), color = TextPrimary) },
                             onClick = {
                                 accountMenuExpanded = false
                                 onLogout()
@@ -168,7 +171,7 @@ fun LibraryScreen(
                 }
             }
             Text(
-                text = if (inSection) state.librarySection.displayTitle else "Библиотека",
+                text = if (inSection) state.librarySection.displayTitle else stringResource(R.string.library),
                 style = MaterialTheme.typography.titleLarge,
                 color = TextPrimary,
                 maxLines = 1,
@@ -178,14 +181,14 @@ fun LibraryScreen(
             if (!inSection) {
                 IconActionButton(
                     icon = Icons.Outlined.FileUpload,
-                    contentDescription = "Резервная копия",
+                    contentDescription = stringResource(R.string.backup),
                     onClick = onOpenExportBackup,
                     modifier = Modifier.size(48.dp),
                     iconSize = 24.dp,
                 )
                 IconActionButton(
                     icon = Icons.Outlined.Settings,
-                    contentDescription = "Настройки",
+                    contentDescription = stringResource(R.string.settings),
                     onClick = onOpenSettings,
                     iconSize = 24.dp,
                 )
@@ -216,14 +219,14 @@ fun LibraryScreen(
                     )
                 }
                 item(key = "lib_updates") {
-                    LibraryRow(title = "Обновления", value = BuildConfig.VERSION_NAME, onClick = onCheckUpdates)
+                    LibraryRow(title = stringResource(R.string.updates), value = BuildConfig.VERSION_NAME, onClick = onCheckUpdates)
                 }
                 item(key = "lib_recents") {
                     Spacer(Modifier.height(20.dp))
-                    SectionHeader(title = "Недавнее")
+                    SectionHeader(title = stringResource(R.string.recent))
                     if (history.isEmpty()) {
                         Text(
-                            text = "Здесь появятся треки, которые ты недавно слушал.",
+                            text = stringResource(R.string.recent_hint),
                             style = MaterialTheme.typography.bodyMedium,
                             color = TextSecondary,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -247,8 +250,8 @@ fun LibraryScreen(
                 LibrarySection.PLAYLISTS -> {
                     item(key = "lib_pl_hdr", contentType = "section_header") {
                         SectionHeader(
-                            title = "Плейлисты и станции",
-                            actionLabel = "+ Новый",
+                            title = stringResource(R.string.playlists_stations),
+                            actionLabel = stringResource(R.string.add_new),
                             onActionClick = {
                                 showCreatePlaylist = true
                             },
@@ -265,10 +268,10 @@ fun LibraryScreen(
                             ) {
                                 Text(
                                     text = when {
-                                        error != null -> error
-                                        state.playlistLibraryState == PlaylistLibraryState.LOADING -> "Загружаем плейлисты…"
-                                        state.accountName == null -> "Плейлисты появятся после входа в аккаунт."
-                                        else -> "У тебя пока нет плейлистов — создай первый кнопкой «+ Новый»."
+                                        error != null -> stringResource(error)
+                                        state.playlistLibraryState == PlaylistLibraryState.LOADING -> stringResource(R.string.loading_playlists)
+                                        state.accountName == null -> stringResource(R.string.sign_in_playlists)
+                                        else -> stringResource(R.string.create_first)
                                     },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = TextSecondary,
@@ -276,10 +279,10 @@ fun LibraryScreen(
                                 )
                                 if (error != null) {
                                     Spacer(modifier = Modifier.height(14.dp))
-                                    PrimaryButton(text = "Повторить", onClick = onRefresh)
+                                    PrimaryButton(text = stringResource(R.string.retry), onClick = onRefresh)
                                 } else if (state.accountName == null && state.playlistLibraryState == PlaylistLibraryState.READY) {
                                     Spacer(modifier = Modifier.height(14.dp))
-                                    PrimaryButton(text = "Войти в SoundCloud", onClick = onLoginClick)
+                                    PrimaryButton(text = stringResource(R.string.sign_in_soundcloud), onClick = onLoginClick)
                                 }
                             }
                         }
@@ -299,7 +302,7 @@ fun LibraryScreen(
 
                 LibrarySection.FOLLOWING -> {
                     item(key = "lib_ar_hdr", contentType = "section_header") {
-                        SectionHeader(title = "Твои подписки")
+                        SectionHeader(title = stringResource(R.string.your_following))
                     }
                     if (following.isEmpty()) {
                         item(key = "lib_ar_empty", contentType = "empty") {
@@ -310,7 +313,7 @@ fun LibraryScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
                                 Text(
-                                    text = "Подпишись на артиста на его странице — он появится здесь.",
+                                    text = stringResource(R.string.follow_hint),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = TextSecondary,
                                     textAlign = TextAlign.Center,
@@ -329,7 +332,7 @@ fun LibraryScreen(
                         )
                     }
                     if (otherArtists.isNotEmpty()) {
-                        item(key = "lib_discover") { SectionHeader(title = "Другие артисты") }
+                        item(key = "lib_discover") { SectionHeader(title = stringResource(R.string.other_artists)) }
                         items(otherArtists, key = { "lib_ar_${it.id}" }) { artist ->
                             ArtistRow(artist = artist, onClick = { onSelectArtist(artist.id) })
                         }
@@ -340,7 +343,7 @@ fun LibraryScreen(
                     if (state.librarySection == LibrarySection.DOWNLOADED && state.downloads.isNotEmpty()) {
                         item(key = "lib_export_dl", contentType = "action") {
                             SecondaryButton(
-                                text = "Экспортировать в Music/SoundWave",
+                                text = stringResource(R.string.export_music),
                                 onClick = onExportDownloads,
                                 icon = Icons.Outlined.FileUpload,
                                 modifier = Modifier
@@ -358,13 +361,13 @@ fun LibraryScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = formatTrackCount(tracks.size),
+                                text = pluralStringResource(R.plurals.tracks, tracks.size, tracks.size),
                                 style = TabularTelemetryStyle,
                                 color = TextSecondary,
                             )
                             Box {
                                 HeaderActionButton(
-                                    label = state.librarySort.label,
+                                    label = stringResource(state.librarySort.labelRes),
                                     onClick = { sortMenuExpanded = true },
                                     icon = Icons.AutoMirrored.Rounded.Sort,
                                 )
@@ -377,8 +380,8 @@ fun LibraryScreen(
                                         DropdownMenuItem(
                                             text = {
                                                 Text(
-                                                    text = sort.label,
-                                                    color = if (sort == state.librarySort) AccentOrange else TextPrimary,
+                                                    text = stringResource(sort.labelRes),
+                                                    color = if (sort == state.librarySort) Accent else TextPrimary,
                                                 )
                                             },
                                             onClick = {
@@ -395,7 +398,7 @@ fun LibraryScreen(
                     val likes = state.librarySection == LibrarySection.LIKED
                     if (likes && state.isLoadingLikes) {
                         item(key = "likes_progress") {
-                            LinearProgressIndicator(Modifier.fillMaxWidth(), color = AccentOrange)
+                            LinearProgressIndicator(Modifier.fillMaxWidth(), color = Accent)
                         }
                     } else if (likes && state.likesError != null) {
                         item(key = "likes_error") {
@@ -403,9 +406,9 @@ fun LibraryScreen(
                                 Modifier.fillMaxWidth().padding(16.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
-                                Text(state.likesError, color = TextSecondary, textAlign = TextAlign.Center)
+                                Text(state.likesError.resolve(LocalResources.current), color = TextSecondary, textAlign = TextAlign.Center)
                                 Spacer(Modifier.height(10.dp))
-                                SecondaryButton(text = "Повторить", onClick = { onSelectSection(LibrarySection.LIKED) })
+                                SecondaryButton(text = stringResource(R.string.retry), onClick = { onSelectSection(LibrarySection.LIKED) })
                             }
                         }
                     }
@@ -418,7 +421,7 @@ fun LibraryScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
                                 Text(
-                                    text = "В этом разделе пока пусто",
+                                    text = stringResource(R.string.empty_section),
                                     style = MaterialTheme.typography.titleMedium,
                                     color = TextPrimary,
                                 )
@@ -426,11 +429,11 @@ fun LibraryScreen(
                                 Text(
                                     text = when (state.librarySection) {
                                         LibrarySection.DOWNLOADED ->
-                                            "Скачай трек в плеере, чтобы слушать его без интернета."
+                                            stringResource(R.string.download_hint)
                                         LibrarySection.HISTORY ->
-                                            "Здесь появятся треки, которые ты недавно слушал."
+                                            stringResource(R.string.recent_hint)
                                         else ->
-                                            "Нажми на сердечко рядом с треком, чтобы добавить его сюда."
+                                            stringResource(R.string.likes_hint)
                                     },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = TextSecondary,
@@ -438,7 +441,7 @@ fun LibraryScreen(
                                 )
                                 if (state.librarySection == LibrarySection.LIKED && state.accountName == null) {
                                     Spacer(modifier = Modifier.height(14.dp))
-                                    PrimaryButton(text = "Войти в SoundCloud", onClick = onLoginClick)
+                                    PrimaryButton(text = stringResource(R.string.sign_in_soundcloud), onClick = onLoginClick)
                                 }
                             }
                         }
@@ -448,7 +451,7 @@ fun LibraryScreen(
                             if (localLikes.isNotEmpty()) {
                                 val local = group === localLikes
                                 item(key = if (local) "local_likes" else "cloud_likes") {
-                                    SectionHeader(title = if (local) "Только на устройстве" else "SoundCloud")
+                                    SectionHeader(title = if (local) stringResource(R.string.on_device_only) else "SoundCloud")
                                 }
                             }
                             items(
@@ -503,8 +506,8 @@ private fun LibraryRow(title: String, value: String?, onClick: () -> Unit) {
 }
 
 private val LibrarySection.displayTitle: String
-    get() = when (this) {
-        LibrarySection.LIKED -> "Понравившиеся треки"
-        LibrarySection.HISTORY -> "История прослушивания"
-        else -> label
+    @Composable get() = when (this) {
+        LibrarySection.LIKED -> stringResource(R.string.liked_tracks)
+        LibrarySection.HISTORY -> stringResource(R.string.listening_history)
+        else -> stringResource(labelRes)
     }

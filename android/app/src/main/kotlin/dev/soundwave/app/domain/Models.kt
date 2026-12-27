@@ -1,7 +1,10 @@
 package dev.soundwave.app.domain
 
+import androidx.annotation.StringRes
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
+import dev.soundwave.app.R
+import java.time.Instant
 
 @Immutable
 data class ArtworkPalette(
@@ -33,19 +36,20 @@ data class AudioFormatInfo(
         get() = "$codec ${bitrateKbps}k"
 }
 
-enum class TrackRestriction(val label: String) {
-    REGION("Недоступно в вашей стране"),
-    POSSIBLE_REGION("Возможны региональные ограничения"),
-    BLOCKED("Недоступно в SoundCloud"),
-    PREVIEW_ONLY("Доступен только фрагмент"),
-    UNSUPPORTED("Нет поддерживаемого потока"),
-    MISSING("Трек недоступен");
+enum class TrackRestriction(@get:StringRes val labelRes: Int) {
+    REGION(R.string.restriction_region),
+    POSSIBLE_REGION(R.string.restriction_possible),
+    BLOCKED(R.string.restriction_blocked),
+    PREVIEW_ONLY(R.string.restriction_preview),
+    UNSUPPORTED(R.string.restriction_unsupported),
+    MISSING(R.string.restriction_missing);
 
-    val playbackMessage: String
+    @get:StringRes
+    val playbackMessageRes: Int
         get() = when (this) {
-            REGION -> "Трек недоступен в вашем регионе. Обход уже в работе."
-            POSSIBLE_REGION -> "Возможны региональные ограничения. Обход уже в работе."
-            else -> label
+            REGION -> R.string.notice_region
+            POSSIBLE_REGION -> R.string.notice_possible
+            else -> labelRes
         }
 }
 
@@ -68,7 +72,7 @@ data class Track(
     val artworkPalette: ArtworkPalette,
     val waveform: List<Float>,
     val audioFormat: AudioFormatInfo,
-    val uploadedAgo: String,
+    val uploadedAt: Instant?,
     val tags: List<String> = emptyList(),
     val localPath: String? = null,
     val permalinkUrl: String? = null,
@@ -85,7 +89,7 @@ data class TimedComment(
     val author: String,
     val body: String,
     val timestampMs: Long,
-    val postedAgo: String,
+    val postedAt: Instant?,
     val avatarColor: Color,
     val authorAvatarUrl: String? = null,
 )
@@ -93,7 +97,7 @@ data class TimedComment(
 data class Playlist(
     val id: String,
     val title: String,
-    val subtitle: String,
+    val subtitle: String = "",
     val curator: String,
     val trackIds: List<String>,
     val artworkPalette: ArtworkPalette,
@@ -104,13 +108,14 @@ data class Playlist(
     val isPartial: Boolean = false,
     val unavailableTrackCount: Int = 0,
     val canEdit: Boolean = true,
+    val reportedTrackCount: Int? = null,
 )
 
 data class FeedItem(
     val id: String,
     val trackId: String,
     val repostedBy: String? = null,
-    val postedAgo: String,
+    val postedAt: Instant?,
     val caption: String? = null,
     val isLongSet: Boolean = false,
     val track: Track? = null,
@@ -148,47 +153,47 @@ data class ArtistSummary(
 /** Posts, unlike likes or the following feed, belong to the signed-in profile. */
 data class ProfilePosts(val uploads: List<Track>, val reposts: List<Track>)
 
-enum class ProfileConnections(val label: String) {
-    FOLLOWERS("Подписчики"), FOLLOWING("Подписки"),
+enum class ProfileConnections(@get:StringRes val labelRes: Int) {
+    FOLLOWERS(R.string.followers), FOLLOWING(R.string.following),
 }
 
-enum class AppTab(val label: String) {
-    HOME("Главная"),
-    FEED("Лента"),
-    SEARCH("Поиск"),
-    LIBRARY("Библиотека"),
+enum class AppTab(@get:StringRes val labelRes: Int) {
+    HOME(R.string.home),
+    FEED(R.string.feed),
+    SEARCH(R.string.search),
+    LIBRARY(R.string.library),
 }
 
 @Immutable
 data class ChartGenre(val slug: String, val label: String)
 
-enum class FeedFilter(val label: String) {
-    ALL("Все"),
-    ORIGINALS("Оригиналы"),
-    REPOSTS("Репосты"),
-    LONG_SETS("Сеты 20м+"),
+enum class FeedFilter(@get:StringRes val labelRes: Int) {
+    ALL(R.string.all_items),
+    ORIGINALS(R.string.originals),
+    REPOSTS(R.string.reposts),
+    LONG_SETS(R.string.long_sets),
 }
 
-enum class SearchTab(val label: String) {
-    ALL("Все"),
-    TRACKS("Треки"),
-    ARTISTS("Артисты"),
-    PLAYLISTS("Плейлисты"),
+enum class SearchTab(@get:StringRes val labelRes: Int) {
+    ALL(R.string.all_items),
+    TRACKS(R.string.tracks),
+    ARTISTS(R.string.artists),
+    PLAYLISTS(R.string.playlists),
 }
 
-enum class LibrarySection(val label: String) {
-    LIKED("Лайки"),
-    PLAYLISTS("Плейлисты"),
-    DOWNLOADED("Скачанные"),
-    HISTORY("История"),
-    FOLLOWING("Подписки"),
+enum class LibrarySection(@get:StringRes val labelRes: Int) {
+    LIKED(R.string.likes),
+    PLAYLISTS(R.string.playlists),
+    DOWNLOADED(R.string.downloaded_tracks),
+    HISTORY(R.string.history),
+    FOLLOWING(R.string.following),
 }
 
-enum class LibrarySort(val label: String) {
-    RECENT("Сначала новые"),
-    TITLE("По названию"),
-    ARTIST("По артисту"),
-    DURATION("По длительности"),
+enum class LibrarySort(@get:StringRes val labelRes: Int) {
+    RECENT(R.string.sort_recent),
+    TITLE(R.string.sort_title),
+    ARTIST(R.string.sort_artist),
+    DURATION(R.string.sort_duration),
 }
 
 enum class RepeatMode {
@@ -205,13 +210,13 @@ enum class EqPreset(val label: String, val bandsDb: List<Float>) {
     ELECTRONIC("Electronic", listOf(4.5f, 1.5f, -1.0f, 2.5f, 4.0f)),
 }
 
-enum class SleepTimerOption(val label: String, val seconds: Int?) {
-    OFF("Выкл", null),
-    MIN_15("15 мин", 15 * 60),
-    MIN_30("30 мин", 30 * 60),
-    MIN_45("45 мин", 45 * 60),
-    MIN_60("60 мин", 60 * 60),
-    END_OF_TRACK("Конец трека", -1),
+enum class SleepTimerOption(val seconds: Int?) {
+    OFF(null),
+    MIN_15(15 * 60),
+    MIN_30(30 * 60),
+    MIN_45(45 * 60),
+    MIN_60(60 * 60),
+    END_OF_TRACK(-1),
 }
 
 @Immutable
@@ -291,16 +296,4 @@ fun formatCompactCount(count: Long): String = when {
         if (it.endsWith("K")) it else "${it}K"
     }
     else -> count.toString()
-}
-
-fun formatTrackCount(count: Int): String {
-    val n = kotlin.math.abs(count) % 100
-    val d = n % 10
-    val word = when {
-        n in 11..19 -> "треков"
-        d == 1 -> "трек"
-        d in 2..4 -> "трека"
-        else -> "треков"
-    }
-    return "$count $word"
 }

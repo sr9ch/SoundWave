@@ -17,12 +17,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.Fill
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.soundwave.app.R
 import dev.soundwave.app.domain.AppTab
 import dev.soundwave.app.ui.theme.*
 
@@ -85,7 +87,7 @@ internal fun SoundWaveNavigation(
                     Icon(tabIcon(tab, selected), null, Modifier.size(25.dp), tint = color)
                 }
                 Text(
-                    tab.label, color = color, fontSize = 10.5.sp, lineHeight = 14.sp,
+                    stringResource(tab.labelRes), color = color, fontSize = 10.5.sp, lineHeight = 14.sp,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                 )
             }
@@ -100,7 +102,7 @@ internal fun CreateAction(onClick: () -> Unit) {
             Modifier.size(46.dp, 32.dp).border(1.dp, BorderSubtle, RoundedCornerShape(10.dp)),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Outlined.Add, "Создать плейлист", tint = TextSecondary)
+            Icon(Icons.Outlined.Add, stringResource(R.string.create_playlist), tint = TextSecondary)
         }
     }
 }

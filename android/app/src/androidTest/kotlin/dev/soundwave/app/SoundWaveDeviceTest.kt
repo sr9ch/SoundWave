@@ -3,27 +3,30 @@ package dev.soundwave.app
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
-import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
-import androidx.compose.ui.test.isDisplayed
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
@@ -34,20 +37,25 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.soundwave.app.data.DemoCatalogRepository
 import dev.soundwave.app.data.DeviceFavorites
 import dev.soundwave.app.data.SoundCloudStatusException
+import dev.soundwave.app.data.StreamUnavailableException
 import dev.soundwave.app.domain.AppTab
 import dev.soundwave.app.domain.CatalogRepository
 import dev.soundwave.app.domain.FeedFilter
-import dev.soundwave.app.data.StreamUnavailableException
 import dev.soundwave.app.domain.Playlist
 import dev.soundwave.app.domain.ProfileConnections
 import dev.soundwave.app.domain.ProfilePosts
 import dev.soundwave.app.domain.RepeatMode
-import dev.soundwave.app.domain.TrackRestriction
 import dev.soundwave.app.domain.TimedComment
 import dev.soundwave.app.domain.Track
+import dev.soundwave.app.domain.TrackRestriction
 import dev.soundwave.app.ui.SoundWaveContent
+import dev.soundwave.app.ui.state.AccentColor
 import dev.soundwave.app.ui.state.ActiveModalSheet
+import dev.soundwave.app.ui.state.AppLanguage
+import dev.soundwave.app.ui.state.AppTheme
+import dev.soundwave.app.ui.state.AppearanceSettings
 import dev.soundwave.app.ui.state.SoundWaveViewModel
+import dev.soundwave.app.ui.state.UiMessage
 import dev.soundwave.app.ui.theme.SoundWaveTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -76,7 +84,7 @@ class SoundWaveDeviceTest {
             }
             model = vm
             val ui by vm.uiState.collectAsState()
-            SoundWaveTheme {
+            SoundWaveTheme(ui.appearance) {
                 SoundWaveContent(
                     state = ui,
                     onSelectTab = vm::selectTab,
@@ -88,6 +96,7 @@ class SoundWaveDeviceTest {
                     onCycleRepeat = vm::cycleRepeatMode,
                     onToggleAutoplay = vm::toggleAutoplayRadio,
                     onPlayerSettingsChange = vm::updatePlayerSettings,
+                    onAppearanceChange = vm::updateAppearance,
                     onSeekFraction = { fraction ->
                         seekFractions.add(fraction)
                         vm.seekToFraction(fraction)
@@ -150,8 +159,8 @@ class SoundWaveDeviceTest {
 
     @Test
     fun feedFilterRepostAndQueue() {
-        tapText(AppTab.FEED.label)
-        tapText(FeedFilter.LONG_SETS.label)
+        tapText("Лента")
+        tapText("Сеты 20м+")
         compose.runOnIdle { assertEquals("t2", state.filteredFeedItems.first().trackId) }
         tapIcon("Сделать репост")
         compose.runOnIdle { assertTrue(state.tracksById.getValue("t2").isReposted) }
@@ -166,14 +175,14 @@ class SoundWaveDeviceTest {
 
     @Test
     fun deniedLikeSavesLocallyAndRemovalDoesNotRetryServer() {
-        tapText(AppTab.FEED.label)
+        tapText("Лента")
         val count = state.tracksById.getValue("t1").likesCount
         tapIcon("Нравится")
         compose.runOnIdle {
             assertEquals(setOf("t1"), state.localLikeIds)
             assertEquals("t1", catalog.saved.single().id)
             assertEquals(count, state.tracksById.getValue("t1").likesCount)
-            assertTrue(state.snackbarMessage.orEmpty().contains("403"))
+            assertEquals(UiMessage(R.string.notice_local_only, UiMessage(R.string.notice_rejected, 403)), state.snackbarMessage)
         }
         tapIcon("Убрать из понравившихся")
         compose.runOnIdle {
@@ -186,7 +195,7 @@ class SoundWaveDeviceTest {
     @Test
     fun timedCommentReplacesOptimisticRow() {
         compose.runOnIdle { model.seekTo(12_000L) }
-        tapText(AppTab.FEED.label)
+        tapText("Лента")
         tapIcon("Комментарии")
         enter("  Проверка времени  ")
         tapIcon("Отправить комментарий")
@@ -209,7 +218,7 @@ class SoundWaveDeviceTest {
         tapIcon("Отправить комментарий")
         compose.onNodeWithText(text).assertIsDisplayed()
         compose.runOnIdle {
-            assertTrue(state.snackbarMessage.orEmpty().contains("403"))
+            assertEquals(UiMessage(R.string.notice_forbidden), state.snackbarMessage)
             assertTrue(state.currentComments.none { it.body == text })
             catalog.rejectComment = false
         }
@@ -313,7 +322,7 @@ class SoundWaveDeviceTest {
             assertFalse("t3" in state.historyTrackIds)
             model.playTrack("t3")
         }
-        compose.waitUntil(5_000) { state.snackbarMessage == TrackRestriction.POSSIBLE_REGION.playbackMessage }
+        compose.waitUntil(5_000) { state.snackbarMessage == UiMessage(TrackRestriction.POSSIBLE_REGION.playbackMessageRes) }
         compose.runOnIdle {
             assertFalse(state.isPlaying)
             assertEquals(null, state.snackbarTrackUrl)
@@ -371,7 +380,7 @@ class SoundWaveDeviceTest {
         compose.onNodeWithText("Rennes, France").assertIsDisplayed()
         compose.runOnIdle { assertEquals(queue, state.queueTrackIds) }
         miniPlayer()
-        tapText(AppTab.LIBRARY.label)
+        tapText("Библиотека")
         compose.runOnIdle {
             assertEquals(null, state.selectedArtist)
             assertEquals(AppTab.LIBRARY, state.activeTab)
@@ -536,8 +545,74 @@ class SoundWaveDeviceTest {
     }
 
     @Test
+    fun switchingAppearanceAndLanguageKeepsPlaybackAndTranslatesOtherScreens() {
+        // Two upcoming tracks keep autoplay from fetching more while we change appearance.
+        val queue = listOf("t2", "t3")
+        compose.runOnIdle { model.playTrack("t1", listOf("t1") + queue) }
+        tapText("Библиотека")
+        tapIcon("Настройки")
+        compose.onNodeWithText("Чёрная").assertIsSelected()
+        compose.onNodeWithContentDescription("Оранжевый").assertIsSelected()
+        tapText("Белая")
+        tapIcon("Шалфейный")
+        tapText("English")
+        compose.onNodeWithText("White").assertIsSelected()
+        compose.onNodeWithContentDescription("Sage").assertIsSelected()
+        compose.onNodeWithText("Appearance").assertExists()
+        compose.onNodeWithText("Autoplay").performScrollTo().assertIsOn()
+        compose.onNodeWithText("Swipe to skip").performScrollTo().assertIsOn()
+        tapIcon("Close")
+        compose.onNodeWithText("Listening history").assertExists()
+        compose.runOnIdle {
+            assertEquals(AppearanceSettings(AppLanguage.ENGLISH, AppTheme.WHITE, AccentColor.SAGE), state.appearance)
+            assertEquals("t1", state.currentTrackId)
+            assertEquals(queue, state.queueTrackIds)
+            assertTrue(state.isPlaying)
+            model.openNowPlaying()
+        }
+        tapIcon("Next track")
+        compose.runOnIdle {
+            assertEquals("t2", state.currentTrackId)
+            model.closeNowPlaying()
+        }
+        tapIcon("Settings")
+        tapText("System")
+        tapText("Русский")
+        compose.onNodeWithText("Системная").assertIsSelected()
+        compose.onNodeWithContentDescription("Шалфейный").assertIsSelected()
+    }
+
+    @Test
+    fun customAccentValidatesHexAndKeepsTheSavedColorWhileUsingSystem() {
+        tapText("Библиотека")
+        tapIcon("Настройки")
+        tapText("Свой цвет")
+        compose.onNodeWithContentDescription("Яркость").performSemanticsAction(SemanticsActions.SetProgress) { it(0f) }
+        compose.onNodeWithText("000000").assertExists()
+        compose.onNode(hasSetTextAction()).performTextReplacement("ZZZZZZ")
+        compose.onNodeWithText("Сохранить").assertIsNotEnabled()
+        compose.onNode(hasSetTextAction()).performTextReplacement("#018fe5")
+        tapText("Сохранить")
+        compose.onNodeWithText("Свой цвет").assertIsSelected()
+        compose.runOnIdle {
+            assertEquals(AccentColor.CUSTOM, state.appearance.accent)
+            assertEquals(0x018FE5, state.appearance.customAccentRgb)
+        }
+        tapText("Цвет системы")
+        compose.onNodeWithText("Цвет системы").assertIsSelected()
+        tapText("Свой цвет")
+        compose.onNodeWithText("018FE5").assertExists()
+        compose.onNode(hasSetTextAction()).performTextReplacement("CC5500")
+        tapText("Отмена")
+        compose.runOnIdle {
+            assertEquals(AccentColor.SYSTEM, state.appearance.accent)
+            assertEquals(0x018FE5, state.appearance.customAccentRgb)
+        }
+    }
+
+    @Test
     fun playerSettingsDisableGesturesButKeepButtonsAndCommentList() {
-        tapText(AppTab.LIBRARY.label)
+        tapText("Библиотека")
         compose.onNodeWithText("История прослушивания").assertExists()
         tapIcon("Настройки")
         for (setting in listOf("Автовоспроизведение", "Нажатие на обложку", "Переключение свайпом", "Комментарии на дорожке")) {
@@ -587,11 +662,11 @@ class SoundWaveDeviceTest {
         compose.waitUntil(timeoutMillis = 5_000) { state.downloads.singleOrNull()?.id == "t1" }
         compose.onNodeWithContentDescription("Скачано").assertIsDisplayed()
         tapIcon("Свернуть плеер")
-        tapText(AppTab.LIBRARY.label)
+        tapText("Библиотека")
         tapText("Скачанные")
         tapText("Экспортировать в Music/SoundWave")
         compose.waitUntil(timeoutMillis = 5_000) {
-            state.snackbarMessage == "Экспортировано в Music/SoundWave: 1"
+            state.snackbarMessage == UiMessage(R.string.notice_exported, 1)
         }
     }
 

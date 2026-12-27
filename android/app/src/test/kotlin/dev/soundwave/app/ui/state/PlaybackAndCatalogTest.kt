@@ -1,11 +1,12 @@
 package dev.soundwave.app.ui.state
 
+import dev.soundwave.app.R
 import dev.soundwave.app.data.DemoCatalogRepository
 import dev.soundwave.app.data.SoundCloudStatusException
 import dev.soundwave.app.data.StreamUnavailableException
-import dev.soundwave.app.data.resolveMobileMediaUrl
 import dev.soundwave.app.data.playback.AudioPlayer
 import dev.soundwave.app.data.playback.NoopAudioPlayer
+import dev.soundwave.app.data.resolveMobileMediaUrl
 import dev.soundwave.app.domain.CatalogRepository
 import dev.soundwave.app.domain.ChartGenre
 import dev.soundwave.app.domain.HomeCard
@@ -94,10 +95,10 @@ class PlaybackAndCatalogTest {
             override suspend fun downloadTrack(trackId: String): String = throw IOException("private URL")
         })
         vm.submitSearch("example")
-        assertEquals("SoundCloud HTTP 429", vm.uiState.value.searchError)
-        assertFalse(vm.uiState.value.snackbarMessage.orEmpty().contains("private"))
+        assertEquals(UiMessage(R.string.notice_http, 429), vm.uiState.value.searchError)
+        assertFalse(vm.uiState.value.snackbarMessage.toString().contains("private"))
         vm.downloadTrack("t1")
-        assertFalse(vm.uiState.value.snackbarMessage.orEmpty().contains("private"))
+        assertFalse(vm.uiState.value.snackbarMessage.toString().contains("private"))
     }
 
     @Test fun accountRepostsApplyToNewSearchResultsAndRefreshDoesNotUndoUnrepost() {
@@ -197,7 +198,7 @@ class PlaybackAndCatalogTest {
         failure = java.io.IOException("private URL")
         vm.refreshCatalog()
         assertEquals(PlaylistLibraryState.NETWORK_ERROR, vm.uiState.value.playlistLibraryState)
-        assertFalse(vm.uiState.value.playlistLibraryState.errorMessage.orEmpty().contains("private URL"))
+        assertEquals(R.string.playlists_network, vm.uiState.value.playlistLibraryState.errorMessage)
         failure = null
         vm.refreshCatalog()
         assertNull(vm.uiState.value.playlistLibraryState.errorMessage)
@@ -377,11 +378,11 @@ class PlaybackAndCatalogTest {
             }
         })
         vm.playTrack("t1")
-        assertEquals(TrackRestriction.REGION.playbackMessage, vm.uiState.value.snackbarMessage)
+        assertEquals(UiMessage(TrackRestriction.REGION.playbackMessageRes), vm.uiState.value.snackbarMessage)
         vm.playTrack("t2")
-        assertEquals("SoundCloud не разрешил воспроизведение", vm.uiState.value.snackbarMessage)
+        assertEquals(UiMessage(R.string.notice_play_denied), vm.uiState.value.snackbarMessage)
         vm.playTrack("t3")
-        assertTrue(vm.uiState.value.snackbarMessage.orEmpty().contains("Нет связи"))
+        assertEquals(UiMessage(R.string.notice_retry_connection), vm.uiState.value.snackbarMessage)
         assertFalse(vm.uiState.value.isPlaying)
         assertNull(player.media)
     }
@@ -418,7 +419,7 @@ class PlaybackAndCatalogTest {
             })
             vm.playTrack("t1", listOf("t1", "t2"))
             assertFalse(vm.uiState.value.isPlaying)
-            assertEquals(restriction.playbackMessage, vm.uiState.value.snackbarMessage)
+            assertEquals(UiMessage(restriction.playbackMessageRes), vm.uiState.value.snackbarMessage)
             assertNull(vm.uiState.value.snackbarTrackUrl)
             assertNull(player.media)
             assertEquals(listOf("t2"), vm.uiState.value.queueTrackIds)
@@ -482,7 +483,7 @@ class PlaybackAndCatalogTest {
         assertEquals(listOf("t1", "t2", "t3", "t1"), attempts)
         assertFalse(vm.uiState.value.isPlaying)
         assertTrue(vm.uiState.value.queueTrackIds.isEmpty())
-        assertEquals(TrackRestriction.UNSUPPORTED.label, vm.uiState.value.snackbarMessage)
+        assertEquals(UiMessage(R.string.restriction_unsupported), vm.uiState.value.snackbarMessage)
     }
 
     @Test fun missingSourceRetriesOneAlternateAtTheSamePositionThenContinuesTheQueue() {
@@ -833,16 +834,16 @@ class PlaybackAndCatalogTest {
         vm.postTimedComment("retry")
         assertEquals("retry", vm.uiState.value.commentDrafts["t1"])
         assertTrue(vm.uiState.value.sendingComments.isEmpty())
-        assertTrue(vm.uiState.value.snackbarMessage.orEmpty().contains("429"))
+        assertEquals(UiMessage(R.string.notice_too_many), vm.uiState.value.snackbarMessage)
         vm.toggleRepost("t1")
         assertEquals(before.currentTrack!!.isReposted, vm.uiState.value.currentTrack!!.isReposted)
-        assertTrue(vm.uiState.value.snackbarMessage.orEmpty().contains("не подтвердил"))
+        assertEquals(UiMessage(R.string.notice_repost_failed), vm.uiState.value.snackbarMessage)
         vm.createPlaylist("title")
-        assertTrue(vm.uiState.value.snackbarMessage.orEmpty().contains("403"))
+        assertEquals(UiMessage(R.string.notice_forbidden), vm.uiState.value.snackbarMessage)
         vm.addTrackToPlaylist(before.playlists.first { it.canEdit }.id, "t2")
         assertEquals(before.playlists, vm.uiState.value.playlists)
-        assertTrue(vm.uiState.value.snackbarMessage.orEmpty().contains("Нет связи"))
-        assertFalse(vm.uiState.value.snackbarMessage.orEmpty().contains("private URL"))
+        assertEquals(UiMessage(R.string.notice_check_later), vm.uiState.value.snackbarMessage)
+        assertFalse(vm.uiState.value.snackbarMessage.toString().contains("private URL"))
     }
 
     @Test fun slowLibraryCannotRemoveNewPlaylistOrUndoTrackEdit() = runBlocking {
@@ -875,7 +876,7 @@ class PlaybackAndCatalogTest {
         vm.saveQueueAsPlaylist("new")
         assertEquals(1, creates)
         assertTrue(vm.uiState.value.findPlaylist("incomplete")!!.trackIds.isEmpty())
-        assertTrue(vm.uiState.value.snackbarMessage.orEmpty().contains("не подтвердил"))
+        assertEquals(UiMessage(R.string.notice_queue_unconfirmed), vm.uiState.value.snackbarMessage)
     }
 
     @Test fun failedOrCancelledFollowDoesNotOverrideTheNextAccountRefresh() {
@@ -890,17 +891,17 @@ class PlaybackAndCatalogTest {
         })
         vm.openArtist("a1")
         for ((error, expected) in listOf(
-            SoundCloudStatusException(401) to "401",
-            SoundCloudStatusException(403) to "403",
-            SoundCloudStatusException(403, captcha = true) to "CAPTCHA",
-            SoundCloudStatusException(429) to "429",
-            SoundCloudStatusException(503) to "503",
-            IOException() to "Нет связи",
-            null to "отклонил",
+            SoundCloudStatusException(401) to UiMessage(R.string.notice_login_401),
+            SoundCloudStatusException(403) to UiMessage(R.string.notice_follow_forbidden),
+            SoundCloudStatusException(403, captcha = true) to UiMessage(R.string.notice_captcha),
+            SoundCloudStatusException(429) to UiMessage(R.string.notice_too_many),
+            SoundCloudStatusException(503) to UiMessage(R.string.notice_follow_failed, 503),
+            IOException() to UiMessage(R.string.notice_retry_connection),
+            null to UiMessage(R.string.notice_follow_denied),
         )) {
             failure = error
             vm.toggleFollowArtist()
-            assertTrue(vm.uiState.value.snackbarMessage.orEmpty().contains(expected))
+            assertEquals(expected, vm.uiState.value.snackbarMessage)
             assertFalse(vm.uiState.value.selectedArtist!!.isFollowing)
         }
         vm.clearSnackbar()
@@ -928,7 +929,7 @@ class PlaybackAndCatalogTest {
         vm.openArtist("external")
         vm.toggleFollowArtist()
         vm.toggleFollowArtist()
-        assertTrue(vm.uiState.value.snackbarMessage.orEmpty().contains("403"))
+        assertEquals(UiMessage(R.string.notice_follow_forbidden), vm.uiState.value.snackbarMessage)
         assertTrue(vm.uiState.value.selectedArtist!!.isFollowing)
         vm.closeArtist()
         vm.refreshCatalog()
@@ -970,7 +971,7 @@ class PlaybackAndCatalogTest {
         vm.playTrack("t2")
         assertEquals("t1", player.media)
         assertEquals("t1", vm.uiState.value.currentTrackId)
-        assertEquals("Трек недоступен в вашем регионе. Обход уже в работе.", vm.uiState.value.snackbarMessage)
+        assertEquals(UiMessage(R.string.notice_region), vm.uiState.value.snackbarMessage)
         assertTrue(vm.uiState.value.libraryTracks.any { it.id == "t2" })
         vm.addToQueueNext("t2")
         assertEquals(listOf("t3"), vm.uiState.value.queueTrackIds)

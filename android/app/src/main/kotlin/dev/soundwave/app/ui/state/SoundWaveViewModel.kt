@@ -3,6 +3,7 @@ package dev.soundwave.app.ui.state
 import android.content.Context
 import android.os.SystemClock
 import androidx.annotation.OptIn
+import androidx.annotation.StringRes
 import androidx.compose.ui.graphics.Color
 import androidx.core.content.edit
 import androidx.lifecycle.ViewModel
@@ -10,24 +11,25 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.util.UnstableApi
 import dev.soundwave.app.BuildConfig
+import dev.soundwave.app.R
 import dev.soundwave.app.data.CloudLikesCache
 import dev.soundwave.app.data.CloudLikesSnapshot
 import dev.soundwave.app.data.DeviceFavorites
 import dev.soundwave.app.data.FileCloudLikesCache
-import dev.soundwave.app.data.LikeEdit
 import dev.soundwave.app.data.FileDeviceFavorites
+import dev.soundwave.app.data.LikeEdit
 import dev.soundwave.app.data.RustCatalogRepository
 import dev.soundwave.app.data.SoundCloudStatusException
 import dev.soundwave.app.data.StreamUnavailableException
 import dev.soundwave.app.data.WebMutationClient
+import dev.soundwave.app.data.entityId
+import dev.soundwave.app.data.looksLikeLink
 import dev.soundwave.app.data.playback.AudioDspController
 import dev.soundwave.app.data.playback.AudioPlayer
-import dev.soundwave.app.data.entityId
-import dev.soundwave.app.data.text
-import dev.soundwave.app.data.looksLikeLink
-import dev.soundwave.app.data.publicTrackLink
 import dev.soundwave.app.data.playback.Media3AudioPlayer
 import dev.soundwave.app.data.playback.NoopAudioPlayer
+import dev.soundwave.app.data.publicTrackLink
+import dev.soundwave.app.data.text
 import dev.soundwave.app.domain.AppTab
 import dev.soundwave.app.domain.ArtistSummary
 import dev.soundwave.app.domain.AudioLabConfig
@@ -50,12 +52,11 @@ import dev.soundwave.app.domain.SleepTimerOption
 import dev.soundwave.app.domain.TimedComment
 import dev.soundwave.app.domain.Track
 import dev.soundwave.app.domain.TrackRestriction
-import dev.soundwave.app.domain.formatTrackCount
 import dev.soundwave.app.playback.PlaybackCommandBridge
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -79,15 +80,15 @@ import java.io.IOException
 import kotlin.math.abs
 
 // API exceptions can include a server response, signed URL or account data.
-private fun Throwable.catalogMessage(): String = when (this) {
-    is FfiException.Api -> "SoundCloud HTTP $status"
-    is SoundCloudStatusException -> "SoundCloud HTTP $status"
-    is FfiException.Auth -> "Войдите снова в SoundCloud"
-    is FfiException.Preview -> TrackRestriction.PREVIEW_ONLY.label
-    is FfiException.Drm, is FfiException.NoStream -> TrackRestriction.UNSUPPORTED.label
-    is IOException, is FfiException.Network -> "Нет связи с SoundCloud"
-    is FfiException.Io -> "Не удалось сохранить файл"
-    else -> "Повторите попытку позже"
+private fun Throwable.catalogMessage(): UiMessage = when (this) {
+    is FfiException.Api -> UiMessage(R.string.notice_http, status.toInt())
+    is SoundCloudStatusException -> UiMessage(R.string.notice_http, status)
+    is FfiException.Auth -> UiMessage(R.string.notice_login)
+    is FfiException.Preview -> UiMessage(R.string.restriction_preview)
+    is FfiException.Drm, is FfiException.NoStream -> UiMessage(R.string.restriction_unsupported)
+    is IOException, is FfiException.Network -> UiMessage(R.string.notice_no_network)
+    is FfiException.Io -> UiMessage(R.string.notice_file_failed)
+    else -> UiMessage(R.string.notice_retry_later)
 }
 
 enum class ActiveModalSheet {
@@ -100,15 +101,15 @@ enum class ActiveModalSheet {
     EXPORT_BACKUP,
 }
 
-enum class PlaylistLibraryState(val errorMessage: String? = null) {
+enum class PlaylistLibraryState(@get:StringRes val errorMessage: Int? = null) {
     LOADING,
     READY,
-    FAILED("Не удалось загрузить плейлисты SoundCloud."),
-    UNAUTHORIZED("SoundCloud не принял авторизацию. Войди в аккаунт заново (401)."),
-    FORBIDDEN("SoundCloud не разрешил доступ к плейлистам (403)."),
-    RATE_LIMITED("Слишком много запросов к SoundCloud. Повтори попытку позже (429)."),
-    NETWORK_ERROR("Нет связи с SoundCloud. Проверь подключение к интернету."),
-    INVALID_RESPONSE("Не удалось прочитать список плейлистов от SoundCloud."),
+    FAILED(R.string.playlists_failed),
+    UNAUTHORIZED(R.string.playlists_unauthorized),
+    FORBIDDEN(R.string.playlists_forbidden),
+    RATE_LIMITED(R.string.playlists_limit),
+    NETWORK_ERROR(R.string.playlists_network),
+    INVALID_RESPONSE(R.string.playlists_invalid),
 }
 
 /** Null IDs while loading; an empty list means no chart is available. */
@@ -139,7 +140,7 @@ data class SoundWaveUiState(
     val searchTab: SearchTab = SearchTab.ALL,
     val isSearching: Boolean = false,
     val searchCompletedQuery: String? = null,
-    val searchError: String? = null,
+    val searchError: UiMessage? = null,
     val remoteSearchTrackIds: List<String> = emptyList(),
     val remoteSearchArtists: List<ArtistSummary> = emptyList(),
     val remoteSearchPlaylists: List<Playlist> = emptyList(),
@@ -147,7 +148,7 @@ data class SoundWaveUiState(
     val localLikeIds: Set<String> = emptySet(),
     val cloudLikeIds: List<String>? = null,
     val isLoadingLikes: Boolean = false,
-    val likesError: String? = null,
+    val likesError: UiMessage? = null,
     val isLibrarySectionOpen: Boolean = false,
     val librarySection: LibrarySection = LibrarySection.LIKED,
     val librarySort: LibrarySort = LibrarySort.RECENT,
@@ -161,14 +162,15 @@ data class SoundWaveUiState(
     val repeatMode: RepeatMode = RepeatMode.OFF,
     val autoplayRadio: Boolean = true,
     val playerSettings: PlayerSettings = PlayerSettings(),
+    val appearance: AppearanceSettings = AppearanceSettings(),
     val audioLab: AudioLabConfig = AudioLabConfig(),
     // Navigation & Overlays
     val isNowPlayingOpen: Boolean = false,
     val activeSheet: ActiveModalSheet = ActiveModalSheet.NONE,
     val selectedPlaylistId: String? = null,
     val isPlaylistLoading: Boolean = false,
-    val snackbarMessage: String? = null,
-    val trackNotice: Pair<String, String?>? = null,
+    val snackbarMessage: UiMessage? = null,
+    val trackNotice: Pair<UiMessage, String?>? = null,
     val isLoading: Boolean = false,
     val isRefreshing: Boolean = false,
     val accountName: String? = null,
@@ -317,8 +319,13 @@ class SoundWaveViewModel(
     private val nowMs: () -> Long = System::currentTimeMillis,
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(SoundWaveUiState())
+    private val _uiState = MutableStateFlow(
+        SoundWaveUiState(appearance = appContext?.let(AppearanceSettings::load) ?: AppearanceSettings()),
+    )
     val uiState: StateFlow<SoundWaveUiState> = _uiState.asStateFlow()
+
+    // Non-Compose labels sent to the media service or used as missing metadata.
+    private val localizedResources get() = appContext?.let { _uiState.value.appearance.language.resources(it) }
 
     /**
      * High-frequency playback position stream decoupled from [uiState] so
@@ -421,7 +428,7 @@ class SoundWaveViewModel(
                                 sleepTimer = SleepTimerOption.OFF,
                                 sleepTimerRemainingSec = null,
                             ),
-                            snackbarMessage = "Остановлено по окончании трека",
+                            snackbarMessage = UiMessage(R.string.notice_stopped),
                         )
                     }
                     _playbackPositionMs.value = 0L
@@ -448,7 +455,7 @@ class SoundWaveViewModel(
                 hasPreparedMedia = false
                 playingSource = null
                 _uiState.update {
-                    it.copy(isPlaying = false, snackbarMessage = "Аудио: $message")
+                    it.copy(isPlaying = false, snackbarMessage = UiMessage(R.string.notice_audio))
                 }
             }
         }
@@ -592,13 +599,13 @@ class SoundWaveViewModel(
             throw e
         } catch (_: IOException) {
             if (epoch == accountEpoch) {
-                _uiState.update { it.copy(snackbarMessage = "Нет связи с SoundCloud") }
+                _uiState.update { it.copy(snackbarMessage = UiMessage(R.string.notice_no_network)) }
                 loadFavorites(repository.accountId, epoch)
             }
             return
         } catch (_: Exception) {
             if (epoch == accountEpoch) {
-                _uiState.update { it.copy(snackbarMessage = "Не удалось открыть сохранённую сессию") }
+                _uiState.update { it.copy(snackbarMessage = UiMessage(R.string.notice_session_failed)) }
             }
             return
         }
@@ -629,12 +636,12 @@ class SoundWaveViewModel(
                 }
                 // A missing profile can be a temporary network failure. Keep the saved
                 // session and never substitute a guest library for an unidentified account.
-                _uiState.update { it.copy(snackbarMessage = "Не удалось загрузить профиль SoundCloud") }
+                _uiState.update { it.copy(snackbarMessage = UiMessage(R.string.notice_profile_failed)) }
                 return
             }
         }
         if (appContext != null && WebMutationClient.hasOfficialSessionHint()) {
-            _uiState.update { it.copy(snackbarMessage = "Не удалось открыть сохранённую сессию") }
+            _uiState.update { it.copy(snackbarMessage = UiMessage(R.string.notice_session_failed)) }
             return
         }
         loadFavorites(GUEST, epoch)
@@ -755,7 +762,7 @@ class SoundWaveViewModel(
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {
-        _uiState.update { it.copy(snackbarMessage = "Не удалось открыть избранное на устройстве") }
+        _uiState.update { it.copy(snackbarMessage = UiMessage(R.string.notice_favorites_failed)) }
         emptyList()
     }
 
@@ -774,9 +781,9 @@ class SoundWaveViewModel(
                 currentCoroutineContext().ensureActive()
                 if (epoch != accountEpoch) return@launch
                 val error = when ((e as? SoundCloudStatusException)?.status) {
-                    401 -> "Войдите снова, чтобы обновить лайки."
-                    429 -> "SoundCloud ограничил запросы. Попробуйте позже."
-                    else -> "Не удалось обновить лайки SoundCloud."
+                    401 -> UiMessage(R.string.notice_likes_login)
+                    429 -> UiMessage(R.string.notice_rate_limit)
+                    else -> UiMessage(R.string.notice_likes_refresh)
                 }
                 _uiState.update { it.copy(isLoadingLikes = false, likesError = error) }
                 return@launch
@@ -854,7 +861,7 @@ class SoundWaveViewModel(
             throw e
         } catch (_: Exception) {
             if (favoritesOwner == owner) {
-                _uiState.update { it.copy(snackbarMessage = "Не удалось сохранить копию лайков на устройстве") }
+                _uiState.update { it.copy(snackbarMessage = UiMessage(R.string.notice_likes_save)) }
             }
         }
     }
@@ -868,7 +875,7 @@ class SoundWaveViewModel(
             throw e
         } catch (_: Exception) {
             if (favoritesOwner == owner) {
-                _uiState.update { it.copy(snackbarMessage = "Не удалось сохранить копию лайков на устройстве") }
+                _uiState.update { it.copy(snackbarMessage = UiMessage(R.string.notice_likes_save)) }
             }
             false
         }
@@ -1031,9 +1038,9 @@ class SoundWaveViewModel(
                     isLoading = false,
                     isRefreshing = false,
                     snackbarMessage = if (it.tracksById.isEmpty()) {
-                        "Каталог не загрузился: ${error.catalogMessage()}"
+                        UiMessage(R.string.notice_catalog_failed, error.catalogMessage())
                     } else {
-                        "Не удалось обновить каталог"
+                        UiMessage(R.string.notice_catalog_refresh)
                     },
                 )
             }
@@ -1222,7 +1229,7 @@ class SoundWaveViewModel(
                         it.copy(
                             accountName = name,
                             snackbarMessage = if (showGreeting) {
-                                "Вы вошли как $name"
+                                UiMessage(R.string.notice_signed_in, name)
                             } else {
                                 null
                             },
@@ -1234,7 +1241,7 @@ class SoundWaveViewModel(
                 .onFailure { error ->
                     if (error is CancellationException) throw error
                     _uiState.update {
-                        it.copy(snackbarMessage = "Не удалось войти в SoundCloud")
+                        it.copy(snackbarMessage = UiMessage(R.string.notice_login_failed))
                     }
                 }
         }
@@ -1248,7 +1255,7 @@ class SoundWaveViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                _uiState.update { it.copy(snackbarMessage = "Не удалось сохранить вход на устройстве") }
+                _uiState.update { it.copy(snackbarMessage = UiMessage(R.string.notice_login_save)) }
                 return@launch
             }
             switchAccount()
@@ -1261,7 +1268,7 @@ class SoundWaveViewModel(
             _uiState.update {
                 it.copy(
                     accountName = name ?: "SoundCloud",
-                    snackbarMessage = name?.let { value -> "Вы вошли как $value" },
+                    snackbarMessage = name?.let { value -> UiMessage(R.string.notice_signed_in, value) },
                 )
             }
             loadFavorites(user?.profileId(), accountEpoch)
@@ -1280,8 +1287,8 @@ class SoundWaveViewModel(
             _uiState.update { state ->
                 state.copy(
                     historyTrackIds = emptyList(),
-                    snackbarMessage = if (mobileCleared && sessionCleared) "Вы вышли из аккаунта"
-                        else "Не удалось удалить сохранённую сессию. Повторите выход",
+                    snackbarMessage = if (mobileCleared && sessionCleared) UiMessage(R.string.notice_signed_out)
+                        else UiMessage(R.string.notice_logout_failed),
                 )
             }
             loadFavorites(GUEST, accountEpoch)
@@ -1292,18 +1299,18 @@ class SoundWaveViewModel(
     private fun unavailable(trackId: String): Boolean {
         val track = _uiState.value.tracksById[trackId] ?: return true
         if (track.isAvailable) return false
-        _uiState.update { it.copy(snackbarMessage = track.restriction?.playbackMessage, trackNotice = null) }
+        _uiState.update { it.copy(snackbarMessage = track.restriction?.let { UiMessage(it.playbackMessageRes) }, trackNotice = null) }
         return true
     }
 
     fun downloadTrack(trackId: String) {
         if (_uiState.value.tracksById[trackId]?.isAvailable == false && unavailable(trackId)) return
         if (_uiState.value.tracksById[trackId]?.isPreview == true) {
-            _uiState.update { it.copy(snackbarMessage = "Для фрагмента скачивание недоступно") }
+            _uiState.update { it.copy(snackbarMessage = UiMessage(R.string.notice_download_preview)) }
             return
         }
         if (trackId in _uiState.value.downloadingTrackIds) {
-            _uiState.update { it.copy(snackbarMessage = "Трек уже скачивается…") }
+            _uiState.update { it.copy(snackbarMessage = UiMessage(R.string.notice_already_downloading)) }
             return
         }
         android.util.Log.i("SoundWave", "download requested: $trackId")
@@ -1311,14 +1318,14 @@ class SoundWaveViewModel(
             _uiState.update {
                 it.copy(
                     downloadingTrackIds = it.downloadingTrackIds + trackId,
-                    snackbarMessage = "Скачивание трека…",
+                    snackbarMessage = UiMessage(R.string.notice_downloading),
                 )
             }
             try {
                 val path = withContext(ioDispatcher) { repository.downloadTrack(trackId) }
                 if (path.isNullOrBlank()) {
                     _uiState.update {
-                        it.copy(snackbarMessage = "Скачать не удалось: пустой ответ")
+                        it.copy(snackbarMessage = UiMessage(R.string.notice_download_empty))
                     }
                     return@launch
                 }
@@ -1327,7 +1334,7 @@ class SoundWaveViewModel(
                     val updatedTrack = state.tracksById[trackId]?.copy(localPath = path)
                     state.copy(
                         tracksById = if (updatedTrack != null) state.tracksById + (trackId to updatedTrack) else state.tracksById,
-                        snackbarMessage = "Сохранено для офлайна: $name",
+                        snackbarMessage = UiMessage(R.string.notice_saved_offline, name),
                     )
                 }
                 refreshDownloads()
@@ -1337,7 +1344,7 @@ class SoundWaveViewModel(
                 android.util.Log.e("SoundWave", "download failed: ${error.javaClass.simpleName}")
                 val detail = error.catalogMessage()
                 _uiState.update {
-                    it.copy(snackbarMessage = "Скачать не удалось: $detail")
+                    it.copy(snackbarMessage = UiMessage(R.string.notice_download_failed, detail))
                 }
             } finally {
                 _uiState.update { it.copy(downloadingTrackIds = it.downloadingTrackIds - trackId) }
@@ -1353,7 +1360,7 @@ class SoundWaveViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                _uiState.update { it.copy(snackbarMessage = "Не удалось прочитать список загрузок") }
+                _uiState.update { it.copy(snackbarMessage = UiMessage(R.string.notice_downloads_failed)) }
                 return@launch
             }
             _uiState.update { state ->
@@ -1399,12 +1406,12 @@ class SoundWaveViewModel(
                     state.copy(
                         downloads = state.downloads.filterNot { it.id == trackId },
                         tracksById = if (updatedTrack != null) state.tracksById + (trackId to updatedTrack) else state.tracksById,
-                        snackbarMessage = "Скачанный трек удалён",
+                        snackbarMessage = UiMessage(R.string.notice_download_removed),
                     )
                 }
                 refreshDownloads()
             } else {
-                _uiState.update { it.copy(snackbarMessage = "Не удалось удалить скачанный трек") }
+                _uiState.update { it.copy(snackbarMessage = UiMessage(R.string.notice_remove_failed)) }
             }
         }
     }
@@ -1415,9 +1422,9 @@ class SoundWaveViewModel(
                 runCatching { repository.exportDownloads() }.getOrDefault(0)
             }
             val message = if (count > 0) {
-                "Экспортировано в Music/SoundWave: $count"
+                UiMessage(R.string.notice_exported, count)
             } else {
-                "Нечего экспортировать или нужен Android 10+"
+                UiMessage(R.string.notice_no_export)
             }
             _uiState.update { it.copy(snackbarMessage = message) }
         }
@@ -1426,7 +1433,7 @@ class SoundWaveViewModel(
     /** A null response is not a confirmation. Never surface request URLs or response bodies. */
     private suspend fun <T : Any> accountWrite(
         epoch: Long,
-        failure: String,
+        failure: UiMessage,
         request: suspend () -> T?,
     ): T? {
         var message = failure
@@ -1437,12 +1444,12 @@ class SoundWaveViewModel(
         } catch (e: Exception) {
             message = when (e) {
                 is SoundCloudStatusException -> when (e.status) {
-                    401 -> "Войдите снова в SoundCloud (401)"
-                    403 -> if (e.captcha) "SoundCloud требует CAPTCHA (403)" else "SoundCloud запретил действие (403)"
-                    429 -> "Слишком много запросов. Попробуйте позже (429)"
-                    else -> "$failure (SoundCloud ${e.status})"
+                    401 -> UiMessage(R.string.notice_login_401)
+                    403 -> if (e.captcha) UiMessage(R.string.notice_captcha) else UiMessage(R.string.notice_forbidden)
+                    429 -> UiMessage(R.string.notice_too_many)
+                    else -> UiMessage(R.string.notice_write_failure, failure, e.status)
                 }
-                is IOException -> "Нет связи с SoundCloud. Проверьте результат позже."
+                is IOException -> UiMessage(R.string.notice_check_later)
                 else -> failure
             }
             null
@@ -1458,7 +1465,7 @@ class SoundWaveViewModel(
         if (clean.isEmpty()) return
         val epoch = accountEpoch
         viewModelScope.launch {
-            val playlist = accountWrite(epoch, "Не удалось создать плейлист") {
+            val playlist = accountWrite(epoch, UiMessage(R.string.notice_create_failed)) {
                 repository.createPlaylist(clean)
             } ?: return@launch
             playlistEdits[playlist.id] = ++playlistRevision
@@ -1468,7 +1475,7 @@ class SoundWaveViewModel(
                     activeTab = AppTab.LIBRARY,
                     isLibrarySectionOpen = true,
                     librarySection = LibrarySection.PLAYLISTS,
-                    snackbarMessage = "Плейлист «${playlist.title}» создан",
+                    snackbarMessage = UiMessage(R.string.notice_created, playlist.title),
                 )
             }
         }
@@ -1480,12 +1487,12 @@ class SoundWaveViewModel(
         val state = _uiState.value
         val trackIds = listOfNotNull(state.currentTrackId) + state.queueTrackIds
         if (trackIds.isEmpty()) {
-            _uiState.update { it.copy(snackbarMessage = "Очередь пуста") }
+            _uiState.update { it.copy(snackbarMessage = UiMessage(R.string.notice_queue_empty)) }
             return
         }
         val epoch = accountEpoch
         viewModelScope.launch {
-            val created = accountWrite(epoch, "Не удалось сохранить очередь") {
+            val created = accountWrite(epoch, UiMessage(R.string.notice_queue_failed)) {
                 repository.createPlaylistWithTracks(clean, trackIds)
             } ?: return@launch
             // A newly created playlist can be returned as a stub. Read once, never retry the POST.
@@ -1506,16 +1513,16 @@ class SoundWaveViewModel(
                     saved.copy(
                         tracks = tracks,
                         isPartial = tracks.size != saved.trackIds.size,
-                        subtitle = formatTrackCount(saved.trackIds.size),
+                        reportedTrackCount = saved.trackIds.size,
                         artworkUrl = saved.artworkUrl ?: tracks.firstOrNull()?.artworkUrl,
                     )
                 } else saved
                 s.copy(
                     playlists = listOf(playlist) + s.playlists.filterNot { it.id == playlist.id },
                     snackbarMessage = if (confirmed) {
-                        "Очередь сохранена в «${playlist.title}»"
+                        UiMessage(R.string.notice_queue_saved, playlist.title)
                     } else {
-                        "Плейлист создан, но SoundCloud не подтвердил состав очереди"
+                        UiMessage(R.string.notice_queue_unconfirmed)
                     },
                 )
             }
@@ -1533,12 +1540,12 @@ class SoundWaveViewModel(
     private fun updatePlaylistTrack(playlistId: String, trackId: String, add: Boolean) {
         val source = _uiState.value.playlists.firstOrNull { it.id == playlistId }
         if (source?.canEdit != true) {
-            _uiState.update { it.copy(snackbarMessage = "Этот плейлист нельзя изменить") }
+            _uiState.update { it.copy(snackbarMessage = UiMessage(R.string.notice_read_only)) }
             return
         }
         val epoch = accountEpoch
         viewModelScope.launch {
-            accountWrite(epoch, if (add) "Не удалось добавить трек" else "Не удалось убрать трек") {
+            accountWrite(epoch, if (add) UiMessage(R.string.notice_add_failed) else UiMessage(R.string.notice_remove_track_failed)) {
                 val confirmed = if (add) repository.addTrackToPlaylist(playlistId, trackId)
                     else repository.removeTrackFromPlaylist(playlistId, trackId)
                 confirmed.takeIf { it }
@@ -1554,7 +1561,7 @@ class SoundWaveViewModel(
                         trackIds = ids,
                         tracks = rows,
                         isPartial = playlist.isPartial || rows.size != ids.size,
-                        subtitle = if (playlist.isPartial) playlist.subtitle else formatTrackCount(ids.size),
+                        reportedTrackCount = if (playlist.isPartial) playlist.reportedTrackCount else ids.size,
                         artworkUrl = playlist.artworkUrl ?: rows.firstOrNull()?.artworkUrl,
                     )
                 }
@@ -1563,9 +1570,9 @@ class SoundWaveViewModel(
                 state.copy(
                     playlists = playlists,
                     snackbarMessage = when {
-                        !add -> "Трек убран из плейлиста"
-                        trackId in source.trackIds -> "Трек уже в плейлисте"
-                        else -> "Трек добавлен в плейлист"
+                        !add -> UiMessage(R.string.notice_removed)
+                        trackId in source.trackIds -> UiMessage(R.string.notice_already_added)
+                        else -> UiMessage(R.string.notice_added)
                     },
                 )
             }
@@ -1707,17 +1714,17 @@ class SoundWaveViewModel(
                     }
                 }
                 val reason = when (failure) {
-                    is StreamUnavailableException -> failure.reason.playbackMessage
+                    is StreamUnavailableException -> UiMessage(failure.reason.playbackMessageRes)
                     is SoundCloudStatusException -> when (failure.status) {
-                        401 -> "Войдите снова в SoundCloud"
-                        403 -> "SoundCloud не разрешил воспроизведение"
-                        429 -> "SoundCloud ограничил запросы. Попробуйте позже."
+                        401 -> UiMessage(R.string.notice_login)
+                        403 -> UiMessage(R.string.notice_play_denied)
+                        429 -> UiMessage(R.string.notice_rate_limit)
                         else -> null
                     }
-                    is IOException -> "Нет связи с SoundCloud. Повторите попытку."
+                    is IOException -> UiMessage(R.string.notice_retry_connection)
                     else -> null
                 }
-                val fallback = if (requested.isPreview) "Не удалось загрузить фрагмент" else "Поток недоступен для этого трека"
+                val fallback = if (requested.isPreview) UiMessage(R.string.notice_preview_failed) else UiMessage(R.string.notice_stream_failed)
                 player.stop()
                 _uiState.update { it.copy(isPlaying = false, snackbarMessage = reason ?: fallback, trackNotice = null) }
                 return@launch
@@ -1743,7 +1750,7 @@ class SoundWaveViewModel(
             url = source.url,
             positionMs = startPosition,
             playWhenReady = true,
-            title = if (track.isPreview) "Фрагмент · ${track.title}" else track.title,
+            title = if (track.isPreview) localizedResources?.getString(R.string.preview_artist, track.title) ?: "Фрагмент · ${track.title}" else track.title,
             artist = track.artist,
             artworkUrl = track.artworkUrl,
         )
@@ -1836,7 +1843,7 @@ class SoundWaveViewModel(
         val existing = state.artists.firstOrNull { it.id == artistId } ?: remote
         val artist = existing ?: ArtistSummary(
             id = artistId,
-            name = fallbackName ?: "Артист",
+            name = fallbackName ?: localizedResources?.getString(R.string.artist) ?: "Artist",
             handle = fallbackHandle ?: "@${(fallbackName ?: artistId).lowercase().replace(" ", "")}",
             followersLabel = "",
             isVerified = false,
@@ -1855,7 +1862,7 @@ class SoundWaveViewModel(
             currentCoroutineContext().ensureActive()
             if (epoch != accountEpoch) return@launch
             if (artist == null) {
-                _uiState.update { it.copy(snackbarMessage = "Не удалось загрузить профиль SoundCloud") }
+                _uiState.update { it.copy(snackbarMessage = UiMessage(R.string.notice_profile_failed)) }
                 return@launch
             }
             if (_uiState.value.accountId?.let { it != artist.id } == true) return@launch
@@ -2024,21 +2031,21 @@ class SoundWaveViewModel(
             try {
                 val failure = try {
                     if (repository.setFollowing(artist.id, target) == target) null
-                    else "SoundCloud отклонил изменение подписки"
+                    else UiMessage(R.string.notice_follow_denied)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: SoundCloudStatusException) {
                     when (e.status) {
-                        401 -> "Войдите снова в SoundCloud (401)"
-                        403 -> if (e.captcha) "SoundCloud требует CAPTCHA (403)"
-                            else "SoundCloud запретил изменение подписки (403)"
-                        429 -> "Слишком много запросов. Попробуйте позже (429)"
-                        else -> "Не удалось изменить подписку (SoundCloud ${e.status})"
+                        401 -> UiMessage(R.string.notice_login_401)
+                        403 -> if (e.captcha) UiMessage(R.string.notice_captcha)
+                            else UiMessage(R.string.notice_follow_forbidden)
+                        429 -> UiMessage(R.string.notice_too_many)
+                        else -> UiMessage(R.string.notice_follow_failed, e.status)
                     }
                 } catch (_: IOException) {
-                    "Нет связи с SoundCloud. Повторите попытку."
+                    UiMessage(R.string.notice_retry_connection)
                 } catch (_: Exception) {
-                    "Не удалось изменить подписку. Повторите попытку."
+                    UiMessage(R.string.notice_follow_retry)
                 }
                 currentCoroutineContext().ensureActive()
                 if (epoch != accountEpoch) return@launch
@@ -2057,8 +2064,8 @@ class SoundWaveViewModel(
                         selectedArtist = state.selectedArtist?.let(::update),
                         artists = artists,
                         remoteSearchArtists = state.remoteSearchArtists.map(::update),
-                        snackbarMessage = if (target) "Вы подписались на ${artist.name}"
-                            else "Вы отписались от ${artist.name}",
+                        snackbarMessage = if (target) UiMessage(R.string.notice_followed, artist.name)
+                            else UiMessage(R.string.notice_unfollowed, artist.name),
                     )
                 }
             } finally {
@@ -2105,7 +2112,7 @@ class SoundWaveViewModel(
             val sets = state.artistPlaylists.filter { it.isPartial || it.trackIds.isNotEmpty() || it.tracks.isNotEmpty() }
             val playlist = if (shuffle) sets.randomOrNull() else sets.firstOrNull()
             if (playlist != null) playPlaylist(playlist.id, shuffle)
-            else _uiState.update { it.copy(snackbarMessage = "В профиле нет доступных треков") }
+            else _uiState.update { it.copy(snackbarMessage = UiMessage(R.string.notice_profile_empty)) }
             return
         }
         startCollection(available, shuffle)
@@ -2122,12 +2129,12 @@ class SoundWaveViewModel(
     private fun playLoadedPlaylist(playlist: Playlist, shuffle: Boolean?) {
         val available = playlist.tracks.mapNotNull { _uiState.value.tracksById[it.id] }.filter { it.isAvailable }
         if (available.isEmpty()) {
-            _uiState.update { it.copy(snackbarMessage = "В плейлисте нет доступных треков") }
+            _uiState.update { it.copy(snackbarMessage = UiMessage(R.string.notice_playlist_empty)) }
             return
         }
         startCollection(available, shuffle)
-        val label = if (available.all { it.isPreview }) "Фрагменты" else "Воспроизведение"
-        _uiState.update { it.copy(snackbarMessage = "$label: ${playlist.title}") }
+        val label = if (available.all { it.isPreview }) R.string.notice_previews else R.string.notice_playing
+        _uiState.update { it.copy(snackbarMessage = UiMessage(label, playlist.title)) }
     }
 
     fun playPlaylist(playlistId: String) = playPlaylist(playlistId, shuffle = null)
@@ -2153,7 +2160,7 @@ class SoundWaveViewModel(
             val full = runCatching { repository.getPlaylist(playlistId) }.getOrNull()
             currentCoroutineContext().ensureActive()
             if (full == null || full.tracks.isEmpty()) {
-                val message = if (full == null) "Не удалось загрузить плейлист" else "В плейлисте нет доступных треков"
+                val message = if (full == null) UiMessage(R.string.notice_playlist_failed) else UiMessage(R.string.notice_playlist_empty)
                 _uiState.update { it.copy(snackbarMessage = message) }
                 return@launch
             }
@@ -2185,7 +2192,7 @@ class SoundWaveViewModel(
                 _uiState.update { s ->
                     if (s.selectedPlaylistId != playlistId) return@update s
                     if (full == null) {
-                        s.copy(isPlaylistLoading = false, snackbarMessage = "Не удалось загрузить плейлист")
+                        s.copy(isPlaylistLoading = false, snackbarMessage = UiMessage(R.string.notice_playlist_failed))
                     } else {
                         s.replacePlaylistInPlace(playlistId, full).copy(isPlaylistLoading = false)
                     }
@@ -2407,7 +2414,7 @@ class SoundWaveViewModel(
         val epoch = accountEpoch
         val owner = favoritesOwner
         if (owner == null) {
-            _uiState.update { it.copy(snackbarMessage = "Избранное пока недоступно") }
+            _uiState.update { it.copy(snackbarMessage = UiMessage(R.string.notice_favorites_unavailable)) }
             return
         }
         val key = epoch to trackId
@@ -2428,22 +2435,22 @@ class SoundWaveViewModel(
                     if (epoch != accountEpoch) return@launch
                 }
                 val failure = if (owner == GUEST) {
-                    "Нет входа в аккаунт"
+                    UiMessage(R.string.notice_guest)
                 } else {
                     try {
-                        if (repository.setLiked(trackId, desired) == desired) null else "SoundCloud отклонил изменение"
+                        if (repository.setLiked(trackId, desired) == desired) null else UiMessage(R.string.notice_denied)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: SoundCloudStatusException) {
                         when {
-                            e.captcha -> "SoundCloud требует CAPTCHA (403)"
-                            e.status == 401 -> "Нужен вход в SoundCloud (401)"
-                            else -> "SoundCloud отказал (${e.status})"
+                            e.captcha -> UiMessage(R.string.notice_captcha)
+                            e.status == 401 -> UiMessage(R.string.notice_requires_login)
+                            else -> UiMessage(R.string.notice_rejected, e.status)
                         }
                     } catch (_: IOException) {
-                        "Нет связи с SoundCloud"
+                        UiMessage(R.string.notice_no_network)
                     } catch (_: Exception) {
-                        "SoundCloud не подтвердил изменение"
+                        UiMessage(R.string.notice_unconfirmed)
                     }
                 }
                 if (epoch != accountEpoch) return@launch
@@ -2460,7 +2467,7 @@ class SoundWaveViewModel(
                             if (epoch == accountEpoch && pendingAdds.remove(trackId) != null) persistCloudLikes(owner)
                         }
                     }
-                    else -> trackNotice(track, "$failure. Лайк не снят")
+                    else -> trackNotice(track, UiMessage(R.string.notice_unlike_failed, failure))
                 }
             } finally {
                 pendingLikes.remove(key)
@@ -2468,7 +2475,7 @@ class SoundWaveViewModel(
         }
     }
 
-    private fun trackNotice(track: Track, message: String) {
+    private fun trackNotice(track: Track, message: UiMessage) {
         val url = track.permalinkUrl?.takeIf { it.startsWith("https://soundcloud.com/") }
         _uiState.update {
             it.copy(snackbarMessage = message, trackNotice = message to url)
@@ -2480,7 +2487,7 @@ class SoundWaveViewModel(
         epoch: Long,
         track: Track,
         add: Boolean,
-        reason: String?,
+        reason: UiMessage?,
     ) = favoritesMutex.withLock {
         if (epoch != accountEpoch) return@withLock
         val state = _uiState.value
@@ -2495,7 +2502,7 @@ class SoundWaveViewModel(
             throw e
         } catch (_: Exception) {
             if (epoch == accountEpoch) {
-                val message = if (add) "$reason. Не удалось сохранить на устройстве" else "Не удалось удалить с устройства"
+                val message = if (add) UiMessage(R.string.notice_favorite_failure, checkNotNull(reason)) else UiMessage(R.string.notice_remove_favorite_failure)
                 trackNotice(track, message)
             }
             return@withLock
@@ -2503,9 +2510,9 @@ class SoundWaveViewModel(
         if (epoch != accountEpoch) return@withLock
         updateFavorite(track.id, liked = add, local = add, changeCount = false)
         if (add) {
-            trackNotice(track, "$reason. Только на устройстве")
+            trackNotice(track, UiMessage(R.string.notice_local_only, checkNotNull(reason)))
         } else {
-            _uiState.update { it.copy(snackbarMessage = "Удалено из избранного на устройстве", trackNotice = null) }
+            _uiState.update { it.copy(snackbarMessage = UiMessage(R.string.notice_local_removed), trackNotice = null) }
         }
     }
 
@@ -2539,7 +2546,7 @@ class SoundWaveViewModel(
         val target = !original.isReposted
         viewModelScope.launch {
             try {
-                val reposted = accountWrite(epoch, "SoundCloud не подтвердил изменение репоста") {
+                val reposted = accountWrite(epoch, UiMessage(R.string.notice_repost_failed)) {
                     repository.setReposted(trackId, target).takeIf { it == target }
                 } ?: return@launch
                 repostEdits[trackId] = reposted
@@ -2552,7 +2559,7 @@ class SoundWaveViewModel(
                             reposted -> listOf(trackId) + (state.profileRepostIds - trackId)
                             else -> state.profileRepostIds - trackId
                         },
-                        snackbarMessage = if (reposted) "Репост добавлен в твой профиль" else "Репост убран",
+                        snackbarMessage = if (reposted) UiMessage(R.string.notice_reposted) else UiMessage(R.string.notice_repost_removed),
                     )
                 }
             } finally {
@@ -2569,7 +2576,7 @@ class SoundWaveViewModel(
             val cleaned = state.queueTrackIds.filterNot { it == trackId }
             state.copy(
                 queueTrackIds = listOf(trackId) + cleaned,
-                snackbarMessage = "Следующим в очереди: ${track.title}",
+                snackbarMessage = UiMessage(R.string.notice_queue_next, track.title),
             )
         }
         prefetchNextTrack()
@@ -2603,7 +2610,7 @@ class SoundWaveViewModel(
         queueEdited = true
         cancelRadio()
         prefetchJob?.cancel()
-        _uiState.update { it.copy(queueTrackIds = emptyList(), snackbarMessage = "Очередь очищена") }
+        _uiState.update { it.copy(queueTrackIds = emptyList(), snackbarMessage = UiMessage(R.string.notice_queue_cleared)) }
     }
 
     private fun cancelRadio() {
@@ -2620,6 +2627,11 @@ class SoundWaveViewModel(
         _uiState.update { state ->
             state.copy(autoplayRadio = !state.autoplayRadio).also(::persistPlaybackPrefs)
         }
+    }
+
+    fun updateAppearance(settings: AppearanceSettings) {
+        _uiState.update { it.copy(appearance = settings) }
+        appContext?.let(settings::save)
     }
 
     fun updatePlayerSettings(settings: PlayerSettings) {
@@ -2723,7 +2735,7 @@ class SoundWaveViewModel(
                             isSearching = false,
                             searchCompletedQuery = null,
                             searchError = message,
-                            snackbarMessage = "Поиск не удался: $message",
+                            snackbarMessage = UiMessage(R.string.notice_search_failed, message),
                         )
                     }
                 }
@@ -2868,9 +2880,9 @@ class SoundWaveViewModel(
                     sleepTimerRemainingSec = seconds,
                 ),
                 snackbarMessage = when (option) {
-                    SleepTimerOption.OFF -> "Таймер сна выключен"
-                    SleepTimerOption.END_OF_TRACK -> "Остановка после текущего трека"
-                    else -> "Таймер сна: ${option.label}"
+                    SleepTimerOption.OFF -> UiMessage(R.string.notice_timer_off)
+                    SleepTimerOption.END_OF_TRACK -> UiMessage(R.string.notice_timer_end)
+                    else -> UiMessage(R.string.notice_timer_minutes, checkNotNull(option.seconds) / 60)
                 },
             )
         }
@@ -2890,7 +2902,7 @@ class SoundWaveViewModel(
                                     sleepTimer = SleepTimerOption.OFF,
                                     sleepTimerRemainingSec = null,
                                 ),
-                                snackbarMessage = "Таймер сна остановил воспроизведение",
+                                snackbarMessage = UiMessage(R.string.notice_timer_stopped),
                             )
                         }
                         break
@@ -2930,7 +2942,7 @@ class SoundWaveViewModel(
         }
         viewModelScope.launch {
             try {
-                val saved = accountWrite(epoch, "Не удалось отправить комментарий") {
+                val saved = accountWrite(epoch, UiMessage(R.string.notice_comment_failed)) {
                     repository.postComment(trackId, clean, timestamp)?.takeIf { it.trackId == trackId }
                 } ?: return@launch
                 _uiState.update { state ->
@@ -2990,7 +3002,6 @@ class SoundWaveViewModel(
     private companion object {
         const val GUEST = "guest"
         const val LIKE_SYNC_GRACE_MS = 120_000L
-        const val UI_PREFS = "sc_ui_prefs"
         const val KEY_RECENT_SEARCHES = "recent_searches"
         const val KEY_HISTORY_IDS = "history_track_ids"
         const val KEY_AUDIO_LAB = "audio_lab_config"

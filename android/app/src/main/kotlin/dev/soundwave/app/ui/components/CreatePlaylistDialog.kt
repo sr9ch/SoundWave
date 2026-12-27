@@ -17,8 +17,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import dev.soundwave.app.R
 import dev.soundwave.app.ui.theme.*
 
 @Composable
@@ -26,7 +28,7 @@ internal fun CreatePlaylistDialog(
     onDismiss: () -> Unit,
     onCreate: (String) -> Unit,
     initialTitle: String = "",
-    action: String = "Создать",
+    action: String = stringResource(R.string.create),
 ) {
     var title by rememberSaveable { mutableStateOf(initialTitle) }
     fun submit() {
@@ -40,13 +42,13 @@ internal fun CreatePlaylistDialog(
         shape = RoundedCornerShape(14.dp),
         containerColor = SurfaceBase,
         titleContentColor = TextPrimary,
-        title = { Text("Новый плейлист", style = MaterialTheme.typography.headlineMedium) },
+        title = { Text(stringResource(R.string.new_playlist), style = MaterialTheme.typography.headlineMedium) },
         text = {
             TextField(
                 value = title,
                 onValueChange = { title = it },
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("Название") },
+                label = { Text(stringResource(R.string.title)) },
                 colors = TextFieldDefaults.colors(
                     focusedContainerColor = Color.Transparent,
                     unfocusedContainerColor = Color.Transparent,
@@ -60,11 +62,11 @@ internal fun CreatePlaylistDialog(
         },
         confirmButton = {
             TextButton(onClick = { submit() }, enabled = title.isNotBlank()) {
-                Text(action, color = if (title.isBlank()) TextMuted else AccentOrangeBright)
+                Text(action, color = if (title.isBlank()) TextMuted else AccentStrong)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Отмена", color = TextSecondary) }
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel), color = TextSecondary) }
         },
     )
 }

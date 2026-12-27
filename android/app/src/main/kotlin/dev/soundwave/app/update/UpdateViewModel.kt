@@ -3,11 +3,13 @@ package dev.soundwave.app.update
 import android.content.Context
 import android.os.SystemClock
 import android.provider.Settings
+import androidx.annotation.StringRes
 import androidx.core.content.edit
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import dev.soundwave.app.BuildConfig
+import dev.soundwave.app.R
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -27,7 +29,7 @@ internal data class UpdateUiState(
     val stage: UpdateStage = UpdateStage.CURRENT,
     val release: AppRelease? = null,
     val progress: Int = 0,
-    val message: String? = null,
+    @get:StringRes val messageRes: Int? = null,
     val visible: Boolean = false,
 )
 
@@ -143,7 +145,7 @@ internal class UpdateViewModel(
                 preferences.lastAttempt = now()
                 // An unavailable update service must not interrupt listening.
                 mutableState.value = if (state.value.visible) {
-                    UpdateUiState(UpdateStage.ERROR, message = "Не удалось проверить обновления на GitHub.", visible = true)
+                    UpdateUiState(UpdateStage.ERROR, messageRes = R.string.update_error_check, visible = true)
                 } else UpdateUiState()
             }
         }
@@ -194,15 +196,15 @@ internal class UpdateViewModel(
             } catch (e: Exception) {
                 currentCoroutineContext().ensureActive()
                 withContext(Dispatchers.IO) { apk.delete() }
-                val detail = (e as? UpdateValidationException)?.message
-                fail(detail ?: "Не удалось скачать обновление. Проверь подключение и свободное место.")
+                val detail = (e as? UpdateValidationException)?.messageRes
+                fail(detail ?: R.string.update_error_download)
             }
         }
     }
 
-    fun fail(message: String) {
+    fun fail(@StringRes messageRes: Int) {
         verified = null
-        mutableState.value = UpdateUiState(UpdateStage.ERROR, message = message, visible = true)
+        mutableState.value = UpdateUiState(UpdateStage.ERROR, messageRes = messageRes, visible = true)
     }
 
     class Factory(private val app: Context) : ViewModelProvider.Factory {
