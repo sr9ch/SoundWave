@@ -1,7 +1,6 @@
 package dev.soundwave.app.data
 
 import dev.soundwave.app.domain.Track
-import dev.soundwave.app.domain.TrackRestriction
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
@@ -111,8 +110,7 @@ internal suspend fun loadMobileTracks(ids: List<Long>, post: CollectionPost, for
         for (id in batch) {
             val row = rows[id]
             val track = row?.let { parseJsonTrack(it, forceLiked = forceLiked, allowPreviews = true, keepUnavailable = true) }
-            tracks += track ?: parseJsonTrack(JSONObject().put("id", id).put("title", "Недоступный трек"), forceLiked)!!
-                .copy(artist = "SoundCloud", restriction = TrackRestriction.MISSING)
+            tracks += track ?: missingTrack(id, forceLiked)
         }
     }
     return tracks

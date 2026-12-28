@@ -2,9 +2,12 @@ package dev.soundwave.app.ui.sheets
 
 import android.content.ActivityNotFoundException
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.os.Build
+import android.os.PersistableBundle
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -232,7 +235,14 @@ fun PairingLoginScreen(
                     text = if (copied) resources.getString(R.string.copied) else resources.getString(R.string.copy_code),
                     onClick = {
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        clipboard.setPrimaryClip(ClipData.newPlainText("SoundCloud code", code.orEmpty()))
+                        val clip = ClipData.newPlainText("SoundCloud code", code.orEmpty())
+                        clip.description.extras = PersistableBundle().apply {
+                            val sensitive = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                ClipDescription.EXTRA_IS_SENSITIVE
+                            } else "android.content.extra.IS_SENSITIVE"
+                            putBoolean(sensitive, true)
+                        }
+                        clipboard.setPrimaryClip(clip)
                         copied = true
                     },
                     icon = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,

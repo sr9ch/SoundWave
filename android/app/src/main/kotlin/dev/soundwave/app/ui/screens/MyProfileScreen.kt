@@ -34,6 +34,9 @@ import dev.soundwave.app.domain.ProfileConnections
 import dev.soundwave.app.domain.Track
 import dev.soundwave.app.ui.components.ArtworkTile
 import dev.soundwave.app.ui.components.PrimaryButton
+import dev.soundwave.app.ui.displayArtist
+import dev.soundwave.app.ui.displayCount
+import dev.soundwave.app.ui.displayTitle
 import dev.soundwave.app.ui.state.PlaylistLibraryState
 import dev.soundwave.app.ui.state.SoundWaveUiState
 import dev.soundwave.app.ui.theme.*
@@ -182,8 +185,8 @@ private fun ProfileDetails(artist: ArtistSummary, onConnection: (ProfileConnecti
             Text(location, Modifier.padding(top = 2.dp), style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            val followers = artist.followersLabel.takeIf { it.isNotBlank() }
-            val following = artist.followingsLabel
+            val followers = artist.followersLabel.takeIf { it.isNotBlank() }?.displayCount()
+            val following = artist.followingsLabel?.displayCount()
             if (followers != null) {
                 Text(LocalResources.current.getQuantityString(R.plurals.followers, followers.toIntOrNull() ?: 0, followers),
                     Modifier.clickable { onConnection(ProfileConnections.FOLLOWERS) }.padding(vertical = 12.dp),
@@ -226,9 +229,9 @@ private fun ProfileTrackSection(
             verticalAlignment = Alignment.CenterVertically) {
             ArtworkTile(track.artworkPalette, Modifier.size(48.dp), artworkUrl = track.artworkUrl, cornerRadius = 0.dp)
             Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                Text(track.artist, style = MaterialTheme.typography.bodySmall, color = TextSecondary,
+                Text(track.displayArtist(), style = MaterialTheme.typography.bodySmall, color = TextSecondary,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(track.title, style = MaterialTheme.typography.titleSmall,
+                Text(track.displayTitle(), style = MaterialTheme.typography.titleSmall,
                     color = if (track.id == current && playing) Accent else TextPrimary,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val notice = if (!track.isAvailable) track.restriction?.let { stringResource(it.labelRes) } else if (track.isPreview) stringResource(R.string.preview) else null
@@ -236,7 +239,7 @@ private fun ProfileTrackSection(
             }
             Box {
                 IconButton(onClick = { menu = true }) {
-                    Icon(Icons.Rounded.MoreVert, stringResource(R.string.track_actions, track.title), tint = TextPrimary)
+                    Icon(Icons.Rounded.MoreVert, stringResource(R.string.track_actions, track.displayTitle()), tint = TextPrimary)
                 }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(text = { Text(if (track.isLiked) stringResource(R.string.unlike) else stringResource(R.string.like_track)) },
@@ -255,7 +258,9 @@ private fun ProfileTrackSection(
         ModalBottomSheet(onDismissRequest = { showAll = false }, containerColor = SurfaceBase,
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
             Text(title, Modifier.padding(16.dp), style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
-            LazyColumn { items(tracks, key = { it.id }) { Song(it) } }
+            LazyColumn(Modifier.testTag("profile_all_tracks")) {
+                items(tracks, key = { it.id }) { Song(it) }
+            }
         }
     }
 }

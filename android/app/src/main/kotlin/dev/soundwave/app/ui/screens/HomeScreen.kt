@@ -37,10 +37,11 @@ import dev.soundwave.app.R
 import dev.soundwave.app.domain.*
 import dev.soundwave.app.ui.components.ArtworkTile
 import dev.soundwave.app.ui.components.TrackRow
+import dev.soundwave.app.ui.displayArtist
 import dev.soundwave.app.ui.displaySubtitle
+import dev.soundwave.app.ui.displayTitle
 import dev.soundwave.app.ui.state.SoundWaveUiState
 import dev.soundwave.app.ui.theme.*
-import java.time.LocalDate
 import kotlin.random.Random
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -77,7 +78,8 @@ fun HomeScreen(
         chartIds.distinct().mapNotNull(state.tracksById::get)
     }
     val ids = remember(tracks) { tracks.filter { it.isAvailable && !it.isPreview }.map(Track::id) }
-    val day = LocalDate.now().toEpochDay()
+    val today = rememberHomeDate()
+    val day = today.toEpochDay()
     val mix = remember(signedIn, pickIds, home.trendingTrackIds, state.tracksById, day) {
         if (signedIn) emptyList() else (pickIds + home.trendingTrackIds).distinct()
             .filter { id -> state.tracksById[id]?.let { it.isAvailable && !it.isPreview } == true }
@@ -91,7 +93,9 @@ fun HomeScreen(
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
             item("toolbar") {
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(60.dp),
+                    Modifier.fillMaxWidth().height(60.dp)
+                        .toolbarSnow(today)
+                        .padding(horizontal = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     IconButton(onOpenProfile) {
@@ -131,7 +135,7 @@ fun HomeScreen(
                     HomeTitle(stringResource(R.string.quick_picks))
                     LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                         items(picks, key = { it.id }) { track ->
-                            Cover(track.artworkPalette, track.artworkUrl, track.title, track.artist) {
+                            Cover(track.artworkPalette, track.artworkUrl, track.displayTitle(), track.displayArtist()) {
                                 onPlayTrack(track.id, pickIds)
                             }
                         }
@@ -270,12 +274,12 @@ private fun HomeShelf(
     @Composable fun card(item: HomeCard, modifier: Modifier = Modifier) {
         when (item) {
             is HomeCard.Song -> state.tracksById[item.id]?.let { track ->
-                HomeTile(layout, track.artworkPalette, track.artworkUrl, track.title, track.artist, modifier) {
+                HomeTile(layout, track.artworkPalette, track.artworkUrl, track.displayTitle(), track.displayArtist(), modifier) {
                     play(track.id, section.trackIds)
                 }
             }
             is HomeCard.Collection -> playlists[item.id]?.let { playlist ->
-                HomeTile(layout, playlist.artworkPalette, playlist.artworkUrl, playlist.title,
+                HomeTile(layout, playlist.artworkPalette, playlist.artworkUrl, playlist.displayTitle(),
                     item.caption ?: playlist.curator, modifier) { openPlaylist(item.id) }
             }
         }
@@ -343,7 +347,7 @@ internal fun PlaylistShelf(title: String, playlists: List<Playlist>, onClick: (S
     HomeTitle(title)
     LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         items(playlists, key = { it.id }) { p ->
-            Cover(p.artworkPalette, p.artworkUrl, p.title, ownerName ?: p.displaySubtitle(), profile = ownerName != null) { onClick(p.id) }
+            Cover(p.artworkPalette, p.artworkUrl, p.displayTitle(), ownerName ?: p.displaySubtitle(), profile = ownerName != null) { onClick(p.id) }
         }
     }
 }

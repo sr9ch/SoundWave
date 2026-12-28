@@ -74,6 +74,7 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
@@ -85,12 +86,15 @@ import dev.soundwave.app.R
 import dev.soundwave.app.domain.RepeatMode
 import dev.soundwave.app.domain.TimedComment
 import dev.soundwave.app.domain.Track
-import dev.soundwave.app.domain.formatCompactCount
 import dev.soundwave.app.domain.formatDuration
 import dev.soundwave.app.ui.components.ArtworkTile
 import dev.soundwave.app.ui.components.AvatarImage
 import dev.soundwave.app.ui.components.WaveformScrubber
+import dev.soundwave.app.ui.displayArtist
 import dev.soundwave.app.ui.displayAuthor
+import dev.soundwave.app.ui.displayCount
+import dev.soundwave.app.ui.displayTitle
+import dev.soundwave.app.ui.speedLabel
 import dev.soundwave.app.ui.state.ActiveModalSheet
 import dev.soundwave.app.ui.state.SoundWaveUiState
 import dev.soundwave.app.ui.theme.Accent
@@ -305,7 +309,7 @@ private fun PlayerHeader(
                 Box(Modifier.size(7.dp).background(StatusOffline, CircleShape))
             }
             val bpm = track.audioFormat.bpm?.let { " · ${it} BPM" }.orEmpty()
-            val speed = if (abs(playbackSpeed - 1f) > 0.02f) " · %.2f×".format(playbackSpeed) else ""
+            val speed = if (abs(playbackSpeed - 1f) > 0.02f) " · ${LocalResources.current.speedLabel(playbackSpeed)}" else ""
             Text(
                 text = if (track.isPreview) {
                     stringResource(R.string.preview_duration, formatDuration(track.durationMs), speed)
@@ -329,7 +333,7 @@ private fun PlayerHeader(
 
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
         Text(
-            text = track.title,
+            text = track.displayTitle(),
             style = MaterialTheme.typography.headlineMedium,
             color = TextPrimary,
             maxLines = 2,
@@ -339,7 +343,7 @@ private fun PlayerHeader(
         Row(
             modifier = Modifier
                 .clickable(enabled = track.artistId != null, onClickLabel = stringResource(R.string.open_artist)) {
-                    track.artistId?.let { id -> onOpenArtist(id, track.artist, track.artistHandle) }
+                    track.artistId?.let { id -> onOpenArtist(id, track.artist.ifBlank { null }, track.artistHandle) }
                 }
                 .heightIn(min = 48.dp)
                 .padding(top = 4.dp),
@@ -352,7 +356,7 @@ private fun PlayerHeader(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = track.artist,
+                    text = track.displayArtist(),
                     style = MaterialTheme.typography.bodyLarge,
                     color = TextPrimary,
                     maxLines = 1,
@@ -654,7 +658,7 @@ private fun DockAction(
         }
         if (count != null) {
             Text(
-                text = formatCompactCount(count),
+                text = displayCount(count),
                 style = MaterialTheme.typography.labelMedium,
                 color = tint,
                 fontSize = 12.sp,

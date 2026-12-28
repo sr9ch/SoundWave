@@ -94,8 +94,12 @@ import dev.soundwave.app.ui.components.CreatePlaylistDialog
 import dev.soundwave.app.ui.components.FilterPill
 import dev.soundwave.app.ui.components.IconActionButton
 import dev.soundwave.app.ui.components.SheetHeader
+import dev.soundwave.app.ui.displayArtist
 import dev.soundwave.app.ui.displayAuthor
+import dev.soundwave.app.ui.displayTitle
+import dev.soundwave.app.ui.gainLabel
 import dev.soundwave.app.ui.openSoundCloudTrack
+import dev.soundwave.app.ui.speedLabel
 import dev.soundwave.app.ui.theme.Accent
 import dev.soundwave.app.ui.theme.AccentStrong
 import dev.soundwave.app.ui.theme.BorderSubtle
@@ -200,7 +204,7 @@ fun AudioLabSheet(
                         modifier = Modifier.weight(1f),
                     )
                     Text(
-                        text = "%+.1f".format(db),
+                        text = LocalResources.current.gainLabel(db),
                         style = MaterialTheme.typography.labelMedium,
                         textAlign = TextAlign.End,
                         color = if (config.eqEnabled) TextPrimary else TextMuted,
@@ -210,15 +214,15 @@ fun AudioLabSheet(
             }
 
             HorizontalDivider(color = BorderSubtle, modifier = Modifier.padding(vertical = 10.dp))
-            SettingLabel(stringResource(R.string.speed), "%.2f×".format(config.playbackSpeed))
+            SettingLabel(stringResource(R.string.speed), LocalResources.current.speedLabel(config.playbackSpeed))
             AudioSlider(stringResource(R.string.speed), config.playbackSpeed, onUpdateSpeed, 0.5f..2f)
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                listOf(0.85f to "0,85×", 1f to stringResource(R.string.original), 1.25f to "1,25×").forEach { (speed, label) ->
+                listOf(0.85f, 1f, 1.25f).forEach { speed ->
                     FilterPill(
-                        label = label,
+                        label = if (speed == 1f) stringResource(R.string.original) else LocalResources.current.speedLabel(speed),
                         selected = kotlin.math.abs(config.playbackSpeed - speed) < 0.03f,
                         onClick = { onUpdateSpeed(speed) },
                     )
@@ -374,6 +378,7 @@ fun QueueSheet(
 ) {
     var showSaveDialog by rememberSaveable { mutableStateOf(false) }
     var playlistTitle by rememberSaveable { mutableStateOf("") }
+    val currentTitle = currentTrack?.displayTitle()
     val resources = LocalResources.current
     PlayerSheet(stringResource(R.string.queue), onDismiss) {
         // Keep the autoplay and playlist controls reachable on landscape displays.
@@ -407,7 +412,7 @@ fun QueueSheet(
                         Row {
                             TextButton(
                                 onClick = {
-                                    playlistTitle = currentTrack?.title?.let { resources.getString(R.string.mix_name, it) } ?: resources.getString(R.string.my_queue)
+                                    playlistTitle = currentTitle?.let { resources.getString(R.string.mix_name, it) } ?: resources.getString(R.string.my_queue)
                                     showSaveDialog = true
                                 },
                             ) {
@@ -488,7 +493,7 @@ private fun TrackSummary(
         )
         Column(Modifier.weight(1f)) {
             Text(
-                text = track.title,
+                text = track.displayTitle(),
                 style = MaterialTheme.typography.titleMedium,
                 color = if (isCurrent) AccentStrong else TextPrimary,
                 maxLines = if (details) Int.MAX_VALUE else 1,
@@ -496,9 +501,9 @@ private fun TrackSummary(
             )
             Text(
                 text = if (details) {
-                    listOf(track.artist, track.artistHandle).filter { it.isNotBlank() }.distinct().joinToString(" · ")
+                    listOf(track.displayArtist(), track.artistHandle).filter { it.isNotBlank() }.distinct().joinToString(" · ")
                 } else {
-                    "${track.artist} · ${formatDuration(track.durationMs)}"
+                    "${track.displayArtist()} · ${formatDuration(track.durationMs)}"
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = TextSecondary,
@@ -675,7 +680,7 @@ fun TrackInfoSheet(
     val context = LocalContext.current
     val resources = LocalResources.current
     var playlistMenuExpanded by remember { mutableStateOf(false) }
-    val offlineSizeLabel by produceState<String?>(initialValue = null, track.localPath) {
+    val offlineSizeLabel by produceState<String?>(initialValue = null, track.localPath, resources) {
         val path = track.localPath
         value = if (path == null) {
             null
@@ -704,7 +709,7 @@ fun TrackInfoSheet(
                     ) {
                         playlists.forEach { playlist ->
                             DropdownMenuItem(
-                                text = { Text(playlist.title) },
+                                text = { Text(playlist.displayTitle()) },
                                 onClick = {
                                     playlistMenuExpanded = false
                                     onAddToPlaylist(playlist.id)
@@ -715,6 +720,7 @@ fun TrackInfoSheet(
                 }
             }
             if (!track.permalinkUrl.isNullOrBlank()) {
+                val shareTitle = "${track.displayArtist()} — ${track.displayTitle()}"
                 SheetAction(
                     text = stringResource(R.string.open_soundcloud),
                     onClick = { context.openSoundCloudTrack(track.permalinkUrl, resources) },
@@ -725,8 +731,8 @@ fun TrackInfoSheet(
                     onClick = {
                         val share = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
-                            putExtra(Intent.EXTRA_SUBJECT, "${track.artist} — ${track.title}")
-                            putExtra(Intent.EXTRA_TEXT, "${track.artist} — ${track.title}\n${track.permalinkUrl}")
+                            putExtra(Intent.EXTRA_SUBJECT, shareTitle)
+                            putExtra(Intent.EXTRA_TEXT, "$shareTitle\n${track.permalinkUrl}")
                         }
                         runCatching { context.startActivity(Intent.createChooser(share, resources.getString(R.string.share_track))) }
                     },

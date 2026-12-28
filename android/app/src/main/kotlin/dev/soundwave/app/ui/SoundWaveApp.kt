@@ -644,7 +644,7 @@ fun SoundWaveContent(
 
         // Keep last visible Artist / Playlist during exit animation using a non-snapshot holder
         // so composition never writes to MutableState.
-        val lastArtistHolder = remember { LastValueHolder(state.selectedArtist to state.isOwnProfile) }
+        val lastArtistHolder = remember(state.accountId, state.accountName != null) { LastValueHolder(state.selectedArtist to state.isOwnProfile) }
         if (state.selectedArtist != null) lastArtistHolder.value = state.selectedArtist to state.isOwnProfile
         AnimatedVisibility(
             visible = state.selectedArtist != null,
@@ -704,7 +704,7 @@ fun SoundWaveContent(
             }
         }
 
-        val lastPlaylistHolder = remember { LastValueHolder(activePlaylist) }
+        val lastPlaylistHolder = remember(state.accountId, state.accountName != null) { LastValueHolder(activePlaylist) }
         if (activePlaylist != null) lastPlaylistHolder.value = activePlaylist
         AnimatedVisibility(
             visible = activePlaylist != null,

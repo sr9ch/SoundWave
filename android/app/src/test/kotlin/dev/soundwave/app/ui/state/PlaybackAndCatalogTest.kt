@@ -23,10 +23,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -938,6 +940,110 @@ class PlaybackAndCatalogTest {
         assertTrue(vm.uiState.value.remoteSearchArtists.single().isFollowing)
         vm.openArtist("external")
         assertTrue(vm.uiState.value.selectedArtist!!.isFollowing)
+    }
+
+    @Test fun logoutAndNextLoginDropPrivateSearchPlaybackAndQueueButKeepDownloadsAndSettings() = runBlocking {
+        val onlyA = demo.getAllTracks().take(2).mapIndexed { i, t ->
+            t.copy(id = "a-$i", title = "Exclusive $i", isLiked = false, localPath = null)
+        }
+        val downloaded = onlyA.first().copy(id = "shared", title = "Offline", localPath = "disk", isLiked = true)
+        val vm = model(object : CatalogRepository by demo {
+            override var accountId: String? = "41"
+            override suspend fun restoreSession() = "same name"
+            override suspend fun logout() { accountId = null }
+            override suspend fun login(token: String, refreshToken: String?): String {
+                accountId = "42"
+                return "same name"
+            }
+            override suspend fun getDownloads() = listOf(downloaded)
+            override suspend fun getStreamUrl(trackId: String) = trackId
+            override suspend fun search(query: String) = SearchResults(
+                if (accountId == "41") onlyA else emptyList(), emptyList(), emptyList(), accountTrackAccess = true,
+            )
+        })
+        val appearance = AppearanceSettings(language = AppLanguage.ENGLISH, accent = AccentColor.CUSTOM)
+        vm.updateAppearance(appearance)
+        vm.toggleAutoplayRadio()
+        vm.submitSearch("Exclusive")
+        vm.playTrack("a-0", onlyA.map { it.id })
+        vm.editCommentDraft("draft")
+        vm.openNowPlaying()
+        player.listener?.onProgress(500, 3000)
+        assertEquals("a-0", player.media)
+        assertEquals(listOf("a-1"), vm.uiState.value.queueTrackIds)
+        assertEquals(listOf("Exclusive"), vm.uiState.value.recentSearches)
+        fun assertClean() {
+            val state = vm.uiState.value
+            assertEquals("", state.searchQuery)
+            assertTrue(state.recentSearches.isEmpty() && state.remoteSearchTrackIds.isEmpty())
+            assertTrue(state.historyTrackIds.isEmpty() && state.commentDrafts.isEmpty())
+            assertFalse(state.isPlaying || state.isNowPlayingOpen || state.autoplayRadio)
+            assertNull(player.media)
+            assertEquals(0L, vm.playbackPositionMs.value)
+            assertEquals(appearance, state.appearance)
+            assertTrue(onlyA.none { it.id in state.tracksById || it.id == state.currentTrackId || it.id in state.queueTrackIds })
+            assertEquals("disk", state.tracksById.getValue("shared").localPath)
+            assertFalse(state.tracksById.getValue("shared").isLiked)
+        }
+        vm.logout()
+        assertEquals(1, player.stops)
+        assertClean()
+        vm.submitSearch("guest request")
+        vm.login("fixture")
+        assertEquals("42", vm.uiState.value.accountId)
+        assertClean()
+        vm.submitSearch("Exclusive")
+        assertTrue(vm.uiState.value.searchResults.tracks.isEmpty())
+    }
+
+    @Test fun directLoginRejectsLateSearchAndStreamForTheSameQueryAndId() {
+        val searchGate = CompletableDeferred<Unit>()
+        val streamGate = CompletableDeferred<Unit>()
+        val vm = model(object : CatalogRepository by demo {
+            override var accountId: String? = "41"
+            override suspend fun restoreSession() = "A"
+            override suspend fun login(token: String, refreshToken: String?): String {
+                accountId = "42"
+                return "B"
+            }
+            override suspend fun getStreamUrl(trackId: String): String {
+                withContext(NonCancellable) { streamGate.await() }
+                return "old-stream"
+            }
+            override suspend fun search(query: String): SearchResults {
+                if (accountId != "41") return SearchResults(emptyList(), emptyList(), emptyList())
+                withContext(NonCancellable) { searchGate.await() }
+                return SearchResults(listOf(demo.getAllTracks().first().copy(id = "late")), emptyList(), emptyList())
+            }
+        })
+        vm.submitSearch("same")
+        vm.playTrack("t1", listOf("t2"))
+        vm.login("fixture")
+        vm.submitSearch("same")
+        searchGate.complete(Unit)
+        streamGate.complete(Unit)
+        assertEquals("42", vm.uiState.value.accountId)
+        assertFalse("late" in vm.uiState.value.tracksById)
+        assertTrue(vm.uiState.value.remoteSearchTrackIds.isEmpty())
+        assertNull(player.media)
+        assertFalse(vm.uiState.value.isPlaying)
+    }
+
+    @Test fun failedLogoutKeepsRetryAvailableAndDoesNotConfirmSuccess() {
+        var attempts = 0
+        val vm = model(object : CatalogRepository by demo {
+            override val accountId = "41"
+            override suspend fun restoreSession() = "A"
+            override suspend fun logout() { if (++attempts == 1) throw IOException() }
+        })
+        vm.submitSearch("private")
+        vm.logout()
+        assertEquals("A", vm.uiState.value.accountName)
+        assertTrue(vm.uiState.value.recentSearches.isEmpty())
+        assertEquals(UiMessage(R.string.notice_logout_failed), vm.uiState.value.snackbarMessage)
+        vm.logout()
+        assertNull(vm.uiState.value.accountName)
+        assertEquals(UiMessage(R.string.notice_signed_out), vm.uiState.value.snackbarMessage)
     }
 
     @Test fun lateMutationResultsCannotRepopulateLoggedOutAccount() {

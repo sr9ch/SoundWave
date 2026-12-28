@@ -50,6 +50,7 @@ import dev.soundwave.app.domain.formatDuration
 import dev.soundwave.app.ui.components.ArtworkTile
 import dev.soundwave.app.ui.components.TrackRow
 import dev.soundwave.app.ui.displaySubtitle
+import dev.soundwave.app.ui.displayTitle
 import dev.soundwave.app.ui.theme.BgCanvas
 import dev.soundwave.app.ui.theme.TextPrimary
 import dev.soundwave.app.ui.theme.TextSecondary
@@ -100,7 +101,7 @@ fun PlaylistScreen(
 
     CollectionPage(
         type = if (playlist.isStation) stringResource(R.string.station) else stringResource(R.string.playlist),
-        name = playlist.title,
+        name = playlist.displayTitle(),
         onBack = onBack,
         modifier = modifier,
     ) {
@@ -130,7 +131,7 @@ fun PlaylistScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = playlist.title,
+                            text = playlist.displayTitle(),
                             style = MaterialTheme.typography.headlineLarge,
                             color = TextPrimary,
                             maxLines = 3,

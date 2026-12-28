@@ -56,6 +56,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.soundwave.app.R
 import dev.soundwave.app.domain.Track
+import dev.soundwave.app.ui.displayArtist
+import dev.soundwave.app.ui.displayTitle
 import dev.soundwave.app.ui.theme.LocalSoundWaveColors
 import dev.soundwave.app.ui.theme.MotionTokens
 import dev.soundwave.app.ui.theme.TextPrimary
@@ -193,7 +195,7 @@ fun MiniPlayerBar(
         ) { displayTrack ->
             Column(modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    text = displayTrack.title,
+                    text = displayTrack.displayTitle(),
                     style = MaterialTheme.typography.titleMedium,
                     fontSize = 14.sp,
                     lineHeight = 18.sp,
@@ -202,7 +204,7 @@ fun MiniPlayerBar(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = if (displayTrack.isPreview) resources.getString(R.string.preview_artist, displayTrack.artist) else displayTrack.artist,
+                    text = if (displayTrack.isPreview) resources.getString(R.string.preview_artist, displayTrack.displayArtist()) else displayTrack.displayArtist(),
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary,
                     maxLines = 1,
@@ -218,8 +220,8 @@ fun MiniPlayerBar(
             ) {
                 Icon(
                     imageVector = if (isFollowingArtist) Icons.Outlined.HowToReg else Icons.Outlined.PersonAddAlt,
-                    contentDescription = if (isFollowingArtist) resources.getString(R.string.unfollow_artist, track.artist)
-                        else resources.getString(R.string.follow_artist, track.artist),
+                    contentDescription = if (isFollowingArtist) resources.getString(R.string.unfollow_artist, track.displayArtist())
+                        else resources.getString(R.string.follow_artist, track.displayArtist()),
                     tint = TextPrimary,
                     modifier = Modifier.size(24.dp),
                 )

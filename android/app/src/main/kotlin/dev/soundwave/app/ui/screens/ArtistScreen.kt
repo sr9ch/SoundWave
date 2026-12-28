@@ -45,6 +45,7 @@ import dev.soundwave.app.domain.Playlist
 import dev.soundwave.app.domain.Track
 import dev.soundwave.app.ui.components.AvatarImage
 import dev.soundwave.app.ui.components.TrackRow
+import dev.soundwave.app.ui.displayCount
 import dev.soundwave.app.ui.theme.Accent
 import dev.soundwave.app.ui.theme.BgCanvas
 import dev.soundwave.app.ui.theme.SurfaceHigh
@@ -80,8 +81,8 @@ fun ArtistScreen(
     }.joinToString(" · ")
     val resources = LocalResources.current
     val counts = buildList {
-        if (artist.followersLabel.isNotBlank()) add(resources.getQuantityString(R.plurals.followers, artist.followersLabel.toIntOrNull() ?: 0, artist.followersLabel))
-        artist.followingsLabel?.let { add(resources.getQuantityString(R.plurals.following, it.toIntOrNull() ?: 0, it)) }
+        if (artist.followersLabel.isNotBlank()) add(resources.getQuantityString(R.plurals.followers, artist.followersLabel.toIntOrNull() ?: 0, artist.followersLabel.displayCount()))
+        artist.followingsLabel?.let { add(resources.getQuantityString(R.plurals.following, it.toIntOrNull() ?: 0, it.displayCount())) }
         if (artist.trackCount > 0) add(resources.getQuantityString(R.plurals.tracks, artist.trackCount, artist.trackCount))
     }.joinToString(" · ")
 

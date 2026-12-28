@@ -40,8 +40,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.soundwave.app.R
 import dev.soundwave.app.domain.Track
-import dev.soundwave.app.domain.formatCompactCount
 import dev.soundwave.app.domain.formatDuration
+import dev.soundwave.app.ui.displayArtist
+import dev.soundwave.app.ui.displayCount
+import dev.soundwave.app.ui.displayTitle
 import dev.soundwave.app.ui.theme.Accent
 import dev.soundwave.app.ui.theme.AccentOnArtwork
 import dev.soundwave.app.ui.theme.BorderSubtle
@@ -105,7 +107,7 @@ fun TrackRow(
         // Track Title + Artist + Compact Telemetry
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = track.title,
+                text = track.displayTitle(),
                 style = MaterialTheme.typography.titleMedium,
                 color = if (isCurrentTrack && isPlaying) Accent else TextPrimary,
                 maxLines = 1,
@@ -117,7 +119,7 @@ fun TrackRow(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
-                    text = track.artist,
+                    text = track.displayArtist(),
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary,
                     maxLines = 1,
@@ -145,7 +147,7 @@ fun TrackRow(
                         modifier = Modifier.size(12.dp),
                     )
                 }
-                val label = if (track.isPreview) stringResource(R.string.preview) else "▶ ${formatCompactCount(track.playsCount)}"
+                val label = if (track.isPreview) stringResource(R.string.preview) else "▶ ${displayCount(track.playsCount)}"
                 val telemetryText = remember(label, track.durationMs) {
                     "$label · ${formatDuration(track.durationMs)}"
                 }

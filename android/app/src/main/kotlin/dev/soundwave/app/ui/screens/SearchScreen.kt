@@ -85,7 +85,9 @@ import dev.soundwave.app.ui.components.FilterPill
 import dev.soundwave.app.ui.components.IconActionButton
 import dev.soundwave.app.ui.components.SectionHeader
 import dev.soundwave.app.ui.components.TrackRow
+import dev.soundwave.app.ui.displayCount
 import dev.soundwave.app.ui.displaySubtitle
+import dev.soundwave.app.ui.displayTitle
 import dev.soundwave.app.ui.state.SoundWaveUiState
 import dev.soundwave.app.ui.theme.Accent
 import dev.soundwave.app.ui.theme.BgCanvas
@@ -644,7 +646,7 @@ fun ArtistRow(
                 }
             }
             val sub = if (artist.followersLabel.isNotBlank()) {
-                "${artist.handle} · ${artist.followersLabel}"
+                "${artist.handle} · ${artist.followersLabel.displayCount()}"
             } else {
                 artist.handle
             }
@@ -683,7 +685,7 @@ fun PlaylistRow(
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = playlist.title,
+                text = playlist.displayTitle(),
                 style = MaterialTheme.typography.bodyLarge,
                 color = TextPrimary,
                 maxLines = 1,
@@ -712,7 +714,7 @@ fun PlaylistRow(
         ) {
             Icon(
                 imageVector = Icons.Rounded.PlayArrow,
-                contentDescription = if (onPlayClick != null) stringResource(R.string.play_playlist, playlist.title) else stringResource(R.string.open_playlist),
+                contentDescription = if (onPlayClick != null) stringResource(R.string.play_playlist, playlist.displayTitle()) else stringResource(R.string.open_playlist),
                 tint = Accent,
                 modifier = Modifier.size(18.dp),
             )

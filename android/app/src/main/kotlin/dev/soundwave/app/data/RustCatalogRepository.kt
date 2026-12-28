@@ -231,27 +231,35 @@ class RustCatalogRepository(
     private suspend fun loginLocked(token: String, refreshToken: String?, expiresAt: Long?): String {
         client.setWebCookies(webCookieHeader())
         val user = client.login(token, refreshToken, expiresAt)
+        try {
+            persistSessionLocked(user.id)
+        } catch (error: Exception) {
+            // A failed save must not leave the native client signed in behind a failed login.
+            resetWebSessionLocked()
+            throw error
+        }
         sessionReady = true
         loggedIn = true
         myUserId = user.id
         webStreams = PlaybackStreams()
         invalidateHome()
-        persistSessionLocked()
         return user.username
+    }
+
+    private suspend fun resetWebSessionLocked() {
+        if (clientLazy.isInitialized()) runCatching { client.logout() }
+        sessionReady = false
+        loggedIn = false
+        myUserId = null
+        webStreams = PlaybackStreams()
+        invalidateHome()
     }
 
     override suspend fun logout() {
         withContext(Dispatchers.IO) {
             loginMutex.withLock {
-                if (clientLazy.isInitialized()) {
-                    runCatching { client.logout() }
-                }
-                sessionReady = false
-                loggedIn = false
-                myUserId = null
+                resetWebSessionLocked()
                 sessionStoreLazy?.clear()
-                webStreams = PlaybackStreams()
-                invalidateHome()
                 appContext?.let { ctx ->
                     runCatching { File(ctx.filesDir, HOME_CACHE_FILE).delete() }
                 }
@@ -260,14 +268,14 @@ class RustCatalogRepository(
     }
 
     /** Saves the latest (possibly rotated) tokens after the Rust side refreshes them. */
-    private suspend fun persistSessionLocked() {
+    private suspend fun persistSessionLocked(owner: ULong) {
         val store = sessionStoreLazy ?: return
-        val session = client.sessionInfo() ?: return
+        val session = checkNotNull(client.sessionInfo()) { "Missing session after login" }
         store.save(
             accessToken = session.accessToken,
             refreshToken = session.refreshToken,
             expiresAt = session.expiresAt,
-            userId = (session.userId ?: myUserId)?.toLong(),
+            userId = (session.userId ?: owner).toLong(),
         )
     }
 
@@ -497,8 +505,8 @@ class RustCatalogRepository(
         return Track(
             id = id,
             title = title,
-            artist = entry.optString("artist").ifBlank { "Unknown" },
-            artistHandle = entry.optString("artistHandle").ifBlank { "@unknown" },
+            artist = entry.text("artist").orEmpty().takeUnless { it == "Unknown" && entry.text("artistId") == null }.orEmpty(),
+            artistHandle = entry.text("artistHandle")?.takeUnless { it == "@unknown" && entry.text("artistId") == null }.orEmpty(),
             artistId = entry.optString("artistId").takeIf { it.isNotBlank() },
             isVerifiedArtist = entry.optBoolean("verified", false),
             genre = entry.optString("genre").ifBlank { "SoundCloud" },
@@ -528,9 +536,9 @@ class RustCatalogRepository(
             val entry = JSONObject()
                 .put("trackId", trackId)
                 .put("title", ffiTrack.title)
-                .put("artist", ffiTrack.artist)
+                .put("artist", ffiTrack.artistName)
                 .put("artistId", ffiTrack.artistId?.toString() ?: "")
-                .put("artistHandle", "@" + (ffiTrack.artistHandle ?: "unknown"))
+                .put("artistHandle", ffiTrack.artistHandle?.let { "@$it" }.orEmpty())
                 .put("verified", ffiTrack.artistVerified)
                 .put("genre", ffiTrack.genre?.takeIf { it.isNotBlank() } ?: "SoundCloud")
                 .put("durationMs", ffiTrack.durationMs.toLong())
@@ -1390,6 +1398,14 @@ internal fun JSONObject.trackRestriction(): TrackRestriction? = when {
     else -> null
 }
 
+/** Preserve the position in a collection, not a localized title in the catalog or cache. */
+internal fun missingTrack(id: Long, liked: Boolean) = Track(
+    id = id.toString(), title = "", artist = "", artistHandle = "", genre = "SoundCloud",
+    durationMs = 0L, playsCount = 0L, likesCount = 0L, commentsCount = 0, isLiked = liked,
+    restriction = TrackRestriction.MISSING, artworkPalette = paletteFor(id, ""),
+    waveform = emptyList(), audioFormat = AudioFormatInfo(codec = "AAC", bitrateKbps = 160), uploadedAt = null,
+)
+
 internal fun parseJsonTrack(
     obj: JSONObject,
     forceLiked: Boolean = false,
@@ -1434,11 +1450,11 @@ internal fun parseJsonTrack(
     }
     val user = obj.soundCloudUser()
     val stats = obj.optJSONObject("_embedded")?.optJSONObject("stats") ?: obj
-    val artist = user?.text("username") ?: "Unknown"
+    val artist = user?.text("username").orEmpty()
     val artistId = user?.entityId("users")?.toString()
     val handleSlug = user?.text("permalink")
         ?: user?.text("permalink_url")?.trimEnd('/')?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
-        ?: slug(artist)
+        ?: artist.takeIf { it.isNotBlank() }?.let(::slug)
     val avatarUrl = user?.imageUrl("avatar_url")
     val artworkUrl = obj.imageUrl("artwork_url") ?: avatarUrl
     val tags = obj.text("tag_list").orEmpty()
@@ -1449,7 +1465,7 @@ internal fun parseJsonTrack(
         id = id.toString(),
         title = title,
         artist = artist,
-        artistHandle = "@$handleSlug",
+        artistHandle = handleSlug?.let { "@$it" }.orEmpty(),
         artistId = artistId,
         artistAvatarUrl = avatarUrl,
         isVerifiedArtist = user?.optBoolean("verified", false) ?: false,
@@ -1504,7 +1520,7 @@ internal fun completePlaylistIds(obj: JSONObject, expectedId: ULong): List<ULong
 
 internal fun parseJsonPlaylist(obj: JSONObject, allowPreviews: Boolean = false): Playlist? {
     val id = obj.playlistId() ?: return null
-    val title = obj.text("title") ?: "Untitled playlist"
+    val title = obj.text("title").orEmpty()
     val curator = obj.soundCloudUser()?.text("username") ?: "SoundCloud"
     val tracksArray = obj.optJSONArray("tracks")
     val tracks = buildList {
@@ -1586,6 +1602,7 @@ internal fun encodeCachedTracks(tracks: List<Track>): JSONArray {
         array.put(
             JSONObject()
                 .put("id", t.id)
+                .put("rawMetadata", true)
                 .put("title", t.title)
                 .put("artist", t.artist)
                 .put("artistHandle", t.artistHandle)
@@ -1617,7 +1634,14 @@ internal fun parseCachedTracks(array: JSONArray?): List<Track> {
         for (i in 0 until array.length()) {
             val obj = array.optJSONObject(i) ?: continue
             val id = obj.optString("id").takeIf { it.isNotBlank() } ?: continue
-            val title = obj.optString("title").ifBlank { "Untitled" }
+            val restriction = TrackRestriction.entries.firstOrNull { it.name == obj.optString("restriction") }
+            // v1.2.0 synthesized these strings. Don't translate real titles or artists in newer caches.
+            val legacy = !obj.optBoolean("rawMetadata")
+            val missing = legacy && restriction == TrackRestriction.MISSING && obj.optString("title") == "Недоступный трек"
+            val title = if (missing) "" else obj.text("title").orEmpty()
+            val artist = obj.text("artist").orEmpty()
+            val unknown = legacy && artist == "Unknown" && obj.text("artistId") == null &&
+                obj.optString("artistHandle") in setOf("", "@unknown", "@soundcloud")
             val seed = id.toLongOrNull() ?: title.hashCode().toLong()
             val tagsJson = obj.optJSONArray("tags")
             val tags = buildList {
@@ -1631,15 +1655,15 @@ internal fun parseCachedTracks(array: JSONArray?): List<Track> {
                 Track(
                     id = id,
                     title = title,
-                    artist = obj.optString("artist").ifBlank { "Unknown" },
-                    artistHandle = obj.optString("artistHandle").ifBlank { "@soundcloud" },
+                    artist = if (missing || unknown) "" else artist,
+                    artistHandle = if (missing || unknown) "" else obj.text("artistHandle").orEmpty(),
                     artistId = obj.optString("artistId").takeIf { it.isNotBlank() },
                     artistAvatarUrl = obj.imageUrl("artistAvatarUrl"),
                     isVerifiedArtist = obj.optBoolean("verified", false),
                     genre = obj.text("genre") ?: "SoundCloud",
                     durationMs = obj.optLong("durationMs", 0L),
                     isPreview = obj.optBoolean("isPreview"),
-                    restriction = TrackRestriction.entries.firstOrNull { it.name == obj.optString("restriction") },
+                    restriction = restriction,
                     playsCount = obj.optLong("plays", 0L),
                     likesCount = obj.optLong("likes", 0L),
                     commentsCount = obj.optInt("comments", 0),
@@ -1660,13 +1684,16 @@ internal fun parseCachedTracks(array: JSONArray?): List<Track> {
     }
 }
 
+// The native binding uses "Unknown" only when the user object is absent.
+private val FfiTrack.artistName: String get() = if (artistId == null && artist == "Unknown") "" else artist
+
 internal fun FfiTrack.toUi(): Track {
     val seed = id.toLong()
     return Track(
         id = id.toString(),
-        title = title.ifBlank { "Untitled" },
-        artist = artist.ifBlank { "Unknown" },
-        artistHandle = "@" + (artistHandle ?: slug(artist)),
+        title = title,
+        artist = artistName,
+        artistHandle = artistHandle?.let { "@$it" } ?: artistName.takeIf { it.isNotBlank() }?.let { "@${slug(it)}" }.orEmpty(),
         artistId = artistId?.toString(),
         artistAvatarUrl = artistAvatarUrl?.takeIf { it.isNotBlank() },
         isVerifiedArtist = artistVerified,
@@ -1690,7 +1717,7 @@ internal fun FfiTrack.toUi(): Track {
 private fun FfiComment.toUi(trackId: String = ""): TimedComment = TimedComment(
     id = id.toString(),
     trackId = trackId,
-    author = author.ifBlank { "Unknown" },
+    author = if (author.isBlank() || (authorId == null && author == "Unknown")) "SoundCloud" else author,
     body = body,
     timestampMs = timestampMs.toLong(),
     postedAt = parseInstant(createdAt),
@@ -1702,7 +1729,7 @@ private fun FfiPlaylist.toUi(): Playlist {
     val mappedTracks = tracks.map { it.toUi() }
     return Playlist(
         id = id.toString(),
-        title = title.ifBlank { "Untitled playlist" },
+        title = title,
         reportedTrackCount = trackCount.toInt(),
         curator = user?.username ?: "SoundCloud",
         trackIds = mappedTracks.map { it.id },

@@ -1,8 +1,10 @@
 package dev.soundwave.app.data
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
+import androidx.annotation.WorkerThread
 import androidx.core.content.edit
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
@@ -30,11 +32,46 @@ data class StoredOfficialSession(
  * can retry later without writing any credentials to plaintext preferences.
  */
 @Suppress("DEPRECATION")
-class SessionStore(context: Context) {
+class SessionStore internal constructor(
+    encryptedPrefs: () -> SharedPreferences,
+    legacyPrefs: () -> SharedPreferences,
+) {
+    constructor(context: Context) : this(
+        { createEncryptedPrefs(context.applicationContext) },
+        { context.applicationContext.getSharedPreferences(LEGACY_OFFICIAL_FILE, Context.MODE_PRIVATE) },
+    )
 
-    private val appContext = context.applicationContext
+    private val prefs by lazy(encryptedPrefs)
+    private val legacy by lazy(legacyPrefs)
 
-    private val prefs: SharedPreferences by lazy { createEncryptedPrefs(appContext) }
+    @WorkerThread
+    @SuppressLint("UseKtx") // KTX edit(commit = true) discards the result needed to protect migration.
+    private fun SharedPreferences.commitChanges(changes: SharedPreferences.Editor.() -> Unit): Boolean =
+        edit().apply(changes).commit()
+
+    @WorkerThread
+    private fun commitSession(vararg keys: String, changes: SharedPreferences.Editor.() -> Unit) {
+        val before = prefs.all
+        if (prefs.commitChanges(changes)) return
+        // Android publishes the in-memory change even if the disk write failed. A second
+        // SessionStore in this process must not see an uncommitted migration as complete.
+        val restored = prefs.commitChanges {
+            for (key in keys) {
+                when (val value = before[key]) {
+                    is String -> putString(key, value)
+                    is Long -> putLong(key, value)
+                    else -> remove(key)
+                }
+            }
+        }
+        check(restored) { "Could not restore session preferences" }
+        error("Could not persist session preferences")
+    }
+
+    @WorkerThread
+    private fun clearLegacy() {
+        check(legacy.commitChanges { clear() }) { "Could not clear legacy session" }
+    }
 
     fun load(): StoredSession? {
         val access = prefs.getString(KEY_ACCESS, null)?.takeIf { it.isNotBlank() }
@@ -57,8 +94,9 @@ class SessionStore(context: Context) {
         return stored
     }
 
+    @WorkerThread
     fun save(accessToken: String, refreshToken: String?, expiresAt: Long?, userId: Long?) {
-        prefs.edit {
+        commitSession(KEY_ACCESS, KEY_REFRESH, KEY_EXPIRES, KEY_USER) {
             putString(KEY_ACCESS, accessToken)
             putString(KEY_REFRESH, refreshToken)
             putLong(KEY_EXPIRES, expiresAt ?: 0L)
@@ -66,44 +104,49 @@ class SessionStore(context: Context) {
         }
     }
 
+    @WorkerThread
     fun loadOfficial(): StoredOfficialSession? {
         val encryptedToken = prefs.getString(KEY_OFFICIAL_TOKEN, null)?.takeIf { it.isNotBlank() }
         if (encryptedToken != null) {
             val dd = prefs.getString(KEY_OFFICIAL_DATADOME, null)?.takeIf { it.isNotBlank() }
             val userId = prefs.getLong(KEY_OFFICIAL_USER, 0L).takeIf { it > 0L }
+            // A previous run may have stopped between the durable write and legacy cleanup.
+            if (legacy.contains("token")) clearLegacy()
             return StoredOfficialSession(encryptedToken, dd, userId)
         }
 
         // One-time migration from legacy plaintext sc_official prefs, then wipe plaintext.
-        val legacy = appContext.getSharedPreferences(LEGACY_OFFICIAL_FILE, Context.MODE_PRIVATE)
         val legacyToken = legacy.getString("token", null)?.takeIf { it.isNotBlank() } ?: return null
         val legacyDd = legacy.getString("datadome", null)?.removePrefix("datadome=")?.takeIf { it.isNotBlank() }
         saveOfficial(legacyToken, legacyDd)
-        legacy.edit { clear() }
-        appContext.deleteSharedPreferences(LEGACY_OFFICIAL_FILE)
+        clearLegacy()
         return StoredOfficialSession(legacyToken, legacyDd)
     }
 
+    @WorkerThread
     fun saveOfficial(token: String, datadome: String?) {
         val cleanDd = datadome?.removePrefix("datadome=")?.takeIf { it.isNotBlank() }
-        prefs.edit(commit = true) {
+        commitSession(KEY_OFFICIAL_TOKEN, KEY_OFFICIAL_DATADOME, KEY_OFFICIAL_USER) {
             putString(KEY_OFFICIAL_TOKEN, token)
             putString(KEY_OFFICIAL_DATADOME, cleanDd)
             remove(KEY_OFFICIAL_USER)
         }
     }
 
+    @WorkerThread
     fun saveOfficialUserId(id: Long) {
-        prefs.edit { putLong(KEY_OFFICIAL_USER, id) }
+        commitSession(KEY_OFFICIAL_USER) { putLong(KEY_OFFICIAL_USER, id) }
     }
 
+    @WorkerThread
     fun clearOfficial() {
-        prefs.edit {
+        // Never allow an older plaintext login to reappear after logout.
+        clearLegacy()
+        commitSession(KEY_OFFICIAL_TOKEN, KEY_OFFICIAL_DATADOME, KEY_OFFICIAL_USER) {
             remove(KEY_OFFICIAL_TOKEN)
             remove(KEY_OFFICIAL_DATADOME)
             remove(KEY_OFFICIAL_USER)
         }
-        appContext.getSharedPreferences(LEGACY_OFFICIAL_FILE, Context.MODE_PRIVATE).edit { clear() }
     }
 
     /** True until the account has been restored or greeted once on this install. */
@@ -113,8 +156,9 @@ class SessionStore(context: Context) {
         prefs.edit { putBoolean(KEY_GREETING_SHOWN, true) }
     }
 
+    @WorkerThread
     fun clear() {
-        prefs.edit {
+        commitSession(KEY_ACCESS, KEY_REFRESH, KEY_EXPIRES, KEY_USER) {
             remove(KEY_ACCESS)
             remove(KEY_REFRESH)
             remove(KEY_EXPIRES)

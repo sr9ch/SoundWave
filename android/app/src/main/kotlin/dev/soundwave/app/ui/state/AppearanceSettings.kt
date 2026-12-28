@@ -49,15 +49,16 @@ data class AppearanceSettings(
         private const val DEFAULT_CUSTOM_RGB = 0xFF5500
 
         fun load(context: Context): AppearanceSettings {
-            val prefs = context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE)
-            val language = prefs.getString(LANGUAGE, null)
-            val theme = prefs.getString(THEME, null)
-            val accent = prefs.getString(ACCENT, null)
+            // A stale or malformed preference must not prevent either the UI or playback service starting.
+            val values = context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).all
+            val language = values[LANGUAGE] as? String
+            val theme = values[THEME] as? String
+            val accent = values[ACCENT] as? String
             return AppearanceSettings(
                 language = AppLanguage.entries.find { it.tag == language } ?: AppLanguage.RUSSIAN,
                 theme = AppTheme.entries.find { it.name == theme } ?: AppTheme.BLACK,
                 accent = AccentColor.entries.find { it.name == accent } ?: AccentColor.ORANGE,
-                customAccentRgb = prefs.getInt(CUSTOM_RGB, DEFAULT_CUSTOM_RGB) and 0xFFFFFF,
+                customAccentRgb = (values[CUSTOM_RGB] as? Int)?.takeIf { it in 0..0xFFFFFF } ?: DEFAULT_CUSTOM_RGB,
             )
         }
     }

@@ -63,7 +63,9 @@ internal fun CustomAccentDialog(initialRgb: Int, onDismiss: () -> Unit, onSave: 
     val preview = Color.hsv(hue, saturation, brightness)
 
     fun editHex(input: String) {
-        hex = input.trim().removePrefix("#").uppercase()
+        // Keep one extra character as an invalid sentinel, never a valid truncated prefix.
+        val raw = input.trim().removePrefix("#")
+        hex = raw.take(7).map { if (it in 'a'..'f') it.uppercaseChar() else it }.joinToString("")
         val parsed = hex.parseRgb() ?: return
         val hsv = FloatArray(3)
         android.graphics.Color.colorToHSV(parsed, hsv)

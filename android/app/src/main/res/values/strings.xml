@@ -372,6 +372,10 @@
     <string name="restriction_blocked">Недоступно в SoundCloud</string>
     <string name="restriction_preview">Доступен только фрагмент</string>
     <string name="restriction_unsupported">Нет поддерживаемого потока</string>
+    <string name="missing_track">Недоступный трек</string>
+    <string name="untitled_track">Без названия</string>
+    <string name="unknown_artist">Неизвестный артист</string>
+    <string name="untitled_playlist">Плейлист без названия</string>
     <string name="restriction_missing">Трек недоступен</string>
 
     <!-- Playback, account and library messages -->

@@ -12,16 +12,30 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import dev.soundwave.app.data.encodeCachedTracks
+import dev.soundwave.app.data.parseCachedTracks
+import dev.soundwave.app.data.parseJsonPlaylist
+import dev.soundwave.app.data.parseJsonTrack
+import dev.soundwave.app.ui.displayArtist
+import dev.soundwave.app.ui.displayCount
+import dev.soundwave.app.ui.displayTitle
+import dev.soundwave.app.ui.gainLabel
+import dev.soundwave.app.ui.speedLabel
 import dev.soundwave.app.ui.state.AccentColor
 import dev.soundwave.app.ui.state.AppLanguage
 import dev.soundwave.app.ui.state.AppTheme
 import dev.soundwave.app.ui.state.AppearanceSettings
+import dev.soundwave.app.ui.state.UI_PREFS
 import dev.soundwave.app.ui.state.UiMessage
 import dev.soundwave.app.ui.theme.Accent
+import dev.soundwave.app.ui.theme.AccentTones
 import dev.soundwave.app.ui.theme.BgCanvas
+import dev.soundwave.app.ui.theme.SoundWaveColors
 import dev.soundwave.app.ui.theme.SoundWaveTheme
 import dev.soundwave.app.ui.theme.TextPrimary
 import dev.soundwave.app.ui.timeAgo
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
@@ -109,6 +123,68 @@ class AppearanceTest {
         }
     }
 
+    @Test fun normalAccentTextHasEnoughContrastOnCardsAndMenus() {
+        for (dark in listOf(false, true)) {
+            for (rgb in listOf(0x000000, 0xFFFFFF, 0x737373, 0x7D7D7D, 0x018FE5, 0xFFDDEE, 0x148128)) {
+                val tones = AccentTones(Color(rgb or 0xFF000000.toInt()))
+                for (choice in AccentColor.entries) {
+                    val colors = SoundWaveColors(dark, choice, system = tones, custom = tones)
+                    for (surface in listOf(colors.surfaceBase, colors.surfaceElevated)) {
+                        val a = colors.accent.luminance() + 0.05f
+                        val b = surface.luminance() + 0.05f
+                        assertTrue("$choice $rgb dark=$dark on $surface", maxOf(a, b) / minOf(a, b) >= 4.5f)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test fun cachedPlaceholdersFollowLanguageButRealNamesAreUnchanged() {
+        val legacy = parseCachedTracks(JSONArray("""[
+            {"id":"1","title":"Недоступный трек","artist":"SoundCloud","restriction":"MISSING"},
+            {"id":"2","title":"Original","artist":"Unknown","artistHandle":"@unknown"}
+        ]"""))
+        val real = checkNotNull(parseJsonTrack(JSONObject("""{"id":3,"title":"Недоступный трек",
+            "user":{"username":"Unknown"}}""")))
+        val stored = parseCachedTracks(encodeCachedTracks(legacy + real))
+        val playlist = checkNotNull(parseJsonPlaylist(JSONObject("""{"id":4}""")))
+        val language = mutableStateOf(AppLanguage.RUSSIAN)
+        var labels = emptyList<String>()
+        compose.setContent {
+            SoundWaveTheme(AppearanceSettings(language = language.value)) {
+                labels = listOf(
+                    stored[0].displayTitle(), stored[1].displayArtist(), playlist.displayTitle(), displayCount(1500L),
+                    stored[2].displayTitle(), stored[2].displayArtist(), playlist.copy(title = "Untitled playlist").displayTitle(),
+                )
+            }
+        }
+        val literal = listOf("Недоступный трек", "Unknown", "Untitled playlist")
+        compose.runOnIdle {
+            assertEquals(listOf("Недоступный трек", "Неизвестный артист", "Плейлист без названия", "1,5K") + literal, labels)
+            language.value = AppLanguage.ENGLISH
+        }
+        compose.runOnIdle {
+            assertEquals(listOf("Unavailable track", "Unknown artist", "Untitled playlist", "1.5K") + literal, labels)
+        }
+    }
+
+    @Test fun wrongPreferenceTypesFallBackIndependently() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val before = AppearanceSettings.load(context)
+        val prefs = context.getSharedPreferences(UI_PREFS, 0)
+        val chosen = AppearanceSettings(AppLanguage.ENGLISH, AppTheme.WHITE, AccentColor.CUSTOM)
+        try {
+            chosen.save(context)
+            prefs.edit().putString("app_custom_accent_rgb", "bad").apply()
+            assertEquals(chosen, AppearanceSettings.load(context))
+            prefs.edit().putInt("app_language", 0).putBoolean("app_theme", false)
+                .putInt("app_accent", 42).putInt("app_custom_accent_rgb", 0x238989).apply()
+            assertEquals(AppearanceSettings(customAccentRgb = 0x238989), AppearanceSettings.load(context))
+        } finally {
+            before.save(context)
+        }
+    }
+
     @Test fun preferencesRoundTripAndMessagesUseTheSelectedLanguage() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val before = AppearanceSettings.load(context)
@@ -132,6 +208,10 @@ class AppearanceTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val ru = AppLanguage.RUSSIAN.resources(context)
         val en = AppLanguage.ENGLISH.resources(context)
+        assertEquals("1,25×", ru.speedLabel(1.25f))
+        assertEquals("1.25×", en.speedLabel(1.25f))
+        assertEquals("+2,5", ru.gainLabel(2.5f))
+        assertEquals("+2.5", en.gainLabel(2.5f))
         val now = java.time.Instant.now()
         assertEquals("2 ч.", ru.timeAgo(now.minusSeconds(7200), now))
         assertEquals("2 h", en.timeAgo(now.minusSeconds(7200), now))

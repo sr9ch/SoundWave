@@ -11,10 +11,14 @@ import dev.soundwave.app.ui.state.AccentColor
 
 private val DarkSurface = Color(0xFF121212)
 private val LightSurface = Color(0xFFFAFAFA)
+private val DarkElevated = Color(0xFF202020)
+private val LightElevated = Color(0xFFEFEFF1)
 
 // Accents also color small text. Only adjust a chosen shade when it would be hard to read.
 internal fun Color.readableAccent(dark: Boolean): Color {
-    val surface = if (dark) DarkSurface else LightSurface
+    // Elevated menus are lighter in dark mode and darker in light mode. The stricter
+    // threshold covers both surfaces without changing the saved color or the default orange.
+    val surface = if (dark) DarkElevated else LightElevated
     val limit = if (dark) (surface.luminance() + 0.05f) * 4.5f else (surface.luminance() + 0.05f) / 4.5f
     fun readable(color: Color) = if (dark) color.luminance() + 0.05f >= limit else color.luminance() + 0.05f <= limit
     if (readable(this)) return this
@@ -29,8 +33,9 @@ internal fun Color.readableAccent(dark: Boolean): Color {
 }
 
 @Immutable
-internal data class AccentTones(val onDark: Color, val onLight: Color) {
-    constructor(color: Color) : this(color.readableAccent(true), color.readableAccent(false))
+internal class AccentTones(dark: Color, light: Color = dark) {
+    val onDark = dark.readableAccent(true)
+    val onLight = light.readableAccent(false)
 }
 
 private val Orange = AccentTones(Color(0xFFFF5500), Color(0xFFC54100))
@@ -56,7 +61,7 @@ internal class SoundWaveColors(
 
     val bgCanvas = if (dark) Color.Black else Color.White
     val surfaceBase = if (dark) DarkSurface else LightSurface
-    val surfaceElevated = if (dark) Color(0xFF202020) else Color(0xFFEFEFF1)
+    val surfaceElevated = if (dark) DarkElevated else LightElevated
     val surfaceHigh = if (dark) Color(0xFF2A2A2A) else Color(0xFFE3E3E6)
     val borderSubtle = if (dark) Color(0xFF333333) else Color(0xFFD1D1D4)
     val textPrimary = if (dark) Color.White else Color(0xFF111113)

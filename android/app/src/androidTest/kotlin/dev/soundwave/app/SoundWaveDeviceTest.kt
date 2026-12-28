@@ -11,8 +11,10 @@ import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -404,8 +406,10 @@ class SoundWaveDeviceTest {
         compose.onNodeWithText("Репосты").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Смотреть все").performScrollTo().assertIsDisplayed().performTouchInput { click() }
         compose.runOnIdle { assertFalse(state.isNowPlayingOpen) }
-        compose.waitUntil(5_000) { compose.onNodeWithText("Profile song 4").isDisplayed() }
-        compose.onNodeWithText("Profile song 4").performClick()
+        // Shuffle can put the same title in the mini-player behind this sheet.
+        val fourth = compose.onNode(hasText("Profile song 4") and hasAnyAncestor(hasTestTag("profile_all_tracks")))
+        compose.waitUntil(5_000) { fourth.isDisplayed() }
+        fourth.performClick()
         compose.runOnIdle { assertEquals("t6", state.currentTrackId) }
     }
 
@@ -590,6 +594,8 @@ class SoundWaveDeviceTest {
         compose.onNodeWithContentDescription("Яркость").performSemanticsAction(SemanticsActions.SetProgress) { it(0f) }
         compose.onNodeWithText("000000").assertExists()
         compose.onNode(hasSetTextAction()).performTextReplacement("ZZZZZZ")
+        compose.onNodeWithText("Сохранить").assertIsNotEnabled()
+        compose.onNode(hasSetTextAction()).performTextReplacement("#018fe5" + "F".repeat(4096))
         compose.onNodeWithText("Сохранить").assertIsNotEnabled()
         compose.onNode(hasSetTextAction()).performTextReplacement("#018fe5")
         tapText("Сохранить")

@@ -1,6 +1,7 @@
 package dev.soundwave.app.ui.state
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.annotation.StringRes
@@ -53,6 +54,7 @@ import dev.soundwave.app.domain.TimedComment
 import dev.soundwave.app.domain.Track
 import dev.soundwave.app.domain.TrackRestriction
 import dev.soundwave.app.playback.PlaybackCommandBridge
+import dev.soundwave.app.ui.placeholderTitle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
@@ -309,6 +311,26 @@ data class SoundWaveUiState(
         get() = tracksById.values.count { it.isLiked }
 }
 
+/** Bound only after the stable owner ID is known. Unscoped 1.2.0 data has no trustworthy owner. */
+internal class AccountHistory(private val prefs: SharedPreferences, owner: String) {
+    private val searches = "recent_searches:$owner"
+    private val tracks = "history_track_ids:$owner"
+
+    fun read(): Pair<List<String>, List<String>> {
+        if (prefs.contains("recent_searches") || prefs.contains("history_track_ids")) {
+            prefs.edit { remove("recent_searches"); remove("history_track_ids") }
+        }
+        fun readList(key: String, limit: Int): List<String> = runCatching {
+            val items = JSONArray(prefs.getString(key, null) ?: return emptyList())
+            (0 until minOf(limit, items.length())).mapNotNull { (items.opt(it) as? String)?.takeIf(String::isNotBlank) }
+        }.getOrDefault(emptyList())
+        return readList(searches, 8) to readList(tracks, 30)
+    }
+
+    fun saveRecents(values: List<String>) = prefs.edit { putString(searches, JSONArray(values.take(8)).toString()) }
+    fun saveHistory(ids: List<String>) = prefs.edit { putString(tracks, JSONArray(ids.take(30)).toString()) }
+}
+
 class SoundWaveViewModel(
     private val repository: CatalogRepository = RustCatalogRepository(),
     private val player: AudioPlayer = NoopAudioPlayer,
@@ -336,6 +358,7 @@ class SoundWaveViewModel(
 
     private val favoritesMutex = Mutex()
     private var favoritesOwner: String? = null
+    private var history: AccountHistory? = null
     private var likesJob: Job? = null
     private var accountEpoch = 0L
     private val pendingReposts = mutableSetOf<Pair<Long, String>>()
@@ -476,43 +499,21 @@ class SoundWaveViewModel(
     private fun loadPersistedState() {
         val ctx = appContext ?: return
         viewModelScope.launch(ioDispatcher) {
-            val prefs = ctx.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE)
-            val savedRecents = prefs.getString(KEY_RECENT_SEARCHES, null)?.let { raw ->
-                runCatching {
-                    val arr = JSONArray(raw)
-                    buildList {
-                        for (i in 0 until arr.length()) {
-                            arr.optString(i).takeIf { it.isNotBlank() }?.let(::add)
-                        }
-                    }
-                }.getOrDefault(emptyList())
-            }.orEmpty()
-            val savedHistory = prefs.getString(KEY_HISTORY_IDS, null)?.let { raw ->
-                runCatching {
-                    val arr = JSONArray(raw)
-                    buildList {
-                        for (i in 0 until arr.length()) {
-                            arr.optString(i).takeIf { it.isNotBlank() }?.let(::add)
-                        }
-                    }
-                }.getOrDefault(emptyList())
-            }.orEmpty()
-            val savedLab = prefs.getString(KEY_AUDIO_LAB, null)?.let(::decodeAudioLab)
-            val shuffle = prefs.getBoolean(KEY_SHUFFLE, false)
-            val repeat = prefs.getString(KEY_REPEAT, null)
+            val values = ctx.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).all
+            val savedLab = (values[KEY_AUDIO_LAB] as? String)?.let(::decodeAudioLab)
+            val shuffle = values[KEY_SHUFFLE] as? Boolean ?: false
+            val repeat = (values[KEY_REPEAT] as? String)
                 ?.let { runCatching { RepeatMode.valueOf(it) }.getOrNull() }
                 ?: RepeatMode.OFF
-            val autoplay = prefs.getBoolean(KEY_AUTOPLAY, true)
+            val autoplay = values[KEY_AUTOPLAY] as? Boolean ?: true
             val playerSettings = PlayerSettings(
-                tapToPlayPause = prefs.getBoolean(KEY_TAP_PLAY_PAUSE, true),
-                swipeToSkip = prefs.getBoolean(KEY_SWIPE_SKIP, true),
-                showTimedComments = prefs.getBoolean(KEY_TIMED_COMMENTS, true),
+                tapToPlayPause = values[KEY_TAP_PLAY_PAUSE] as? Boolean ?: true,
+                swipeToSkip = values[KEY_SWIPE_SKIP] as? Boolean ?: true,
+                showTimedComments = values[KEY_TIMED_COMMENTS] as? Boolean ?: true,
             )
 
             _uiState.update { state ->
                 state.copy(
-                    recentSearches = if (state.recentSearches.isEmpty()) savedRecents else state.recentSearches,
-                    historyTrackIds = if (state.historyTrackIds.isEmpty()) savedHistory else state.historyTrackIds,
                     audioLab = savedLab ?: state.audioLab,
                     shuffleEnabled = shuffle,
                     repeatMode = repeat,
@@ -527,21 +528,9 @@ class SoundWaveViewModel(
         }
     }
 
-    private fun persistRecents(recents: List<String>) {
-        val ctx = appContext ?: return
-        val arr = JSONArray().apply { recents.forEach(::put) }
-        ctx.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit {
-            putString(KEY_RECENT_SEARCHES, arr.toString())
-        }
-    }
+    private fun persistRecents(recents: List<String>) { history?.saveRecents(recents) }
 
-    private fun persistHistory(historyIds: List<String>) {
-        val ctx = appContext ?: return
-        val arr = JSONArray().apply { historyIds.take(30).forEach(::put) }
-        ctx.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit {
-            putString(KEY_HISTORY_IDS, arr.toString())
-        }
-    }
+    private fun persistHistory(historyIds: List<String>) { history?.saveHistory(historyIds) }
 
     private fun persistPlaybackPrefs(state: SoundWaveUiState) {
         val ctx = appContext ?: return
@@ -652,6 +641,7 @@ class SoundWaveViewModel(
     private fun switchAccount() {
         accountEpoch++
         favoritesOwner = null
+        history = null
         likesJob?.cancel()
         chartJob?.cancel()
         likeEdits.clear()
@@ -666,49 +656,26 @@ class SoundWaveViewModel(
         searchJob?.cancel()
         debounceSearchJob?.cancel()
         playlistLoadJob?.cancel()
-        playlistPlaybackJob?.cancel()
         artistLoadJob?.cancel()
-        cancelRadio()
+        resetPlayback(replacing = false)
+        queueEdited = false
+        sleepTimerJob?.cancel()
+        sleepTimerDeadlineMs = null
+        // Start clean rather than carrying new account-specific fields over by default.
         _uiState.update { state ->
-            state.copy(
-                accountName = null,
-                accountId = null,
-                localLikeIds = emptySet(),
-                cloudLikeIds = null,
-                homeFeed = HomeFeedData(emptyList(), emptyList(), emptyList()),
-                genreChart = null,
-                currentTrackId = if (queueEdited) state.currentTrackId else null,
-                queueTrackIds = if (queueEdited) state.queueTrackIds else emptyList(),
-                likesError = null,
-                isLoadingLikes = false,
-                trackNotice = null,
-                isSearching = false,
-                isLoading = false,
-                isRefreshing = false,
-                selectedPlaylistId = null,
-                isPlaylistLoading = false,
-                selectedArtist = null,
-                isOwnProfile = false,
-                isArtistLoading = false,
-                artistTracks = emptyList(),
-                profileRepostIds = emptyList(),
-                profilePostsFailed = false,
-                publicArtistPlaylists = emptyList(),
-                remoteSearchTrackIds = emptyList(),
-                remoteSearchArtists = emptyList(),
-                remoteSearchPlaylists = emptyList(),
-                searchCompletedQuery = null,
-                commentsByTrack = emptyMap(),
-                commentDrafts = emptyMap(),
-                sendingComments = emptySet(),
-                failedCommentLoads = emptySet(),
-                feedItems = emptyList(),
-                playlists = emptyList(),
-                playlistLibraryState = PlaylistLibraryState.LOADING,
-                artists = emptyList(),
-                tracksById = state.tracksById.mapValues { (_, track) ->
-                    track.copy(isLiked = false, isReposted = false)
-                },
+            val offline = state.downloads.filter { !it.localPath.isNullOrBlank() }
+                .map { it.copy(isLiked = false, isReposted = false) }
+            SoundWaveUiState(
+                activeTab = state.activeTab,
+                librarySort = state.librarySort,
+                downloads = offline,
+                tracksById = offline.associateBy { it.id },
+                appearance = state.appearance,
+                playerSettings = state.playerSettings,
+                shuffleEnabled = state.shuffleEnabled,
+                repeatMode = state.repeatMode,
+                autoplayRadio = state.autoplayRadio,
+                audioLab = state.audioLab.copy(sleepTimer = SleepTimerOption.OFF, sleepTimerRemainingSec = null),
             )
         }
         PlaybackCommandBridge.notifyLikedState(false)
@@ -716,7 +683,17 @@ class SoundWaveViewModel(
 
     private suspend fun loadFavorites(owner: String?, epoch: Long) {
         if (owner == null || epoch != accountEpoch) return
-        _uiState.update { it.copy(accountId = owner.takeUnless { id -> id == GUEST }) }
+        val scoped = appContext?.let { AccountHistory(it.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE), owner) }
+        val previousHistory = scoped?.let { withContext(ioDispatcher) { it.read() } }
+        if (epoch != accountEpoch) return
+        history = scoped
+        _uiState.update { state ->
+            state.copy(
+                accountId = owner.takeUnless { it == GUEST },
+                recentSearches = state.recentSearches.ifEmpty { previousHistory?.first.orEmpty() },
+                historyTrackIds = state.historyTrackIds.ifEmpty { previousHistory?.second.orEmpty() },
+            )
+        }
         favoritesMutex.withLock {
             // A confirmed like is cached separately: an unlike must still go to SoundCloud.
             val cloud = try {
@@ -1279,18 +1256,18 @@ class SoundWaveViewModel(
     fun logout() {
         sessionJob?.cancel()
         sessionJob = viewModelScope.launch {
+            val previousName = _uiState.value.accountName
+            persistHistory(emptyList())
             switchAccount()
             val mobileCleared = appContext == null || runCatching { WebMutationClient.clearMobileToken() }.isSuccess
             val sessionCleared = runCatching { repository.logout() }.isSuccess
             currentCoroutineContext().ensureActive()
-            persistHistory(emptyList())
-            _uiState.update { state ->
-                state.copy(
-                    historyTrackIds = emptyList(),
-                    snackbarMessage = if (mobileCleared && sessionCleared) UiMessage(R.string.notice_signed_out)
-                        else UiMessage(R.string.notice_logout_failed),
-                )
+            if (!mobileCleared || !sessionCleared) {
+                // Keep the logout action available for retry; don't load a guest library on a failed logout.
+                _uiState.update { it.copy(accountName = previousName, snackbarMessage = UiMessage(R.string.notice_logout_failed)) }
+                return@launch
             }
+            _uiState.update { it.copy(snackbarMessage = UiMessage(R.string.notice_signed_out)) }
             loadFavorites(GUEST, accountEpoch)
             refreshCatalog(force = true)
         }
@@ -1313,6 +1290,7 @@ class SoundWaveViewModel(
             _uiState.update { it.copy(snackbarMessage = UiMessage(R.string.notice_already_downloading)) }
             return
         }
+        val epoch = accountEpoch
         android.util.Log.i("SoundWave", "download requested: $trackId")
         viewModelScope.launch {
             _uiState.update {
@@ -1323,6 +1301,7 @@ class SoundWaveViewModel(
             }
             try {
                 val path = withContext(ioDispatcher) { repository.downloadTrack(trackId) }
+                if (epoch != accountEpoch) return@launch
                 if (path.isNullOrBlank()) {
                     _uiState.update {
                         it.copy(snackbarMessage = UiMessage(R.string.notice_download_empty))
@@ -1341,13 +1320,14 @@ class SoundWaveViewModel(
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
+                if (epoch != accountEpoch) return@launch
                 android.util.Log.e("SoundWave", "download failed: ${error.javaClass.simpleName}")
                 val detail = error.catalogMessage()
                 _uiState.update {
                     it.copy(snackbarMessage = UiMessage(R.string.notice_download_failed, detail))
                 }
             } finally {
-                _uiState.update { it.copy(downloadingTrackIds = it.downloadingTrackIds - trackId) }
+                if (epoch == accountEpoch) _uiState.update { it.copy(downloadingTrackIds = it.downloadingTrackIds - trackId) }
             }
         }
     }
@@ -1357,6 +1337,7 @@ class SoundWaveViewModel(
         downloadsJob = viewModelScope.launch {
             val list = try {
                 withContext(ioDispatcher) { repository.getDownloads() }.distinctBy { it.id }
+                    .map { it.copy(isLiked = false, isReposted = false) }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -1475,7 +1456,7 @@ class SoundWaveViewModel(
                     activeTab = AppTab.LIBRARY,
                     isLibrarySectionOpen = true,
                     librarySection = LibrarySection.PLAYLISTS,
-                    snackbarMessage = UiMessage(R.string.notice_created, playlist.title),
+                    snackbarMessage = UiMessage(R.string.notice_created, playlist.title.ifBlank { UiMessage(R.string.untitled_playlist) }),
                 )
             }
         }
@@ -1520,7 +1501,7 @@ class SoundWaveViewModel(
                 s.copy(
                     playlists = listOf(playlist) + s.playlists.filterNot { it.id == playlist.id },
                     snackbarMessage = if (confirmed) {
-                        UiMessage(R.string.notice_queue_saved, playlist.title)
+                        UiMessage(R.string.notice_queue_saved, playlist.title.ifBlank { UiMessage(R.string.untitled_playlist) })
                     } else {
                         UiMessage(R.string.notice_queue_unconfirmed)
                     },
@@ -1746,12 +1727,14 @@ class SoundWaveViewModel(
         applyDspReplayGain(lab.replayGainEnabled)
         playingSource = source
         hasPreparedMedia = true
+        val resources = localizedResources
+        val title = track.title.ifBlank { resources?.getString(track.placeholderTitle).orEmpty() }
         player.play(
             url = source.url,
             positionMs = startPosition,
             playWhenReady = true,
-            title = if (track.isPreview) localizedResources?.getString(R.string.preview_artist, track.title) ?: "Фрагмент · ${track.title}" else track.title,
-            artist = track.artist,
+            title = if (track.isPreview) resources?.getString(R.string.preview_artist, title) ?: "Фрагмент · $title" else title,
+            artist = track.artist.ifBlank { resources?.getString(R.string.unknown_artist).orEmpty() },
             artworkUrl = track.artworkUrl,
         )
         if (!hasPreparedMedia || playingSource !== source) return
@@ -1785,6 +1768,7 @@ class SoundWaveViewModel(
             val related = withContext(ioDispatcher) {
                 runCatching { repository.getRelatedTracks(seedTrackId) }.getOrDefault(emptyList())
             }
+            currentCoroutineContext().ensureActive()
             if (related.isEmpty()) return@launch
             _uiState.update { s ->
                 if (!s.autoplayRadio || s.repeatMode != RepeatMode.OFF || s.currentTrackId != seedTrackId) return@update s
@@ -2134,7 +2118,7 @@ class SoundWaveViewModel(
         }
         startCollection(available, shuffle)
         val label = if (available.all { it.isPreview }) R.string.notice_previews else R.string.notice_playing
-        _uiState.update { it.copy(snackbarMessage = UiMessage(label, playlist.title)) }
+        _uiState.update { it.copy(snackbarMessage = UiMessage(label, playlist.title.ifBlank { UiMessage(R.string.untitled_playlist) })) }
     }
 
     fun playPlaylist(playlistId: String) = playPlaylist(playlistId, shuffle = null)
@@ -2576,7 +2560,7 @@ class SoundWaveViewModel(
             val cleaned = state.queueTrackIds.filterNot { it == trackId }
             state.copy(
                 queueTrackIds = listOf(trackId) + cleaned,
-                snackbarMessage = UiMessage(R.string.notice_queue_next, track.title),
+                snackbarMessage = UiMessage(R.string.notice_queue_next, track.title.ifBlank { UiMessage(track.placeholderTitle) }),
             )
         }
         prefetchNextTrack()
@@ -2709,6 +2693,7 @@ class SoundWaveViewModel(
         searchJob = viewModelScope.launch {
             runCatching { withContext(ioDispatcher) { repository.search(clean) } }
                 .onSuccess { results ->
+                    currentCoroutineContext().ensureActive()
                     _uiState.update { state ->
                         if (state.searchQuery.trim() != clean) return@update state
                         val following = state.artists.associate { it.id to it.isFollowing }
@@ -2727,6 +2712,7 @@ class SoundWaveViewModel(
                 }
                 .onFailure { error ->
                     if (error is kotlinx.coroutines.CancellationException) throw error
+                    currentCoroutineContext().ensureActive()
                     android.util.Log.e("SoundWave", "search failed: ${error.javaClass.simpleName}")
                     val message = error.catalogMessage()
                     _uiState.update { state ->
@@ -3002,8 +2988,6 @@ class SoundWaveViewModel(
     private companion object {
         const val GUEST = "guest"
         const val LIKE_SYNC_GRACE_MS = 120_000L
-        const val KEY_RECENT_SEARCHES = "recent_searches"
-        const val KEY_HISTORY_IDS = "history_track_ids"
         const val KEY_AUDIO_LAB = "audio_lab_config"
         const val KEY_SHUFFLE = "shuffle_enabled"
         const val KEY_REPEAT = "repeat_mode"

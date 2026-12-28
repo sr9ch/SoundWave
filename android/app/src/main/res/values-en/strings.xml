@@ -371,6 +371,10 @@
     <string name="restriction_blocked">Unavailable on SoundCloud</string>
     <string name="restriction_preview">Only a preview is available</string>
     <string name="restriction_unsupported">No supported stream</string>
+    <string name="missing_track">Unavailable track</string>
+    <string name="untitled_track">Untitled</string>
+    <string name="unknown_artist">Unknown artist</string>
+    <string name="untitled_playlist">Untitled playlist</string>
     <string name="restriction_missing">Track unavailable</string>
 
     <!-- Playback, account and library messages -->

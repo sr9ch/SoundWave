@@ -1,16 +1,19 @@
 package dev.soundwave.app
 
+import android.content.SharedPreferences
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.soundwave.app.data.CloudLikesSnapshot
 import dev.soundwave.app.data.FileCloudLikesCache
 import dev.soundwave.app.data.LikeEdit
 import dev.soundwave.app.data.RustCatalogRepository
+import dev.soundwave.app.data.SessionStore
 import dev.soundwave.app.data.completePlaylistIds
 import dev.soundwave.app.data.encodeCachedTracks
 import dev.soundwave.app.data.parseCachedTracks
 import dev.soundwave.app.data.parseJsonPlaylist
 import dev.soundwave.app.data.parseJsonTrack
+import dev.soundwave.app.ui.state.AccountHistory
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -26,6 +29,75 @@ import java.nio.file.Files
 
 @RunWith(AndroidJUnit4::class)
 class CatalogStorageTest {
+    @Test fun recentSearchesAndHistoryAreBoundToOwnerAfterReopen() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val file = "account_history_test"
+        val prefs = context.getSharedPreferences(file, 0)
+        try {
+            prefs.edit().clear().putString("recent_searches", "[\"unowned\"]")
+                .putString("history_track_ids", "[\"legacy\"]").apply()
+            val a = AccountHistory(prefs, "41")
+            assertTrue(a.read().let { it.first.isEmpty() && it.second.isEmpty() })
+            assertFalse(prefs.contains("recent_searches") || prefs.contains("history_track_ids"))
+            a.saveRecents(listOf("first"))
+            a.saveHistory(listOf("t1"))
+            val guest = AccountHistory(prefs, "guest")
+            assertTrue(guest.read().let { it.first.isEmpty() && it.second.isEmpty() })
+            guest.saveRecents(listOf("guest search"))
+            assertTrue(AccountHistory(prefs, "42").read().let { it.first.isEmpty() && it.second.isEmpty() })
+            assertEquals(listOf("first") to listOf("t1"), AccountHistory(context.getSharedPreferences(file, 0), "41").read())
+            assertEquals(listOf("guest search"), AccountHistory(prefs, "guest").read().first)
+        } finally {
+            context.deleteSharedPreferences(file)
+        }
+    }
+
+    @Test fun failedCommitPreservesLegacyLoginAndFailedLogoutCanBeRetriedAfterReopen() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val encrypted = context.getSharedPreferences("session_test_target", 0)
+        val legacy = context.getSharedPreferences("session_test_legacy", 0)
+        var failNext = true
+        // Simulate the in-memory change Android publishes even for a failed disk write.
+        val faulty = object : SharedPreferences by encrypted {
+            override fun edit(): SharedPreferences.Editor {
+                val editor = encrypted.edit()
+                return object : SharedPreferences.Editor by editor {
+                    override fun commit(): Boolean {
+                        val committed = editor.commit()
+                        if (!failNext) return committed
+                        failNext = false
+                        return false
+                    }
+                }
+            }
+        }
+        fun reopen() = SessionStore({ faulty }, { legacy })
+        try {
+            encrypted.edit().clear().apply()
+            legacy.edit().clear().putString("token", "fixture").apply()
+            assertTrue(runCatching { reopen().loadOfficial() }.isFailure)
+            assertTrue(legacy.contains("token"))
+            assertFalse(encrypted.contains("official_token"))
+            assertTrue(reopen().loadOfficial()?.token == "fixture")
+            assertTrue(legacy.all.isEmpty())
+            reopen().saveOfficialUserId(41)
+            failNext = true
+            assertTrue(runCatching { reopen().clearOfficial() }.isFailure)
+            assertEquals(41L, reopen().loadOfficial()?.userId)
+            reopen().clearOfficial()
+            assertNull(reopen().loadOfficial())
+            reopen().save("fixture", null, null, 42L)
+            failNext = true
+            assertTrue(runCatching { reopen().clear() }.isFailure)
+            assertEquals(42L, reopen().load()?.userId)
+            reopen().clear()
+            assertNull(reopen().load())
+        } finally {
+            context.deleteSharedPreferences("session_test_target")
+            context.deleteSharedPreferences("session_test_legacy")
+        }
+    }
+
     @Test fun likesSurviveDiskReopenWithInterruptedAddAndLegacyCache() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         val temp = Files.createTempDirectory(context.cacheDir.toPath(), "liked").toFile()

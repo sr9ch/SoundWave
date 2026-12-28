@@ -69,13 +69,15 @@ import dev.soundwave.app.R
 import dev.soundwave.app.domain.FeedFilter
 import dev.soundwave.app.domain.FeedItem
 import dev.soundwave.app.domain.Track
-import dev.soundwave.app.domain.formatCompactCount
 import dev.soundwave.app.domain.formatDuration
 import dev.soundwave.app.ui.components.ArtworkTile
 import dev.soundwave.app.ui.components.AvatarImage
 import dev.soundwave.app.ui.components.MiniWaveformPreview
 import dev.soundwave.app.ui.components.PrimaryButton
 import dev.soundwave.app.ui.components.SecondaryButton
+import dev.soundwave.app.ui.displayArtist
+import dev.soundwave.app.ui.displayCount
+import dev.soundwave.app.ui.displayTitle
 import dev.soundwave.app.ui.state.SoundWaveUiState
 import dev.soundwave.app.ui.theme.AccentOnArtwork
 import dev.soundwave.app.ui.theme.BorderSubtle
@@ -164,7 +166,7 @@ fun FeedScreen(
                     onOpenComments = { onOpenCommentsForTrack(track.id) },
                     onArtistClick = {
                         track.artistId?.let { id ->
-                            onOpenArtist(id, track.artist, track.artistHandle)
+                            onOpenArtist(id, track.artist.ifBlank { null }, track.artistHandle)
                         }
                     },
                     modifier = Modifier.fillMaxWidth().height(maxOf(maxHeight, minimumHeight)),
@@ -359,7 +361,7 @@ private fun FeedTrackCard(
                     Spacer(Modifier.height(12.dp))
                 }
                 Text(
-                    text = track.title,
+                    text = track.displayTitle(),
                     style = MaterialTheme.typography.headlineMedium,
                     color = Color.White,
                     maxLines = 2,
@@ -377,13 +379,13 @@ private fun FeedTrackCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     AvatarImage(
-                        name = track.artist,
+                        name = track.displayArtist(),
                         avatarUrl = track.artistAvatarUrl,
                         accent = track.artworkPalette.secondary,
                         modifier = Modifier.size(32.dp),
                     )
                     Text(
-                        text = track.artist,
+                        text = track.displayArtist(),
                         style = MaterialTheme.typography.titleMedium,
                         color = Color.White,
                         maxLines = 1,
@@ -409,7 +411,7 @@ private fun FeedTrackCard(
                     val resources = LocalResources.current
                     Text(
                         text = buildList {
-                            add(formatCompactCount(track.playsCount))
+                            add(displayCount(track.playsCount))
                             add(resources.timeAgo(item.postedAt))
                             if (track.genre.isNotBlank()) add("#${track.genre}")
                         }.joinToString(" · "),
@@ -441,14 +443,14 @@ private fun FeedTrackCard(
             ) {
                 FeedAction(
                     icon = if (track.isLiked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
-                    label = formatCompactCount(track.likesCount),
+                    label = displayCount(track.likesCount),
                     description = if (track.isLiked) stringResource(R.string.remove_liked) else stringResource(R.string.like_action),
                     active = track.isLiked,
                     onClick = onToggleLike,
                 )
                 FeedAction(
                     icon = Icons.Outlined.ChatBubbleOutline,
-                    label = formatCompactCount(track.commentsCount.toLong()),
+                    label = displayCount(track.commentsCount.toLong()),
                     description = stringResource(R.string.comments),
                     onClick = onOpenComments,
                 )
