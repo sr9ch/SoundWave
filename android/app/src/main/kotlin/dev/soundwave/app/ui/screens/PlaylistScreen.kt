@@ -259,14 +259,14 @@ internal fun CollectionPage(
 
 @Composable
 internal fun CollectionPlayButton(
+    modifier: Modifier = Modifier,
     contentDescription: String = stringResource(R.string.listen),
     isPlaying: Boolean = false,
-    modifier: Modifier = Modifier.size(52.dp),
     onClick: () -> Unit,
 ) {
     IconButton(
         onClick = onClick,
-        modifier = modifier.background(TextPrimary, CircleShape),
+        modifier = modifier.size(52.dp).background(TextPrimary, CircleShape),
     ) {
         Icon(
             imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,

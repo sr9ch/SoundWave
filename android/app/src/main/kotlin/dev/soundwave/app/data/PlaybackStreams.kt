@@ -34,7 +34,8 @@ internal class PlaybackStreams(
     ): String {
         val key = Key(id, quality)
         val start = now()
-        urls[key]?.takeIf { it.expiresAt > start }?.let { return it.url }
+        val previous = urls[key]
+        previous?.takeIf { it.expiresAt > start }?.let { return it.url }
         val url = try {
             web().takeIf(String::isNotBlank) ?: throw FfiException.NoStream(id)
         } catch (e: FfiException) {
@@ -65,8 +66,10 @@ internal class PlaybackStreams(
             pairedUrl?.takeIf(String::isNotBlank) ?: throw StreamUnavailableException(reason)
         }
         currentCoroutineContext().ensureActive()
-        urls.entries.removeIf { it.value.expiresAt <= start }
-        urls[key] = Entry(url, start + if (account == null) 600_000L else 120_000L)
-        return url
+        // A slow prefetch must not overwrite an alternate selected after playback failed.
+        val finished = now()
+        urls.forEach { (k, entry) -> if (entry.expiresAt <= finished) urls.remove(k, entry) }
+        val fresh = Entry(url, finished + if (account == null) 600_000L else 120_000L)
+        return (urls.putIfAbsent(key, fresh) ?: fresh).url
     }
 }

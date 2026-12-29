@@ -172,7 +172,7 @@
     <string name="title">Title</string>
     <string name="preview_only">Preview only</string>
     <string name="previews_only">Previews only</string>
-    <string name="unavailable_count">%1$d more unavailable</string>
+    <string name="unavailable_count">Additional unavailable tracks: %1$d</string>
     <string name="available_count">Available: %1$d of %2$d</string>
     <string name="station">Station</string>
     <string name="playlist">Playlist</string>
@@ -216,6 +216,7 @@
     <string name="search_content">SoundCloud tracks, artists and playlists</string>
     <string name="search_failed">Search failed</string>
     <string name="nothing_found">No results for “%1$s”</string>
+    <string name="search_genres">Genres</string>
     <string name="search_genre_hint">Try a genre (Techno, Phonk, Ambient) or an artist name.</string>
     <string name="clear_search">Clear search</string>
     <string name="searching">Searching SoundCloud…</string>

@@ -81,7 +81,7 @@ pub async fn resolve(sc: &SoundCloud, track: &Track, kind: StreamKind) -> Result
                 let Some(url) = value.get("url").and_then(|v| v.as_str()) else {
                     continue;
                 };
-                if url.is_empty() {
+                if url.trim().is_empty() {
                     continue;
                 }
                 return Ok(StreamInfo {
@@ -163,11 +163,15 @@ fn score(t: &Transcoding, kind: StreamKind) -> i32 {
 }
 
 fn protocol_of(t: &Transcoding, final_url: &str) -> Protocol {
-    if t.protocol() == "hls"
-        || t.url.contains("/hls")
-        || final_url.contains(".m3u8")
-        || final_url.contains("/hls")
-    {
+    let hls = |url: &str| {
+        let path = url
+            .split(['?', '#'])
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        path.ends_with(".m3u8") || path.contains("/hls")
+    };
+    if t.protocol() == "hls" || hls(&t.url) || hls(final_url) {
         Protocol::Hls
     } else {
         Protocol::Progressive
@@ -177,6 +181,22 @@ fn protocol_of(t: &Transcoding, final_url: &str) -> Protocol {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn playlist_detection_ignores_signed_query_parameters() {
+        let t = Transcoding {
+            url: "https://cdn.example/track?ref=/hls".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            protocol_of(&t, "https://cdn.example/file.mp3?src=a.m3u8"),
+            Protocol::Progressive
+        );
+        assert_eq!(
+            protocol_of(&t, "https://cdn.example/stream.M3U8?sig=123"),
+            Protocol::Hls
+        );
+    }
 
     #[test]
     fn stream_preferences_use_the_advertised_tier_and_rate() {

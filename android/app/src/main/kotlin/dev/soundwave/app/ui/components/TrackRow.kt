@@ -129,7 +129,7 @@ fun TrackRow(
                 if (track.isVerifiedArtist) {
                     Icon(
                         imageVector = Icons.Rounded.CheckCircle,
-                        contentDescription = null,
+                        contentDescription = stringResource(R.string.verified_artist),
                         tint = Accent,
                         modifier = Modifier.size(12.dp),
                     )
@@ -152,7 +152,7 @@ fun TrackRow(
                     "$label · ${formatDuration(track.durationMs)}"
                 }
                 Text(
-                    text = if (track.isAvailable) telemetryText else stringResource(track.restriction!!.labelRes),
+                    text = track.restriction?.takeUnless { track.isAvailable }?.let { stringResource(it.labelRes) } ?: telemetryText,
                     style = MaterialTheme.typography.bodySmall,
                     color = if (track.isPreview) TextSecondary else TextMuted,
                     maxLines = 1,

@@ -99,7 +99,9 @@ internal class UpdateViewModel(
         preferences.includePreviews = enabled
         preferences.lastSuccess = null
         preferences.lastAttempt = null
-        if (state.value.stage == UpdateStage.DOWNLOADING) {
+        // Keep a stable download across channel changes, but never offer an
+        // in-flight preview for installation once the user opts out.
+        if (state.value.stage == UpdateStage.DOWNLOADING && (enabled || state.value.release?.isPreview != true)) {
             mutableState.update { it.copy(includePreviews = enabled) }
             return
         }

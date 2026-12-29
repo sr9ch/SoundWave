@@ -447,13 +447,16 @@ class SoundWaveViewModel(
                 if (!hasPreparedMedia) return
                 val state = _uiState.value
                 val current = state.currentTrack
-                if (current != null && current.durationMs <= 0L && durationMs > 0L) {
+                // Preview metadata can describe the full song until Media3 knows the clip length.
+                val useMediaDuration = current != null && durationMs > 0L &&
+                    (current.durationMs <= 0L || current.isPreview)
+                if (current != null && useMediaDuration && current.durationMs != durationMs) {
                     _uiState.update { s ->
                         val t = s.tracksById[current.id] ?: return@update s
                         s.copy(tracksById = s.tracksById + (current.id to t.copy(durationMs = durationMs)))
                     }
                 }
-                val trackDuration = current?.durationMs?.takeIf { it > 0L } ?: durationMs
+                val trackDuration = if (useMediaDuration) durationMs else current?.durationMs ?: durationMs
                 val clampedPos = if (trackDuration > 0L) positionMs.coerceIn(0L, trackDuration) else positionMs.coerceAtLeast(0L)
                 _playbackPositionMs.value = clampedPos
 
@@ -1871,7 +1874,7 @@ class SoundWaveViewModel(
             url = source.url,
             positionMs = startPosition,
             playWhenReady = true,
-            title = if (track.isPreview) resources?.getString(R.string.preview_artist, title) ?: "Фрагмент · $title" else title,
+            title = if (track.isPreview) resources?.getString(R.string.preview_artist, title) ?: title else title,
             artist = track.artist.ifBlank { resources?.getString(R.string.unknown_artist).orEmpty() },
             artworkUrl = track.artworkUrl,
         )
@@ -2511,6 +2514,7 @@ class SoundWaveViewModel(
     }
 
     fun seekToFraction(fraction: Float) {
+        if (!fraction.isFinite()) return
         val duration = _uiState.value.currentTrack?.durationMs ?: return
         seekTo((duration * fraction.coerceIn(0f, 1f)).toLong())
     }

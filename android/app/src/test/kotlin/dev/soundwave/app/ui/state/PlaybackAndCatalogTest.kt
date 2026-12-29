@@ -503,6 +503,12 @@ class PlaybackAndCatalogTest {
         val rows = vm.uiState.value.playlists.single().tracks
         assertEquals("clip-${rows.first().id}", player.media)
         assertEquals(listOf(rows.last().id), vm.uiState.value.queueTrackIds)
+        player.listener!!.onProgress(500L, 15_000L)
+        assertEquals(15_000L, vm.uiState.value.currentTrack?.durationMs)
+        vm.seekTo(25_000L)
+        assertEquals(15_000L, vm.playbackPositionMs.value)
+        vm.seekToFraction(Float.NaN)
+        assertEquals(15_000L, vm.playbackPositionMs.value)
         vm.downloadTrack(rows.first().id)
         assertEquals(0, downloads)
         vm.skipNext()

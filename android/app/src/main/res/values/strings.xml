@@ -217,6 +217,7 @@
     <string name="search_content">Треки, артисты и плейлисты SoundCloud</string>
     <string name="search_failed">Поиск не удался</string>
     <string name="nothing_found">Ничего не найдено по «%1$s»</string>
+    <string name="search_genres">Жанры</string>
     <string name="search_genre_hint">Попробуй название жанра (Techno, Phonk, Ambient) или имя артиста.</string>
     <string name="clear_search">Очистить поиск</string>
     <string name="searching">Ищем по SoundCloud…</string>
@@ -609,8 +610,8 @@
     <string name="reset_hint">Вернуть исходные настройки оформления, языка, воспроизведения, жестов, стриминга и Wi-Fi? Audio Lab, аккаунт, лайки и файлы не изменятся.</string>
     <string name="preferences_reset">Настройки сброшены</string>
     <string name="action_failed">Не удалось выполнить действие на этом устройстве</string>
-    <string name="preview_builds">Превью-билды</string>
-    <string name="preview_builds_hint">Получать превью-билды с GitHub раньше стабильного релиза</string>
-    <string name="preview_update_available">Доступен превью-билд</string>
-    <string name="preview_version_size">SoundWave %1$s · Превью-билд · %2$.1f МБ</string>
+    <string name="preview_builds">Превью билды</string>
+    <string name="preview_builds_hint">Получать превью билды с GitHub раньше стабильного релиза</string>
+    <string name="preview_update_available">Доступен превью билд</string>
+    <string name="preview_version_size">SoundWave %1$s · Превью билд · %2$.1f МБ</string>
 </resources>

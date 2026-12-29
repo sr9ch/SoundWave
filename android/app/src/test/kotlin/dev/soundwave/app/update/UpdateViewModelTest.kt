@@ -334,6 +334,25 @@ class UpdateViewModelTest {
         assertEquals(UpdateStage.CURRENT, vm.state.value.stage)
     }
 
+    @Test fun optingOutCancelsAnInFlightPreviewAndChecksStable() {
+        val gate = CompletableDeferred<Unit>()
+        preferences.includePreviews = true
+        checkRelease = { previews ->
+            if (previews) release.copy(version = "1.3.0-preview.1", isPreview = true) else release
+        }
+        transfer = { report -> report(50); gate.await(); report(100) }
+        val vm = model()
+        vm.checkManually()
+        vm.download()
+        assertEquals(UpdateStage.DOWNLOADING, vm.state.value.stage)
+        vm.setIncludePreviews(false)
+        gate.complete(Unit)
+        assertEquals(UpdateStage.AVAILABLE, vm.state.value.stage)
+        assertEquals(release, vm.state.value.release)
+        assertFalse(vm.state.value.includePreviews)
+        assertFalse(apk.exists())
+    }
+
     @Test fun togglingPreviewsCancelsBackgroundCheckAndPreservesSettingAfterDownload() {
         val pending = CompletableDeferred<AppRelease>()
         checkRelease = { pending.await() }

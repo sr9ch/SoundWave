@@ -19,6 +19,19 @@ class PlaybackStreamsTest {
         assertEquals("other", streams.resolve(7u, { error("not cached") }, null, StreamQuality.DATA_SAVER))
     }
 
+    @Test fun latePrefetchKeepsTheAlternateChosenDuringResolution() = runBlocking {
+        var time = 0L
+        val streams = PlaybackStreams { time }
+        val result = streams.resolve(7u, {
+            streams.rememberAlternate(7u, "working")
+            "stale"
+        }, null)
+        assertEquals("working", result)
+        assertEquals("working", streams.resolve(7u, { error("cache miss") }, null))
+        time = 120_000L
+        assertEquals("renewed", streams.resolve(7u, { "renewed" }, null))
+    }
+
     @Test fun oldFailureNeverEvictsANewerSource() = runBlocking {
         val streams = PlaybackStreams()
         assertEquals("first", streams.resolve(7u, { "first" }, null))

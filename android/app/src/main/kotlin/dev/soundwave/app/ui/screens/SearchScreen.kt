@@ -206,7 +206,7 @@ fun SearchScreen(
                 if (state.genres.isNotEmpty()) {
                     item(key = "search_genres", contentType = "genres") {
                         Text(
-                            text = "Vibes",
+                            text = stringResource(R.string.search_genres),
                             style = MaterialTheme.typography.headlineMedium,
                             color = TextPrimary,
                             modifier = Modifier.padding(start = 16.dp, top = 4.dp, bottom = 14.dp),

@@ -11,6 +11,9 @@ use url::Url;
 
 type Aes128CbcDec = cbc::Decryptor<aes::Aes128>;
 const HLS_CONCURRENCY: usize = 6;
+// Concurrent audio segments are buffered in memory on a phone.
+const MAX_SEGMENT: usize = 8 * 1024 * 1024;
+const MAX_PLAYLIST: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct Resource {
@@ -48,7 +51,11 @@ impl Resource {
     }
 
     async fn load(&self, http: &reqwest::Client) -> Result<Vec<u8>> {
-        Ok(fetch_bytes(http, self.url.as_str(), self.range).await?.0)
+        Ok(
+            fetch_bytes(http, self.url.as_str(), self.range, MAX_SEGMENT)
+                .await?
+                .0,
+        )
     }
 }
 
@@ -137,7 +144,7 @@ pub async fn download(http: &reqwest::Client, master_url: &str, dest: &Path) -> 
 
     let mut keys: HashMap<String, Vec<u8>> = HashMap::with_capacity(key_urls.len());
     for key_url in key_urls {
-        let (bytes, _) = fetch_bytes(http, &key_url, None).await?;
+        let (bytes, _) = fetch_bytes(http, &key_url, None, 16).await?;
         if bytes.len() != 16 {
             return Err(ScError::Hls(format!(
                 "aes key is {} bytes, expected 16",
@@ -217,7 +224,7 @@ pub async fn download(http: &reqwest::Client, master_url: &str, dest: &Path) -> 
 }
 
 async fn fetch_playlist(http: &reqwest::Client, url: &str) -> Result<(Playlist, Url)> {
-    let (bytes, effective_url) = fetch_bytes(http, url, None).await?;
+    let (bytes, effective_url) = fetch_bytes(http, url, None, MAX_PLAYLIST).await?;
     let playlist =
         m3u8_rs::parse_playlist_res(&bytes).map_err(|_| ScError::Hls("invalid playlist".into()))?;
     Ok((playlist, effective_url))
@@ -227,9 +234,19 @@ async fn fetch_bytes(
     http: &reqwest::Client,
     url: &str,
     range: Option<(u64, u64)>,
+    limit: usize,
 ) -> Result<(Vec<u8>, Url)> {
+    let expected = range
+        .map(|(start, end)| {
+            end.checked_sub(start)
+                .and_then(|n| n.checked_add(1))
+                .filter(|n| *n <= limit as u64)
+                .ok_or_else(|| ScError::Hls("invalid or oversized byte range".into()))
+        })
+        .transpose()?;
+    let limit = expected.map_or(limit, |n| n as usize);
     let mut last_err: Option<reqwest::Error> = None;
-    for attempt in 0..3 {
+    'retry: for attempt in 0..3 {
         if attempt > 0 {
             tokio::time::sleep(std::time::Duration::from_millis(250 * attempt as u64)).await;
         }
@@ -243,7 +260,7 @@ async fn fetch_bytes(
         }
         match request.send().await {
             Ok(resp) => match resp.error_for_status() {
-                Ok(ok_resp) => {
+                Ok(mut ok_resp) => {
                     let effective_url = ok_resp.url().clone();
                     if let Some((start, end)) = range {
                         let requested = format!("bytes {start}-{end}/");
@@ -260,21 +277,28 @@ async fn fetch_bytes(
                             ));
                         }
                     }
-                    match ok_resp.bytes().await {
-                        Ok(bytes) => {
-                            if bytes.is_empty()
-                                || range.is_some_and(|(start, end)| {
-                                    bytes.len() as u64 != end - start + 1
-                                })
-                            {
-                                return Err(ScError::Hls(
-                                    "empty or incomplete HLS resource".into(),
-                                ));
-                            }
-                            return Ok((bytes.to_vec(), effective_url));
-                        }
-                        Err(err) => last_err = Some(err),
+                    let oversized = || ScError::Hls("HLS resource exceeds size limit".into());
+                    if ok_resp.content_length().is_some_and(|n| n > limit as u64) {
+                        return Err(oversized());
                     }
+                    let mut bytes = Vec::new();
+                    loop {
+                        match ok_resp.chunk().await {
+                            Ok(Some(chunk)) if chunk.len() <= limit - bytes.len() => {
+                                bytes.extend_from_slice(&chunk)
+                            }
+                            Ok(Some(_)) => return Err(oversized()),
+                            Ok(None) => break,
+                            Err(err) => {
+                                last_err = Some(err);
+                                continue 'retry;
+                            }
+                        }
+                    }
+                    if bytes.is_empty() || expected.is_some_and(|n| bytes.len() as u64 != n) {
+                        return Err(ScError::Hls("empty or incomplete HLS resource".into()));
+                    }
+                    return Ok((bytes, effective_url));
                 }
                 Err(err) => {
                     let retryable = err
@@ -370,9 +394,34 @@ mod tests {
             "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nwhole file"
         });
         assert!(matches!(
-            fetch_bytes(&http, base.as_str(), Some((0, 3))).await,
+            fetch_bytes(&http, base.as_str(), Some((0, 3)), MAX_SEGMENT).await,
             Err(ScError::Hls(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn bounds_declared_and_chunked_resources() {
+        for response in [
+            "HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\n123456789",
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n4\r\nabcd\r\n5\r\nefghi\r\n0\r\n\r\n",
+        ] {
+            let (http, base) = crate::test_http::serve(1, move |_| response);
+            assert!(matches!(fetch_bytes(&http, base.as_str(), None, 8).await, Err(ScError::Hls(_))));
+        }
+    }
+
+    #[tokio::test]
+    async fn exact_resource_limit_is_allowed_and_huge_range_fails_before_network() {
+        let (http, base) =
+            crate::test_http::serve(1, |_| "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n1234");
+        assert!(matches!(
+            fetch_bytes(&http, base.as_str(), Some((0, u64::MAX)), 4).await,
+            Err(ScError::Hls(_))
+        ));
+        assert_eq!(
+            fetch_bytes(&http, base.as_str(), None, 4).await.unwrap().0,
+            b"1234"
+        );
     }
 
     #[test]
