@@ -133,7 +133,6 @@
 
     <!-- Profile and artists -->
     <string name="no_device_picker">Audio output selection is unavailable</string>
-    <string name="edit_profile_help">Select Edit on your SoundCloud profile</string>
     <string name="cannot_open_soundcloud">Could not open SoundCloud</string>
     <string name="audio_output">Choose audio output</string>
     <string name="profile_menu">Profile menu</string>
@@ -145,7 +144,7 @@
     <string name="list_failed">Could not load the list</string>
     <string name="empty_list">No results</string>
     <string name="posts_failed">Could not load SoundCloud posts.</string>
-    <string name="edit_profile">Edit profile in SoundCloud</string>
+    <string name="edit_profile">Edit profile</string>
     <string name="shuffle_profile">Shuffle profile tracks</string>
     <string name="pause_profile">Pause profile playback</string>
     <string name="play_profile">Play profile</string>
@@ -229,6 +228,22 @@
     <string name="open_playlist">Open playlist</string>
 
     <!-- Feed -->
+    <string name="up_next">Up next</string>
+    <string name="feed_from_mix">From %1$s</string>
+    <string name="feed_discover">Discover</string>
+    <string name="feed_options">Track options</string>
+    <string name="feed_filters">Filters</string>
+    <string name="feed_posted">posted a track</string>
+    <string name="feed_reposted">reposted a track</string>
+    <string name="feed_ago">%1$s ago</string>
+    <string name="feed_add">Add</string>
+    <string name="tap_to_preview">Tap to preview</string>
+    <string name="feed_mute">Mute</string>
+    <string name="no_editable_playlists">No editable playlists. Create a playlist with the + button.</string>
+    <plurals name="feed_days">
+        <item quantity="one">%1$d day ago</item>
+        <item quantity="other">%1$d days ago</item>
+    </plurals>
     <string name="following_feed">Following feed</string>
     <string name="empty_filter">No results for this filter</string>
     <string name="feed_login_hint">Sign in to SoundCloud for new tracks and reposts from artists you follow.</string>
@@ -236,11 +251,8 @@
     <string name="feed_follow_hint">Follow artists to see their new tracks here.</string>
     <string name="reset_filter">Reset filter</string>
     <string name="repost">Repost</string>
-    <string name="open_profile">Open profile</string>
-    <string name="plays">Plays</string>
     <string name="remove_liked">Remove from likes</string>
     <string name="like_action">Like</string>
-    <string name="up_next">Up next</string>
 
     <!-- Audio Lab -->
     <string name="hz_60">60 Hz</string>
@@ -507,4 +519,86 @@
         <item quantity="one">%1$s following</item>
         <item quantity="other">%1$s following</item>
     </plurals>
+
+    <!-- Profile editor -->
+    <string name="profile_photo">Profile photo</string>
+    <string name="choose_photo">Choose photo</string>
+    <string name="change_photo">Change profile photo?</string>
+    <string name="photo_failed">Could not read the photo. Choose another image.</string>
+    <string name="photo_upload_hint">Your photo will be published immediately. Text changes are saved separately.</string>
+    <string name="profile_banner_limit">The SoundCloud API for this session does not support verified banner updates. Change your banner in SoundCloud.</string>
+    <string name="display_name">Display Name</string>
+    <string name="bio">Bio</string>
+    <string name="city">City</string>
+    <string name="country">Country</string>
+    <string name="country_none">Not specified</string>
+    <string name="verified_name_warning">Changing your display name may remove your verified badge. Continue?</string>
+    <string name="saving">Saving…</string>
+    <string name="profile_saved">Profile changes confirmed by SoundCloud</string>
+    <string name="profile_auth_error">Could not verify the account. Sign in to SoundCloud again.</string>
+    <string name="profile_invalid">SoundCloud rejected the data. Check your fields and photo size.</string>
+    <string name="profile_read_denied">SoundCloud denied access to the profile data for editing (403). No changes were sent.</string>
+    <string name="profile_forbidden">SoundCloud denied profile editing for this session. Additional verification may be required.</string>
+    <string name="profile_unavailable">Profile editing via the SoundCloud API is unavailable for this session.</string>
+    <string name="profile_unconfirmed">SoundCloud did not confirm all changes. Reopen the editor and check the profile.</string>
+
+    <!-- Settings -->
+    <string name="account">Account</string>
+    <string name="guest">Guest</string>
+    <string name="signed_in">Signed in to SoundCloud</string>
+    <string name="not_signed_in">Not signed in</string>
+    <string name="logout_hint">Sign out of SoundCloud on this device? Playback and active downloads will stop.</string>
+    <string name="theme">Theme</string>
+    <string name="audio_lab">Audio Lab</string>
+    <string name="streaming_quality">Streaming quality</string>
+    <string name="best_available">Best available</string>
+    <string name="data_saver">Data saver</string>
+    <string name="quality_hint">Applies from the next track. Data saver prefers a lower bitrate when SoundCloud offers multiple full streams. A single stream plays as provided. Downloads are unaffected.</string>
+    <string name="downloads">Downloads</string>
+    <string name="download_summary">Tracks on device: %1$d · %2$s</string>
+    <string name="downloads_device_hint">Downloads stay on the device after sign-out. Export creates copies in the shared Music/SoundWave folder.</string>
+    <string name="wifi_only">Download on Wi-Fi only</string>
+    <string name="wifi_hint">For new downloads. Downloads are cancelled if Wi-Fi disconnects.</string>
+    <string name="wifi_required">Connect to Wi-Fi to download</string>
+    <string name="export_unsupported">Export to Music/SoundWave requires Android 10 or later.</string>
+    <string name="artwork_cache">Image cache on disk</string>
+    <string name="clear_cache">Clear cache</string>
+    <string name="cache_hint">Clear only cached artwork and avatars? You will stay signed in and keep your likes and downloads.</string>
+    <string name="cache_error">Could not access the image cache</string>
+    <string name="privacy_social">Privacy &amp; Social</string>
+    <string name="cloud_signed_out">Sign in to sync likes with SoundCloud.</string>
+    <string name="cloud_syncing">Syncing with SoundCloud…</string>
+    <string name="cloud_unknown">SoundCloud likes have not been confirmed.</string>
+    <string name="cloud_count">SoundCloud likes: %1$d. These may appear on your profile.</string>
+    <string name="local_count">Only on this device: %1$d. These likes are not sent to SoundCloud.</string>
+    <string name="history_scope">Clearing affects only the current account or guest on this device. It does not change history stored by SoundCloud.</string>
+    <string name="clear_recent_searches">Clear search history</string>
+    <string name="clear_listening">Clear listening history</string>
+    <string name="search_cleared">Search history cleared</string>
+    <string name="listening_cleared">Listening history cleared</string>
+    <string name="notifications">Notifications</string>
+    <string name="notifications_on">Notifications on</string>
+    <string name="notifications_off">Notifications off</string>
+    <string name="permission_yes">Android permission granted</string>
+    <string name="permission_no">Android permission not granted</string>
+    <string name="system_notifications">Android notification settings</string>
+    <string name="check_github">Check for updates on GitHub</string>
+    <string name="support">Support</string>
+    <string name="support_hint">Report a bug on GitHub. Issues are public: do not include login codes, tokens or personal data.</string>
+    <string name="issues">Open GitHub Issues</string>
+    <string name="legal">Legal</string>
+    <string name="independent">SoundWave is an independent project and is not affiliated with SoundCloud.</string>
+    <string name="mit_license">SoundWave · MIT License</string>
+    <string name="font_license">Inter Tight font · SIL Open Font License</string>
+    <string name="troubleshooting">Troubleshooting</string>
+    <string name="copy_diagnostics">Copy build and Android diagnostics</string>
+    <string name="diagnostics_copied">Diagnostics copied</string>
+    <string name="reset_preferences">Reset preferences</string>
+    <string name="reset_hint">Reset appearance, language, playback, gestures, streaming and Wi-Fi preferences? Audio Lab, account, likes and files will not change.</string>
+    <string name="preferences_reset">Preferences reset</string>
+    <string name="action_failed">Could not complete the action on this device</string>
+    <string name="preview_builds">Preview builds</string>
+    <string name="preview_builds_hint">Receive preview builds from GitHub before stable releases</string>
+    <string name="preview_update_available">Preview build available</string>
+    <string name="preview_version_size">SoundWave %1$s · Preview build · %2$.1f MB</string>
 </resources>

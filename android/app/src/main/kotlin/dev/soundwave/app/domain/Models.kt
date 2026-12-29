@@ -120,6 +120,7 @@ data class FeedItem(
     val isLongSet: Boolean = false,
     val track: Track? = null,
     val reposterId: String? = null,
+    val reposterAvatarUrl: String? = null,
 )
 
 @Immutable
@@ -195,6 +196,8 @@ enum class LibrarySort(@get:StringRes val labelRes: Int) {
     ARTIST(R.string.sort_artist),
     DURATION(R.string.sort_duration),
 }
+
+enum class StreamQuality { BEST, DATA_SAVER }
 
 enum class RepeatMode {
     OFF,

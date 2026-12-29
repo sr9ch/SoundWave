@@ -116,8 +116,14 @@ jobs:
             gh release upload "$TAG" dist/* --clobber
           else
             flags=()
-            if [[ "$TAG" == *-* ]]; then flags+=(--prerelease); fi
+            title="SoundWave ${TAG}"
+            if [[ "$TAG" == *-* ]]; then
+              flags+=(--prerelease)
+              if [[ "$TAG" == *-preview* ]]; then
+                title="SoundWave ${TAG} — Preview build"
+              fi
+            fi
             gh release create "$TAG" dist/* --verify-tag "${flags[@]}" \
-              --title "SoundWave ${TAG}" \
+              --title "$title" \
               --generate-notes
           fi

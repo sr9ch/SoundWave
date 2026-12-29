@@ -3,7 +3,9 @@ package dev.soundwave.app.data
 import android.util.Log
 import dev.soundwave.app.domain.Playlist
 import dev.soundwave.app.domain.ProfilePosts
+import dev.soundwave.app.domain.StreamQuality
 import dev.soundwave.app.domain.TrackRestriction
+import java.io.IOException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import okhttp3.HttpUrl
@@ -13,7 +15,6 @@ import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import org.json.JSONTokener
-import java.io.IOException
 
 private val regularUrn = Regex("soundcloud:playlists:[1-9][0-9]*")
 private val systemId = Regex("soundcloud:system-playlists:[A-Za-z0-9._:-]+")
@@ -36,10 +37,10 @@ internal fun JSONObject.allowsFullPlayback(): Boolean {
     return if (isNull("policy")) playable else optString("policy").uppercase() in fullPolicies
 }
 
-internal fun JSONObject.allowedStreamPaths(): List<String> {
+internal fun JSONObject.allowedStreamPaths(quality: StreamQuality = StreamQuality.BEST): List<String> {
     val id = trackId() ?: return emptyList()
     if (!allowsFullPlayback()) return emptyList()
-    val formats = mediaPaths(preview = false)
+    val formats = mediaPaths(preview = false, quality = quality)
     // Some responses also advertise a track-level stream. Only follow the exact
     // account endpoint supplied for this track, after trying individual formats.
     val stream = optString("stream_url").toHttpUrlOrNull() ?: return formats
@@ -52,7 +53,7 @@ internal fun JSONObject.allowedStreamPaths(): List<String> {
     return formats + stream.mediaPath()
 }
 
-private fun JSONObject.mediaPaths(preview: Boolean): List<String> {
+private fun JSONObject.mediaPaths(preview: Boolean, quality: StreamQuality = StreamQuality.BEST): List<String> {
     val route = if (preview) previewRoute else fullRoute
     val formats = optJSONObject("media")?.optJSONArray("transcodings") ?: return emptyList()
     return (0 until formats.length()).mapNotNull { i ->
@@ -68,7 +69,8 @@ private fun JSONObject.mediaPaths(preview: Boolean): List<String> {
         val preset = item.optString("preset")
         val priority = when {
             url.pathSegments.last() != "hls" -> 3
-            preset.startsWith("aac_160", ignoreCase = true) -> 0
+            quality == StreamQuality.DATA_SAVER && preset.startsWith("aac_96", ignoreCase = true) -> 0
+            quality == StreamQuality.BEST && preset.startsWith("aac_160", ignoreCase = true) -> 0
             preset.startsWith("aac", ignoreCase = true) -> 1
             else -> 2
         }
@@ -286,7 +288,11 @@ internal class PairedPlaylists(
         return track
     }
 
-    suspend fun fullStreamUrl(id: Long, fetch: suspend (String) -> String?): String? {
+    suspend fun fullStreamUrl(
+        id: Long,
+        quality: StreamQuality = StreamQuality.BEST,
+        fetch: suspend (String) -> String?,
+    ): String? {
         val track = fullTrack(id)
         val formats = track.optJSONObject("media")?.optJSONArray("transcodings")
         val hasProtectedAudio = formats != null && (0 until formats.length()).any { i ->
@@ -295,7 +301,7 @@ internal class PairedPlaylists(
             !item.optBoolean("snipped") && (protocol.startsWith("ctr-") ||
                 protocol.startsWith("cbc-") || protocol == "encrypted-hls")
         }
-        return resolveMobileMediaUrl(track.allowedStreamPaths(), hasProtectedAudio, fetch)
+        return resolveMobileMediaUrl(track.allowedStreamPaths(quality), hasProtectedAudio, fetch)
     }
 
     // Rebuild pagination on the original resource. Never forward a supplied URL, client ID,

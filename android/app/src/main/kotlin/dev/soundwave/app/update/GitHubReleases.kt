@@ -8,6 +8,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.ResponseBody
+import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
@@ -18,33 +19,103 @@ import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
-internal data class AppRelease(val version: String, val url: String, val size: Long, val sha256: String)
+internal data class AppRelease(
+    val version: String,
+    val url: String,
+    val size: Long,
+    val sha256: String,
+    val isPreview: Boolean = false,
+)
 
 internal interface ReleaseSource {
-    suspend fun latest(): AppRelease
+    suspend fun latest(includePreviews: Boolean = false): AppRelease
     suspend fun download(release: AppRelease, destination: File, onProgress: (Int) -> Unit)
 }
 
 private const val REPO = "sr9ch/SoundWave"
 private const val LATEST = "https://api.github.com/repos/$REPO/releases/latest"
+private const val RELEASES = "https://api.github.com/repos/$REPO/releases?per_page=20"
 private const val MAX_APK_SIZE = 256L * 1024 * 1024
 private val stableVersion = Regex("""(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}""")
+private val releaseVersion = Regex(
+    """(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?""",
+)
+private val numericId = Regex("""0|[1-9][0-9]*""")
 private val hexDigest = Regex("[0-9a-f]{64}")
 
-internal fun isNewerVersion(candidate: String, installed: String): Boolean {
-    val remote = candidate.removePrefix("v")
-    val local = installed.removePrefix("v").substringBefore('-').substringBefore('+')
-    if (!stableVersion.matches(remote) || !stableVersion.matches(local)) return false
-    val parts = remote.split('.').zip(local.split('.'))
-    val (next, current) = parts.firstOrNull { (a, b) -> a != b } ?: return false
-    return next.toInt() > current.toInt()
+internal fun compareVersions(left: String, right: String): Int? {
+    val a = left.removePrefix("v").substringBefore('+')
+    val b = right.removePrefix("v").substringBefore('+')
+    if (!releaseVersion.matches(a) || !releaseVersion.matches(b)) return null
+    val aCore = a.substringBefore('-').split('.').map(String::toInt)
+    val bCore = b.substringBefore('-').split('.').map(String::toInt)
+    for (i in 0 until 3) {
+        if (aCore[i] != bCore[i]) return aCore[i].compareTo(bCore[i])
+    }
+    val aPre = if ('-' in a) a.substringAfter('-').split('.') else null
+    val bPre = if ('-' in b) b.substringAfter('-').split('.') else null
+    if (aPre == null && bPre == null) return 0
+    if (aPre == null) return 1
+    if (bPre == null) return -1
+    val count = minOf(aPre.size, bPre.size)
+    for (i in 0 until count) {
+        val pa = aPre[i]
+        val pb = bPre[i]
+        if (pa == pb) continue
+        val aNum = numericId.matches(pa)
+        val bNum = numericId.matches(pb)
+        return when {
+            aNum && bNum -> pa.toBigInteger().compareTo(pb.toBigInteger())
+            aNum -> -1
+            bNum -> 1
+            else -> pa.compareTo(pb)
+        }
+    }
+    return aPre.size.compareTo(bPre.size)
+}
+
+internal fun isNewerVersion(candidate: String, installed: String, includePreviews: Boolean = false): Boolean {
+    val remote = candidate.removePrefix("v").substringBefore('+')
+    val local = installed.removePrefix("v").substringBefore('+')
+    if (if (includePreviews) !releaseVersion.matches(remote) else !stableVersion.matches(remote)) return false
+    val cmp = compareVersions(remote, local) ?: return false
+    return cmp > 0
 }
 
 private fun AppRelease.validate() {
     val expected = "https://github.com/$REPO/releases/download/v$version/SoundWave-v$version.apk"
-    if (!stableVersion.matches(version) || url != expected || size !in 1..MAX_APK_SIZE || !hexDigest.matches(sha256)) {
+    if (!releaseVersion.matches(version) || url != expected || size !in 1..MAX_APK_SIZE || !hexDigest.matches(sha256)) {
         throw IOException("Некорректные данные обновления")
     }
+}
+
+private fun parseRelease(root: JSONObject, allowPreview: Boolean): AppRelease {
+    val tag = root.getString("tag_name")
+    val prerelease = root.getBoolean("prerelease")
+    if (root.getBoolean("draft") || !tag.startsWith("v")) {
+        throw IOException("Не найден подходящий выпуск")
+    }
+    val version = tag.removePrefix("v")
+    val isPreview = prerelease || '-' in version
+    if (!allowPreview && (isPreview || !stableVersion.matches(version))) {
+        throw IOException("Не найден стабильный выпуск")
+    }
+    if (allowPreview && !releaseVersion.matches(version)) {
+        throw IOException("Не найден подходящий выпуск")
+    }
+    val assets = root.getJSONArray("assets")
+    val apk = (0 until assets.length()).mapNotNull { assets.optJSONObject(it) }.singleOrNull {
+        it.optString("name") == "SoundWave-$tag.apk" && it.optString("state") == "uploaded"
+    } ?: throw IOException("APK обновления недоступен")
+    val digest = apk.getString("digest")
+    if (!digest.startsWith("sha256:")) throw IOException("Нет контрольной суммы обновления")
+    return AppRelease(
+        version = version,
+        url = apk.getString("browser_download_url"),
+        size = apk.getLong("size"),
+        sha256 = digest.removePrefix("sha256:").lowercase(),
+        isPreview = isPreview,
+    ).also { it.validate() }
 }
 
 /** Separate client so the music service's cookies and account headers never accompany an update. */
@@ -55,28 +126,35 @@ internal class GitHubReleases(
         .followSslRedirects(false)
         .build(),
 ) : ReleaseSource {
-    override suspend fun latest(): AppRelease = fetch(LATEST) { body ->
-        if (body.source().request(1024L * 1024 + 1)) throw IOException("Слишком большой ответ GitHub")
-        try {
-            val root = JSONObject(body.string())
-            val tag = root.getString("tag_name")
-            if (root.getBoolean("draft") || root.getBoolean("prerelease") || !tag.startsWith("v")) {
-                throw IOException("Не найден стабильный выпуск")
+    override suspend fun latest(includePreviews: Boolean): AppRelease {
+        val url = if (includePreviews) RELEASES else LATEST
+        return fetch(url) { body ->
+            val maxBytes = if (includePreviews) 4L * 1024 * 1024 else 1024L * 1024
+            if (body.source().request(maxBytes + 1)) throw IOException("Слишком большой ответ GitHub")
+            try {
+                if (!includePreviews) {
+                    parseRelease(JSONObject(body.string()), allowPreview = false)
+                } else {
+                    val array = JSONArray(body.string())
+                    var best: AppRelease? = null
+                    for (i in 0 until array.length()) {
+                        val item = array.optJSONObject(i) ?: continue
+                        val candidate = try {
+                            parseRelease(item, allowPreview = true)
+                        } catch (_: IOException) {
+                            continue
+                        } catch (_: JSONException) {
+                            continue
+                        }
+                        if (best == null || (compareVersions(candidate.version, best.version) ?: 0) > 0) {
+                            best = candidate
+                        }
+                    }
+                    best ?: throw IOException("Не найден подходящий выпуск")
+                }
+            } catch (e: JSONException) {
+                throw IOException("Неполный ответ GitHub", e)
             }
-            val assets = root.getJSONArray("assets")
-            val apk = (0 until assets.length()).mapNotNull { assets.optJSONObject(it) }.singleOrNull {
-                it.optString("name") == "SoundWave-$tag.apk" && it.optString("state") == "uploaded"
-            } ?: throw IOException("APK обновления недоступен")
-            val digest = apk.getString("digest")
-            if (!digest.startsWith("sha256:")) throw IOException("Нет контрольной суммы обновления")
-            AppRelease(
-                version = tag.removePrefix("v"),
-                url = apk.getString("browser_download_url"),
-                size = apk.getLong("size"),
-                sha256 = digest.removePrefix("sha256:").lowercase(),
-            ).also { it.validate() }
-        } catch (e: JSONException) {
-            throw IOException("Неполный ответ GitHub", e)
         }
     }
 
@@ -125,12 +203,13 @@ internal class GitHubReleases(
     }
 
     private suspend fun <T> fetch(url: String, read: (ResponseBody) -> T): T = withContext(Dispatchers.IO) {
+        val isApi = url == LATEST || url == RELEASES
         val request = Request.Builder().url(url)
             .header("User-Agent", "SoundWave-Android")
-            .header("Accept", if (url == LATEST) "application/vnd.github+json" else "application/octet-stream")
+            .header("Accept", if (isApi) "application/vnd.github+json" else "application/octet-stream")
             .build()
         val call = http.newCall(request)
-        call.timeout().timeout(if (url == LATEST) 20L else 600L, TimeUnit.SECONDS)
+        call.timeout().timeout(if (isApi) 20L else 600L, TimeUnit.SECONDS)
         // Keep cancellation attached until the entire body has been consumed and closed.
         suspendCancellableCoroutine { continuation ->
             continuation.invokeOnCancellation { call.cancel() }

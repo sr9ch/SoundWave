@@ -1,5 +1,6 @@
 package dev.soundwave.app.data
 
+import dev.soundwave.app.domain.StreamQuality
 import android.content.ContentValues
 import android.content.Context
 import android.media.MediaMetadataRetriever
@@ -15,10 +16,12 @@ import dev.soundwave.app.domain.ArtworkPattern
 import dev.soundwave.app.domain.AudioFormatInfo
 import dev.soundwave.app.domain.CatalogRepository
 import dev.soundwave.app.domain.ChartGenre
+import dev.soundwave.app.domain.EditableProfile
 import dev.soundwave.app.domain.FeedItem
 import dev.soundwave.app.domain.GenreTile
 import dev.soundwave.app.domain.HomeFeedData
 import dev.soundwave.app.domain.Playlist
+import dev.soundwave.app.domain.ProfileChange
 import dev.soundwave.app.domain.ProfileConnections
 import dev.soundwave.app.domain.ProfilePosts
 import dev.soundwave.app.domain.SearchResults
@@ -88,6 +91,9 @@ class RustCatalogRepository(
     @Volatile private var homeCachedAt = 0L
     @Volatile private var clientIdSeeded = false
     private var manifestCache: List<JSONObject>? = null
+    @Volatile private var quality = StreamQuality.BEST
+    override fun setStreamQuality(quality: StreamQuality) { this.quality = quality }
+
     @Volatile private var webStreams = PlaybackStreams()
     @Volatile private var sessionReady = false
     @Volatile private var loggedIn = oauthToken != null
@@ -446,6 +452,7 @@ class RustCatalogRepository(
         var exported = 0
         val entries = manifestMutex.withLock { readManifestLocked(dir) }
         for (entry in entries) {
+            currentCoroutineContext().ensureActive()
             val file = File(entry.optString("path"))
             if (!file.isFile) continue
             val mime = when (file.extension.lowercase()) {
@@ -653,7 +660,6 @@ class RustCatalogRepository(
         val feed: HomeFeedData,
         val genreActions: Map<ChartGenre, String> = emptyMap(),
         val charts: Map<ChartGenre, List<Long>> = emptyMap(),
-        val captions: Map<String, String?> = emptyMap(),
     )
 
     private val currentSession get() = WebMutationClient.pairedStreams ?: webStreams
@@ -707,9 +713,8 @@ class RustCatalogRepository(
         } catch (_: JSONException) {
             emptyMap()
         }
-        val captions = mutableMapOf<String, String?>()
         val allIds = charts.entries.firstOrNull { it.key.slug == ALL_GENRES }?.value.orEmpty()
-        val trending = chartTracks(allIds, captions)
+        val trending = chartTracks(allIds)
         val native = if (trending.isEmpty()) client.home(50u) else null
         val picks = native?.quickPicks?.map(FfiTrack::toUi) ?: trending.filter { it.isAvailable }.take(8)
         val ranking = trending.ifEmpty { native?.trending.orEmpty().map(FfiTrack::toUi) }
@@ -720,7 +725,7 @@ class RustCatalogRepository(
             chartGenres = charts.keys.filterNot { it.slug == ALL_GENRES },
         )
         persistClientId()
-        return HomeCatalog(session, (picks + ranking).distinctBy { it.id }, feed, charts = charts, captions = captions)
+        return HomeCatalog(session, (picks + ranking).distinctBy { it.id }, feed, charts = charts)
     }
 
     private suspend fun webClientId(): String {
@@ -760,10 +765,7 @@ class RustCatalogRepository(
         chartTracks(catalog.charts[genre].orEmpty())
     }
 
-    private suspend fun chartTracks(
-        ids: List<Long>,
-        captions: MutableMap<String, String?>? = null,
-    ) = loadChartTracks(ids, captions = captions) { batch ->
+    private suspend fun chartTracks(ids: List<Long>) = loadChartTracks(ids) { batch ->
         val response = publicCatalog("tracks", "ids" to batch.joinToString(","))
         response as? JSONArray ?: (response as? JSONObject)?.getJSONArray("collection")
             ?: throw JSONException("Invalid chart metadata")
@@ -796,7 +798,7 @@ class RustCatalogRepository(
                         id = "feed_${uiTrack.id}_$index",
                         trackId = uiTrack.id,
                         repostedBy = entry.repostedBy?.takeIf { it.isNotBlank() },
-                        postedAt = parseInstant(entry.createdAt) ?: uiTrack.uploadedAt,
+                        postedAt = parseInstant(entry.createdAt) ?: uiTrack.uploadedAt.takeIf { entry.repostedBy == null },
                         caption = entry.track.description
                             ?.replace(Regex("\\s+"), " ")
                             ?.trim()
@@ -818,9 +820,8 @@ class RustCatalogRepository(
             if (followingsFeed.isNotEmpty()) return@withContext followingsFeed
         }
 
-        // Fallback discovery feed from fresh SoundCloud catalog so Feed stays useful
-        // even for accounts that do not follow anyone yet.
-        buildDiscoveryFeed()
+        // A public chart is never an activity by someone the user follows.
+        emptyList()
     }
 
     private suspend fun buildFollowingsFeed(): List<FeedItem> = coroutineScope {
@@ -850,27 +851,6 @@ class RustCatalogRepository(
                 repostedBy = null,
                 postedAt = uiTrack.uploadedAt,
                 caption = ffi.description
-                    ?.replace(Regex("\\s+"), " ")
-                    ?.trim()
-                    ?.take(140)
-                    ?.takeIf { it.isNotBlank() },
-                isLongSet = uiTrack.durationMs >= LONG_SET_MS,
-                track = uiTrack,
-            )
-        }
-    }
-
-    private suspend fun buildDiscoveryFeed(): List<FeedItem> {
-        val h = homeCache?.takeIf { it.session === currentSession } ?: return emptyList()
-        val byId = h.tracks.associateBy { it.id }
-        val combined = (h.feed.trendingTrackIds + h.feed.quickPickTrackIds).distinct().mapNotNull(byId::get).filter { it.isAvailable }
-        return combined.mapIndexed { index, uiTrack ->
-            FeedItem(
-                id = "discover_${uiTrack.id}_$index",
-                trackId = uiTrack.id,
-                repostedBy = null,
-                postedAt = uiTrack.uploadedAt,
-                caption = h.captions[uiTrack.id]
                     ?.replace(Regex("\\s+"), " ")
                     ?.trim()
                     ?.take(140)
@@ -992,6 +972,24 @@ class RustCatalogRepository(
         if (!loggedIn) throw SoundCloudStatusException(401)
         ensureSession()
         return WebMutationClient.accountApi(client.sessionInfo()?.accessToken)
+    }
+
+    private suspend fun profileApi(owner: String): ProfileApi {
+        WebMutationClient.hydrateSession()
+        val session = currentSession
+        val legacy = if (WebMutationClient.hasOfficialSession()) null else {
+            if (!loggedIn || accountId != owner) throw SoundCloudStatusException(401)
+            client.sessionInfo()?.accessToken ?: throw SoundCloudStatusException(401)
+        }
+        return WebMutationClient.profileApi(owner, ::webClientId, legacy) { currentSession === session }
+    }
+
+    override suspend fun loadEditableProfile(ownerId: String) = withContext(Dispatchers.IO) {
+        profileApi(ownerId).load()
+    }
+
+    override suspend fun saveProfile(original: EditableProfile, change: ProfileChange) = withContext(Dispatchers.IO) {
+        profileApi(original.artist.id).save(original, change)
     }
 
     override suspend fun getCurrentArtist(): ArtistSummary? = withContext(Dispatchers.IO) {
@@ -1209,6 +1207,7 @@ class RustCatalogRepository(
         }
         val id = trackId.toLongOrNull()?.takeIf { it > 0 } ?: return@withContext null
         WebMutationClient.hydrateSession()
+        val preference = quality
         val account = WebMutationClient.pairedStreams
         val streams = account ?: webStreams
         fun checkSession() {
@@ -1218,15 +1217,17 @@ class RustCatalogRepository(
         }
         val url = streams.resolve(
             id.toULong(),
+            quality = preference,
             web = {
                 ensureClientIdSeeded()
-                client.streamUrl(id.toULong(), "playback", null).url
+                val kind = if (preference == StreamQuality.DATA_SAVER) "data_saver" else "playback"
+                client.streamUrl(id.toULong(), kind, null).url
             },
             account = if (account == null) null else suspend {
                 checkSession()
-                pairedPlaylists.fullStreamUrl(id) { path ->
+                pairedPlaylists.fullStreamUrl(id, preference) { path ->
                     checkSession()
-                    WebMutationClient.mediaUrl(path)
+                    WebMutationClient.mediaUrl(path, null, preference)
                 }
             },
         )
@@ -1241,23 +1242,24 @@ class RustCatalogRepository(
     ): String? = withContext(Dispatchers.IO) {
         val id = trackId.toLongOrNull()?.takeIf { it > 0 } ?: return@withContext null
         WebMutationClient.hydrateSession()
+        val preference = quality
         val account = WebMutationClient.pairedStreams
-        if (!isPreview) (account ?: webStreams).invalidate(id.toULong(), failedUrl)
+        if (!isPreview) (account ?: webStreams).invalidate(id.toULong(), failedUrl, preference)
         if (account == null) return@withContext null
         fun checkSession() {
             if (account !== WebMutationClient.pairedStreams) throw CancellationException("Playback session changed")
         }
         val fetch: suspend (String) -> String? = { path ->
             checkSession()
-            WebMutationClient.mediaUrl(path, failedUrl)
+            WebMutationClient.mediaUrl(path, failedUrl, preference)
         }
         val url = if (isPreview) {
             resolveMobileMediaUrl(pairedPlaylists.previewPaths(id), fetch = fetch)
         } else {
-            pairedPlaylists.fullStreamUrl(id, fetch)
+            pairedPlaylists.fullStreamUrl(id, preference, fetch)
         }
         checkSession()
-        if (!isPreview && url != null) account.rememberAlternate(id.toULong(), url)
+        if (!isPreview && url != null) account.rememberAlternate(id.toULong(), url, preference)
         url
     }
 
@@ -1319,13 +1321,11 @@ internal fun parseAccountFeed(page: JSONObject): List<FeedItem> {
             // /me/feed returns reposter as a user URN, not a nested user. Keep
             // the repost even if the corresponding following hasn't loaded yet.
             val isRepost = type.contains("repost")
-            val reposter = if (isRepost) {
-                entry.optJSONObject("reposter")?.text("username")
-                    ?: entry.optJSONObject("user")?.text("username")
-                    ?: ""
-            } else null
-            val reposterId = if (isRepost) entry.text("reposter")?.userUrnId() else null
-            val createdAt = entry.text("created_at") ?: trackObj.text("created_at")
+            val actor = if (isRepost) entry.optJSONObject("reposter") ?: entry.optJSONObject("user") else null
+            val reposter = if (isRepost) actor?.text("username").orEmpty() else null
+            val reposterId = if (isRepost) entry.text("reposter")?.userUrnId()
+                ?: actor?.entityId("users")?.toString() else null
+            val createdAt = entry.text("created_at") ?: trackObj.text("created_at").takeUnless { isRepost }
             val caption = trackObj.text("description")?.replace(Regex("\\s+"), " ")?.take(140)
             add(
                 FeedItem(
@@ -1333,6 +1333,7 @@ internal fun parseAccountFeed(page: JSONObject): List<FeedItem> {
                     trackId = uiTrack.id,
                     repostedBy = reposter,
                     reposterId = reposterId,
+                    reposterAvatarUrl = actor?.imageUrl("avatar_url"),
                     postedAt = parseInstant(createdAt),
                     caption = caption,
                     isLongSet = uiTrack.durationMs >= LONG_SET_MS,

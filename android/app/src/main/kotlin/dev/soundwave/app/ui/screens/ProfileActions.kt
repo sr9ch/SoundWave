@@ -8,8 +8,6 @@ import android.media.MediaRouter2
 import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -40,7 +38,7 @@ import dev.soundwave.app.ui.theme.TextPrimary
 import dev.soundwave.app.ui.theme.TextSecondary
 import kotlinx.coroutines.CancellationException
 
-private fun Context.chooseAudioOutput(resources: android.content.res.Resources) {
+internal fun Context.chooseAudioOutput(resources: android.content.res.Resources) {
     if (Build.VERSION.SDK_INT >= 34 && runCatching { MediaRouter2.getInstance(this).showSystemOutputSwitcher() }
             .getOrDefault(false)) return
     for (action in listOf(Settings.ACTION_CAST_SETTINGS, Settings.ACTION_BLUETOOTH_SETTINGS)) {
@@ -53,20 +51,6 @@ private fun Context.profileIntent(url: String): Intent {
     val web = Intent(Intent.ACTION_VIEW, url.toUri())
     val app = Intent(web).setPackage("com.soundcloud.android")
     return if (app.resolveActivity(packageManager) != null) app else web
-}
-
-/** SoundCloud's public /me is read-only. Hand editing to the owner in SoundCloud. */
-@Composable
-internal fun rememberProfileEditor(url: String?, onReturn: () -> Unit): (() -> Unit)? {
-    val context = LocalContext.current
-    val resources = LocalResources.current
-    val editor = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { onReturn() }
-    if (url == null) return null
-    return {
-        runCatching { editor.launch(context.profileIntent(url)) }
-            .onSuccess { Toast.makeText(context, resources.getString(R.string.edit_profile_help), Toast.LENGTH_LONG).show() }
-            .onFailure { Toast.makeText(context, resources.getString(R.string.cannot_open_soundcloud), Toast.LENGTH_SHORT).show() }
-    }
 }
 
 @Composable

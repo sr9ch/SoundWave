@@ -31,6 +31,7 @@ class UpdateViewModelTest {
         override var ignoredVersion: String? = null
         override var lastSuccess: UpdateTime? = null
         override var lastAttempt: UpdateTime? = null
+        override var includePreviews: Boolean = false
     }
     private val sixHours = TimeUnit.HOURS.toMillis(6)
     private var now = 1_800_000_000_000L
@@ -39,13 +40,15 @@ class UpdateViewModelTest {
     private var elapsedBase = now - 60_000
     private var release = AppRelease("1.2.0", "https://example.invalid/app.apk", 3, "a".repeat(64))
     private var checks = 0
+    private var lastIncludePreviews = false
     private var downloads = 0
-    private var checkRelease: suspend () -> AppRelease = { release }
+    private var checkRelease: suspend (Boolean) -> AppRelease = { release }
     private var transfer: suspend ((Int) -> Unit) -> Unit = { it(100) }
     private val source = object : ReleaseSource {
-        override suspend fun latest(): AppRelease {
+        override suspend fun latest(includePreviews: Boolean): AppRelease {
             checks++
-            return checkRelease()
+            lastIncludePreviews = includePreviews
+            return checkRelease(includePreviews)
         }
 
         override suspend fun download(release: AppRelease, destination: File, onProgress: (Int) -> Unit) {
@@ -126,7 +129,7 @@ class UpdateViewModelTest {
 
     @Test fun failedCheckWaitsFromCompletionAcrossRecreationAndClockChanges() {
         val delay = TimeUnit.MINUTES.toMillis(15)
-        checkRelease = {
+        checkRelease = { _ ->
             now += delay
             throw IOException("offline")
         }
@@ -184,7 +187,7 @@ class UpdateViewModelTest {
     }
 
     @Test fun offlineAutomaticCheckStaysSilentAndRetriesAfterFifteenMinutes() {
-        checkRelease = { throw IOException("offline") }
+        checkRelease = { _ -> throw IOException("offline") }
         val vm = model()
         vm.checkAutomatically()
         assertFalse(vm.state.value.visible)
@@ -194,7 +197,7 @@ class UpdateViewModelTest {
         vm.checkAutomatically()
         assertEquals(1, checks)
         now++
-        checkRelease = { release }
+        checkRelease = { _ -> release }
         vm.checkAutomatically()
         assertEquals(2, checks)
         assertEquals(UpdateStage.AVAILABLE, vm.state.value.stage)
@@ -204,7 +207,7 @@ class UpdateViewModelTest {
     @Test fun manualCheckJoinsPendingAutomaticRequestAndOverridesIgnoredVersion() {
         val response = CompletableDeferred<AppRelease>()
         preferences.ignoredVersion = release.version
-        checkRelease = { response.await() }
+        checkRelease = { _ -> response.await() }
         val vm = model()
         vm.checkAutomatically()
         assertFalse(vm.state.value.visible)
@@ -222,7 +225,7 @@ class UpdateViewModelTest {
 
     @Test fun joinedManualCheckShowsNetworkFailureAndCanRetryImmediately() {
         val response = CompletableDeferred<AppRelease>()
-        checkRelease = { response.await() }
+        checkRelease = { _ -> response.await() }
         val vm = model()
         vm.checkAutomatically()
         vm.checkManually()
@@ -231,7 +234,7 @@ class UpdateViewModelTest {
         assertEquals(UpdateStage.ERROR, vm.state.value.stage)
         assertTrue(vm.state.value.visible)
         assertEquals(R.string.update_error_check, vm.state.value.messageRes)
-        checkRelease = { release }
+        checkRelease = { _ -> release }
         vm.checkManually()
         assertEquals(2, checks)
         assertEquals(UpdateStage.AVAILABLE, vm.state.value.stage)
@@ -303,5 +306,62 @@ class UpdateViewModelTest {
         assertTrue(apk.delete())
         vm.checkManually()
         assertEquals(UpdateStage.AVAILABLE, vm.state.value.stage)
+    }
+
+    @Test fun enablingPreviewBuildsClearsCooldownAndChecksPreviewsImmediately() {
+        val preview = AppRelease(
+            "1.2.0-preview.1",
+            "https://example.invalid/preview.apk",
+            3,
+            "c".repeat(64),
+            isPreview = true,
+        )
+        checkRelease = { previews -> if (previews) preview else release.copy(version = "1.1.0") }
+        val vm = model()
+        vm.checkManually()
+        assertEquals(UpdateStage.CURRENT, vm.state.value.stage)
+        assertFalse(vm.state.value.includePreviews)
+        assertFalse(lastIncludePreviews)
+        vm.setIncludePreviews(true)
+        assertTrue(preferences.includePreviews)
+        assertTrue(lastIncludePreviews)
+        assertTrue(vm.state.value.includePreviews)
+        assertEquals(UpdateStage.AVAILABLE, vm.state.value.stage)
+        assertEquals(preview, vm.state.value.release)
+        vm.setIncludePreviews(false)
+        assertFalse(preferences.includePreviews)
+        assertFalse(lastIncludePreviews)
+        assertEquals(UpdateStage.CURRENT, vm.state.value.stage)
+    }
+
+    @Test fun togglingPreviewsCancelsBackgroundCheckAndPreservesSettingAfterDownload() {
+        val pending = CompletableDeferred<AppRelease>()
+        checkRelease = { pending.await() }
+        val vm = model()
+        vm.checkAutomatically()
+        assertEquals(UpdateStage.CHECKING, vm.state.value.stage)
+        assertFalse(vm.state.value.visible)
+        vm.setIncludePreviews(true)
+        pending.complete(release)
+        assertNull(preferences.lastSuccess)
+        assertNull(preferences.lastAttempt)
+        assertTrue(vm.state.value.includePreviews)
+        assertEquals(UpdateStage.CURRENT, vm.state.value.stage)
+
+        val gate = CompletableDeferred<Unit>()
+        checkRelease = { _ -> release }
+        transfer = { report ->
+            report(50)
+            gate.await()
+            report(100)
+        }
+        vm.checkManually()
+        vm.download()
+        assertEquals(UpdateStage.DOWNLOADING, vm.state.value.stage)
+        vm.setIncludePreviews(false)
+        assertFalse(vm.state.value.includePreviews)
+        gate.complete(Unit)
+        assertEquals(UpdateStage.READY, vm.state.value.stage)
+        assertFalse(vm.state.value.includePreviews)
     }
 }

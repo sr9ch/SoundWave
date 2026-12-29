@@ -47,6 +47,7 @@ internal fun MyProfileScreen(
     state: SoundWaveUiState,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
+    onEdit: () -> Unit,
     loadConnections: suspend (ProfileConnections) -> List<ArtistSummary>,
     onOpenConnection: (ArtistSummary) -> Unit,
     onOpenPlaylist: (String) -> Unit,
@@ -85,7 +86,6 @@ internal fun MyProfileScreen(
         uploads.any { it.id == current } || playlists.any { current in it.trackIds })
     val canPlay = uploads.any { it.isAvailable } || reposts.any { it.isAvailable } ||
         playlists.any { it.isPartial || it.trackIds.isNotEmpty() || it.tracks.isNotEmpty() }
-    val edit = rememberProfileEditor(artist.profileUrl, onRefresh)
     Box(
         modifier.fillMaxSize().background(SurfaceBase).pointerInput(Unit) { detectTapGestures(onTap = {}) },
         contentAlignment = Alignment.TopCenter,
@@ -102,8 +102,8 @@ internal fun MyProfileScreen(
                     Modifier.fillMaxWidth().padding(start = 4.dp, end = 16.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (edit != null) {
-                        IconButton(onClick = edit) {
+                    if (state.accountName != null && state.accountId == artist.id) {
+                        IconButton(onClick = onEdit) {
                             Icon(Icons.Outlined.Edit, stringResource(R.string.edit_profile), tint = TextSecondary)
                         }
                     }
@@ -183,6 +183,9 @@ private fun ProfileDetails(artist: ArtistSummary, onConnection: (ProfileConnecti
         val location = listOfNotNull(artist.city, artist.country).distinct().joinToString(", ")
         if (location.isNotBlank()) {
             Text(location, Modifier.padding(top = 2.dp), style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+        }
+        artist.description?.takeIf { it.isNotBlank() }?.let { bio ->
+            Text(bio, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             val followers = artist.followersLabel.takeIf { it.isNotBlank() }?.displayCount()

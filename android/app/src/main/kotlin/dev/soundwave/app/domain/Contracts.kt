@@ -17,6 +17,9 @@ interface CatalogRepository {
     /** Drops in-memory catalog caches so the next fetch hits the network. */
     fun invalidateCache() = Unit
 
+    /** Applies to subsequent requests, including prefetch and alternate sources. */
+    fun setStreamQuality(quality: StreamQuality) = Unit
+
     /** Warms the signed CDN stream URL cache for an upcoming track. */
     suspend fun prefetchStreamUrl(trackId: String) = Unit
 
@@ -41,6 +44,10 @@ interface CatalogRepository {
 
     /** Full artist profile metadata (avatar, followers, city, track count). */
     suspend fun getArtistProfile(artistId: String): ArtistSummary? = null
+
+    /** Owner only. The server, never the submitted draft, supplies the result. */
+    suspend fun loadEditableProfile(ownerId: String): EditableProfile = throw UnsupportedOperationException()
+    suspend fun saveProfile(original: EditableProfile, change: ProfileChange): EditableProfile = throw UnsupportedOperationException()
 
     /** Private uploads and reposts are available only to the current account. */
     suspend fun getProfilePosts(): ProfilePosts? = null

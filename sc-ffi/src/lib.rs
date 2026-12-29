@@ -810,7 +810,7 @@ impl ScClient {
         Ok(track.transcodings().iter().map(map_transcoding).collect())
     }
 
-    /// `kind` is `playback` or `download`. Returns the signed CDN url Media3
+    /// `kind` is `playback`, `data_saver` or `download`. Returns the signed CDN url Media3
     /// can play directly. Uses cached track metadata when available to cut
     /// tap-to-play latency in half.
     pub async fn stream_url(
@@ -821,6 +821,7 @@ impl ScClient {
     ) -> Result<FfiStream, FfiError> {
         let kind = match kind.as_str() {
             "download" => StreamKind::Download,
+            "data_saver" => StreamKind::DataSaver,
             _ => StreamKind::Playback,
         };
         let cached = self

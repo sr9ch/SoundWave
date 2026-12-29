@@ -22,13 +22,18 @@ import dev.soundwave.app.data.LikeEdit
 import dev.soundwave.app.data.RustCatalogRepository
 import dev.soundwave.app.data.SoundCloudStatusException
 import dev.soundwave.app.data.StreamUnavailableException
+import dev.soundwave.app.data.UnconfirmedProfile
 import dev.soundwave.app.data.WebMutationClient
+import dev.soundwave.app.data.parseJsonArtist
+import dev.soundwave.app.data.WifiRequired
+import dev.soundwave.app.data.downloadOnWifi
 import dev.soundwave.app.data.entityId
 import dev.soundwave.app.data.looksLikeLink
 import dev.soundwave.app.data.playback.AudioDspController
 import dev.soundwave.app.data.playback.AudioPlayer
 import dev.soundwave.app.data.playback.Media3AudioPlayer
 import dev.soundwave.app.data.playback.NoopAudioPlayer
+import dev.soundwave.app.data.playback.playFeedExcerpt
 import dev.soundwave.app.data.publicTrackLink
 import dev.soundwave.app.data.text
 import dev.soundwave.app.domain.AppTab
@@ -40,16 +45,19 @@ import dev.soundwave.app.domain.EqPreset
 import dev.soundwave.app.domain.FeedFilter
 import dev.soundwave.app.domain.FeedItem
 import dev.soundwave.app.domain.GenreTile
+import dev.soundwave.app.domain.HomeCard
 import dev.soundwave.app.domain.HomeFeedData
 import dev.soundwave.app.domain.HomeLayout
 import dev.soundwave.app.domain.LibrarySection
 import dev.soundwave.app.domain.LibrarySort
 import dev.soundwave.app.domain.Playlist
+import dev.soundwave.app.domain.ProfileChange
 import dev.soundwave.app.domain.ProfileConnections
 import dev.soundwave.app.domain.RepeatMode
 import dev.soundwave.app.domain.SearchResults
 import dev.soundwave.app.domain.SearchTab
 import dev.soundwave.app.domain.SleepTimerOption
+import dev.soundwave.app.domain.StreamQuality
 import dev.soundwave.app.domain.TimedComment
 import dev.soundwave.app.domain.Track
 import dev.soundwave.app.domain.TrackRestriction
@@ -96,7 +104,6 @@ private fun Throwable.catalogMessage(): UiMessage = when (this) {
 enum class ActiveModalSheet {
     NONE,
     AUDIO_LAB,
-    SETTINGS,
     QUEUE,
     COMMENTS,
     TRACK_INFO,
@@ -121,6 +128,8 @@ data class PlayerSettings(
     val tapToPlayPause: Boolean = true,
     val swipeToSkip: Boolean = true,
     val showTimedComments: Boolean = true,
+    val quality: StreamQuality = StreamQuality.BEST,
+    val wifiOnly: Boolean = false,
 )
 
 data class SoundWaveUiState(
@@ -130,6 +139,9 @@ data class SoundWaveUiState(
     val genreChart: GenreChart? = null,
     val feedItems: List<FeedItem> = emptyList(),
     val feedFilter: FeedFilter = FeedFilter.ALL,
+    val discoverMix: Playlist? = null,
+    val feedPreviewId: String? = null,
+    val feedCommentsId: String? = null,
     val playlists: List<Playlist> = emptyList(),
     val playlistLibraryState: PlaylistLibraryState = PlaylistLibraryState.LOADING,
     val artists: List<ArtistSummary> = emptyList(),
@@ -177,6 +189,8 @@ data class SoundWaveUiState(
     val isRefreshing: Boolean = false,
     val accountName: String? = null,
     val accountId: String? = null,
+    val accountProfile: ArtistSummary? = null,
+    val profileEditor: ProfileEditorState? = null,
     // Artist profile overlay
     val selectedArtist: ArtistSummary? = null,
     val isOwnProfile: Boolean = false,
@@ -188,7 +202,11 @@ data class SoundWaveUiState(
     // Offline library
     val downloads: List<Track> = emptyList(),
     val downloadingTrackIds: Set<String> = emptySet(),
+    val exportingDownloads: Boolean = false,
 ) {
+    val accountAvatarUrl: String?
+        get() = accountProfile?.takeIf { accountName != null && it.id == accountId }?.avatarUrl
+
     val snackbarTrackUrl: String?
         get() = trackNotice?.takeIf { it.first == snackbarMessage }?.second
 
@@ -197,24 +215,25 @@ data class SoundWaveUiState(
 
     /** A track title or artist handle alone cannot identify a follow target. */
     val currentTrackFollowTarget: ArtistSummary?
-        get() {
-            val track = currentTrack ?: return null
-            val id = track.artistId?.removePrefix("soundcloud:users:")?.toULongOrNull()
-                ?.takeIf { it > 0uL }?.toString() ?: return null
-            if (id == accountId || (isOwnProfile && selectedArtist?.id == id)) return null
-            return selectedArtist?.takeIf { it.id == id }
-                ?: artists.firstOrNull { it.id == id }
-                ?: remoteSearchArtists.firstOrNull { it.id == id }
-                ?: ArtistSummary(
-                    id = id,
-                    name = track.artist,
-                    handle = track.artistHandle,
-                    followersLabel = "",
-                    isVerified = track.isVerifiedArtist,
-                    accent = track.artworkPalette.primary,
-                    avatarUrl = track.artistAvatarUrl,
-                )
-        }
+        get() = currentTrack?.let(::followTarget)
+
+    fun followTarget(track: Track): ArtistSummary? {
+        val id = track.artistId?.removePrefix("soundcloud:users:")?.toULongOrNull()
+            ?.takeIf { it > 0uL }?.toString() ?: return null
+        if (id == accountId || (isOwnProfile && selectedArtist?.id == id)) return null
+        return selectedArtist?.takeIf { it.id == id }
+            ?: artists.firstOrNull { it.id == id }
+            ?: remoteSearchArtists.firstOrNull { it.id == id }
+            ?: ArtistSummary(
+                id = id,
+                name = track.artist,
+                handle = track.artistHandle,
+                followersLabel = "",
+                isVerified = track.isVerifiedArtist,
+                accent = track.artworkPalette.primary,
+                avatarUrl = track.artistAvatarUrl,
+            )
+    }
 
     // Pairing exposes the owner's sets through the library, not the public artist endpoint.
     // Derive them here so a late sync, edit or logout cannot leave a stale profile snapshot.
@@ -235,9 +254,23 @@ data class SoundWaveUiState(
     val queueTracks: List<Track>
         get() = queueTrackIds.mapNotNull { tracksById[it] }
 
+    val commentsTrackId: String?
+        get() = if (activeSheet == ActiveModalSheet.COMMENTS) feedCommentsId ?: currentTrackId else currentTrackId
+
     val currentComments: List<TimedComment>
-        get() = currentTrackId?.let { commentsByTrack[it].orEmpty() }.orEmpty()
+        get() = commentsTrackId?.let { commentsByTrack[it].orEmpty() }.orEmpty()
             .sortedBy { it.timestampMs }
+
+    /** Only SoundCloud shelves and actual chart/quick pick IDs. Never recycle search, likes or Following. */
+    val discoverTrackIds: List<String>
+        get() = buildSet {
+            for (section in homeFeed.sections) {
+                if (section.layout != HomeLayout.SHORTCUTS) addAll(section.trackIds)
+            }
+            addAll(homeFeed.trendingTrackIds)
+            addAll(homeFeed.quickPickTrackIds)
+            discoverMix?.let { addAll(it.trackIds) }
+        }.filter { tracksById[it]?.isAvailable == true }
 
     val filteredFeedItems: List<FeedItem>
         get() = feedItems.filter { item ->
@@ -338,6 +371,7 @@ class SoundWaveViewModel(
     private val favorites: DeviceFavorites? = appContext?.let { FileDeviceFavorites(it.noBackupFilesDir) },
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val cloudCache: CloudLikesCache? = appContext?.let { FileCloudLikesCache(it.noBackupFilesDir) },
+    private val playExcerpt: suspend (String) -> Unit = { playFeedExcerpt(requireNotNull(appContext), it) },
     private val nowMs: () -> Long = System::currentTimeMillis,
 ) : ViewModel() {
 
@@ -377,10 +411,12 @@ class SoundWaveViewModel(
     private var catalogJob: Job? = null
     private var chartJob: Job? = null
     private var downloadsJob: Job? = null
+    private val transfers = mutableSetOf<Job>()
     private var playlistPlaybackJob: Job? = null
     private var queueEdited = false
     private var waitingForRadio = false
     private var playbackJob: Job? = null
+    private var feedPreviewJob: Job? = null
     private var prefetchJob: Job? = null
     private var radioJob: Job? = null
     private var sleepTimerJob: Job? = null
@@ -388,6 +424,8 @@ class SoundWaveViewModel(
     private var debounceSearchJob: Job? = null
     private var accountSectionsJob: Job? = null
     private var artistLoadJob: Job? = null
+    private var profileEditorJob: Job? = null
+    private var profileRevision = 0L
     private var parentProfile: ArtistSummary? = null
     private var playlistLoadJob: Job? = null
     private var hasPreparedMedia = false
@@ -424,6 +462,7 @@ class SoundWaveViewModel(
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (!hasPreparedMedia) return
+                if (isPlaying) stopFeedPreview()
                 if (_uiState.value.isPlaying != isPlaying) {
                     _uiState.update {
                         it.copy(isPlaying = isPlaying, positionMs = _playbackPositionMs.value)
@@ -510,8 +549,11 @@ class SoundWaveViewModel(
                 tapToPlayPause = values[KEY_TAP_PLAY_PAUSE] as? Boolean ?: true,
                 swipeToSkip = values[KEY_SWIPE_SKIP] as? Boolean ?: true,
                 showTimedComments = values[KEY_TIMED_COMMENTS] as? Boolean ?: true,
+                quality = StreamQuality.entries.firstOrNull { it.name == values[KEY_QUALITY] } ?: StreamQuality.BEST,
+                wifiOnly = values[KEY_WIFI_ONLY] as? Boolean ?: false,
             )
 
+            repository.setStreamQuality(playerSettings.quality)
             _uiState.update { state ->
                 state.copy(
                     audioLab = savedLab ?: state.audioLab,
@@ -602,6 +644,7 @@ class SoundWaveViewModel(
         if (restored != null) {
             _uiState.update { it.copy(accountName = restored) }
             loadFavorites(repository.accountId, epoch)
+            loadAccountPhoto(epoch)
             refreshCatalog(force = true)
             return
         }
@@ -616,7 +659,9 @@ class SoundWaveViewModel(
                 if (epoch != accountEpoch) return
                 val name = user?.text("username")
                 if (!name.isNullOrBlank()) {
-                    _uiState.update { it.copy(accountName = name) }
+                    val profile = parseJsonArtist(user, isFollowing = false)
+                    if (knownOwner != null && profile?.id != knownOwner) return
+                    _uiState.update { it.copy(accountName = name, accountProfile = profile) }
                     if (knownOwner == null) {
                         loadFavorites(user.profileId(), epoch)
                         refreshLikes()
@@ -640,8 +685,13 @@ class SoundWaveViewModel(
 
     private fun switchAccount() {
         accountEpoch++
+        profileEditorJob?.cancel()
+        profileRevision++
         favoritesOwner = null
         history = null
+        downloadsJob?.cancel()
+        transfers.toList().forEach { it.cancel() }
+        transfers.clear()
         likesJob?.cancel()
         chartJob?.cancel()
         likeEdits.clear()
@@ -977,7 +1027,8 @@ class SoundWaveViewModel(
                 if (epoch != accountEpoch || favoritesOwner != null) return@launch
                 loadFavorites(user.profileId(), epoch)
                 if (epoch != accountEpoch) return@launch
-                _uiState.update { it.copy(accountName = user.text("username") ?: "SoundCloud") }
+                val profile = parseJsonArtist(user, isFollowing = false)
+                _uiState.update { it.copy(accountName = profile?.name ?: "SoundCloud", accountProfile = profile) }
                 refreshLikes()
             }
         } else refreshLikes()
@@ -1036,6 +1087,28 @@ class SoundWaveViewModel(
         android.util.Log.i("SoundWave", "catalog loaded: tracks=${tracks.size}")
         loadComments(_uiState.value.currentTrackId)
         scheduleAccountSections()
+        // Some accounts only get playlist cards. Resolve one real recommendation, without
+        // treating it as a saved playlist, editing Home or replacing the playback queue.
+        if (_uiState.value.discoverTrackIds.isEmpty()) loadDiscoverMix(home, epoch)
+    }
+
+    private suspend fun loadDiscoverMix(home: HomeFeedData, epoch: Long) {
+        val mix = home.sections.asSequence().filter { it.layout != HomeLayout.SHORTCUTS }
+            .flatMap { it.cards.asSequence() }.filterIsInstance<HomeCard.Collection>()
+            .mapNotNull { home.recommendedPlaylists[it.id] }.firstOrNull { !it.isStation } ?: return
+        val full = try {
+            withContext(ioDispatcher) { repository.getPlaylist(mix.id) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null // Discover shows Retry. Never fill it with unrelated library or search tracks.
+        } ?: return
+        currentCoroutineContext().ensureActive()
+        if (epoch != accountEpoch || full.id != mix.id || full.tracks.isEmpty()) return
+        _uiState.update { state ->
+            val tracks = state.mergeTracks(full.tracks)
+            state.copy(tracksById = tracks, discoverMix = mix.copy(trackIds = full.tracks.map { it.id }))
+        }
     }
 
     private fun scheduleAccountSections() {
@@ -1073,6 +1146,7 @@ class SoundWaveViewModel(
             state.copy(
                 tracksById = allTracks,
                 homeFeed = home,
+                discoverMix = null,
                 currentTrackId = currentId,
                 queueTrackIds = nextQueue,
                 isLoading = false,
@@ -1166,10 +1240,10 @@ class SoundWaveViewModel(
         val genresDef = async(ioDispatcher) { runCatching { repository.getGenreTiles() }.getOrDefault(emptyList()) }
 
         val artists = artistsDef.await()
-        val artistNames = artists.associate { it.id to it.name }
+        val artistsById = artists.associateBy { it.id }
         val feed = feedDef.await().map { item ->
-            val name = item.reposterId?.let(artistNames::get)
-            if (name == null) item else item.copy(repostedBy = name)
+            val actor = item.reposterId?.let(artistsById::get) ?: return@map item
+            item.copy(repostedBy = actor.name, reposterAvatarUrl = actor.avatarUrl ?: item.reposterAvatarUrl)
         }
         val genres = genresDef.await()
         if (epoch != accountEpoch) return@coroutineScope
@@ -1213,6 +1287,7 @@ class SoundWaveViewModel(
                         )
                     }
                     loadFavorites(repository.accountId, accountEpoch)
+                    loadAccountPhoto(accountEpoch)
                     refreshCatalog(force = true)
                 }
                 .onFailure { error ->
@@ -1245,6 +1320,7 @@ class SoundWaveViewModel(
             _uiState.update {
                 it.copy(
                     accountName = name ?: "SoundCloud",
+                    accountProfile = user?.let { row -> parseJsonArtist(row, isFollowing = false) },
                     snackbarMessage = name?.let { value -> UiMessage(R.string.notice_signed_in, value) },
                 )
             }
@@ -1280,6 +1356,13 @@ class SoundWaveViewModel(
         return true
     }
 
+    private fun launchTransfer(block: suspend () -> Unit) {
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) { block() }
+        transfers.add(job)
+        job.invokeOnCompletion { transfers.remove(job) }
+        job.start()
+    }
+
     fun downloadTrack(trackId: String) {
         if (_uiState.value.tracksById[trackId]?.isAvailable == false && unavailable(trackId)) return
         if (_uiState.value.tracksById[trackId]?.isPreview == true) {
@@ -1291,8 +1374,8 @@ class SoundWaveViewModel(
             return
         }
         val epoch = accountEpoch
-        android.util.Log.i("SoundWave", "download requested: $trackId")
-        viewModelScope.launch {
+        val wifiOnly = _uiState.value.playerSettings.wifiOnly
+        launchTransfer {
             _uiState.update {
                 it.copy(
                     downloadingTrackIds = it.downloadingTrackIds + trackId,
@@ -1300,13 +1383,16 @@ class SoundWaveViewModel(
                 )
             }
             try {
-                val path = withContext(ioDispatcher) { repository.downloadTrack(trackId) }
-                if (epoch != accountEpoch) return@launch
+                val path = withContext(ioDispatcher) {
+                    if (wifiOnly) downloadOnWifi(appContext) { repository.downloadTrack(trackId) }
+                    else repository.downloadTrack(trackId)
+                }
+                if (epoch != accountEpoch) return@launchTransfer
                 if (path.isNullOrBlank()) {
                     _uiState.update {
                         it.copy(snackbarMessage = UiMessage(R.string.notice_download_empty))
                     }
-                    return@launch
+                    return@launchTransfer
                 }
                 val name = path.substringAfterLast('/')
                 _uiState.update { state ->
@@ -1317,10 +1403,12 @@ class SoundWaveViewModel(
                     )
                 }
                 refreshDownloads()
+            } catch (_: WifiRequired) {
+                if (epoch == accountEpoch) _uiState.update { it.copy(snackbarMessage = UiMessage(R.string.wifi_required)) }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                if (epoch != accountEpoch) return@launch
+                if (epoch != accountEpoch) return@launchTransfer
                 android.util.Log.e("SoundWave", "download failed: ${error.javaClass.simpleName}")
                 val detail = error.catalogMessage()
                 _uiState.update {
@@ -1398,16 +1486,22 @@ class SoundWaveViewModel(
     }
 
     fun exportDownloads() {
-        viewModelScope.launch {
-            val count = withContext(ioDispatcher) {
-                runCatching { repository.exportDownloads() }.getOrDefault(0)
+        if (_uiState.value.exportingDownloads) return
+        val epoch = accountEpoch
+        launchTransfer {
+            _uiState.update { it.copy(exportingDownloads = true) }
+            try {
+                val count = withContext(ioDispatcher) { repository.exportDownloads() }
+                if (epoch != accountEpoch) return@launchTransfer
+                val message = if (count > 0) UiMessage(R.string.notice_exported, count) else UiMessage(R.string.notice_no_export)
+                _uiState.update { it.copy(snackbarMessage = message) }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                if (epoch == accountEpoch) _uiState.update { it.copy(snackbarMessage = UiMessage(R.string.notice_file_failed)) }
+            } finally {
+                if (epoch == accountEpoch) _uiState.update { it.copy(exportingDownloads = false) }
             }
-            val message = if (count > 0) {
-                UiMessage(R.string.notice_exported, count)
-            } else {
-                UiMessage(R.string.notice_no_export)
-            }
-            _uiState.update { it.copy(snackbarMessage = message) }
         }
     }
 
@@ -1621,7 +1715,49 @@ class SoundWaveViewModel(
         prefetchJob?.cancel()
     }
 
+    private fun stopFeedPreview() {
+        val job = feedPreviewJob ?: return
+        feedPreviewJob = null
+        job.cancel()
+        _uiState.update { it.copy(feedPreviewId = null) }
+    }
+
+    /** Null silences an excerpt on scroll, tab change or backgrounding. No previews autoplay. */
+    fun toggleFeedPreview(trackId: String?) {
+        val state = _uiState.value
+        stopFeedPreview()
+        if (trackId == null || trackId == state.feedPreviewId || state.activeTab != AppTab.FEED) return
+        val track = state.tracksById[trackId] ?: return
+        if (unavailable(trackId)) return
+        if (state.isPlaying) {
+            togglePlayPause()
+            if (state.currentTrackId == trackId) return
+        }
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                // Reuse the account's normal availability, offline and preview-only policy.
+                val url = playbackUrl(track)
+                currentCoroutineContext().ensureActive()
+                playExcerpt(checkNotNull(url?.takeIf { it.isNotBlank() }))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
+                _uiState.update { it.copy(snackbarMessage = UiMessage(R.string.notice_preview_failed)) }
+            } finally {
+                if (feedPreviewJob === coroutineContext[Job]) {
+                    feedPreviewJob = null
+                    _uiState.update { it.copy(feedPreviewId = null) }
+                }
+            }
+        }
+        feedPreviewJob = job
+        _uiState.update { it.copy(feedPreviewId = trackId) }
+        job.start()
+    }
+
     private fun resetPlayback(replacing: Boolean) {
+        stopFeedPreview()
         cancelPendingPlayback()
         val wasPrepared = hasPreparedMedia
         hasPreparedMedia = false
@@ -1685,7 +1821,9 @@ class SoundWaveViewModel(
                     (failure is SoundCloudStatusException && failure.status in listOf(404, 410))
                 if (historyBeforeNext != null && unavailable) {
                     val state = _uiState.value
-                    val next = advanceToNextTrack(state.copy(historyTrackIds = historyBeforeNext), requeueCurrent = false)
+                    // A late stream failure must not restore history cleared while resolving this track.
+                    val previous = historyBeforeNext.takeIf { state.historyTrackIds.isNotEmpty() }.orEmpty()
+                    val next = advanceToNextTrack(state.copy(historyTrackIds = previous), requeueCurrent = false)
                     _uiState.value = next
                     persistHistory(next.historyTrackIds)
                     _playbackPositionMs.value = 0L
@@ -1811,6 +1949,7 @@ class SoundWaveViewModel(
     }
 
     fun selectTab(tab: AppTab) {
+        if (tab != AppTab.FEED) stopFeedPreview()
         _uiState.update {
             it.copy(activeTab = tab, selectedPlaylistId = null, isLibrarySectionOpen = false)
         }
@@ -1838,11 +1977,123 @@ class SoundWaveViewModel(
         openArtistProfile(artist.withFollowState().copy(avatarUrl = avatar), own = artistId == state.accountId)
     }
 
+    private fun loadAccountPhoto(epoch: Long) {
+        val owner = _uiState.value.accountId ?: return
+        val revision = profileRevision
+        viewModelScope.launch {
+            val profile = runCatching { withContext(ioDispatcher) { repository.getCurrentArtist() } }.getOrNull()
+            if (profile?.id != owner || epoch != accountEpoch || revision != profileRevision) return@launch
+            _uiState.update { state ->
+                if (state.accountId == owner && state.accountProfile == null) state.copy(accountProfile = profile) else state
+            }
+        }
+    }
+
+    fun openProfileEditor() {
+        val state = _uiState.value
+        if (state.accountName == null || state.profileEditor?.saving == true) return
+        val owner = state.accountId
+        if (owner == null) {
+            _uiState.update { it.copy(profileEditor = ProfileEditorState(error = R.string.profile_auth_error)) }
+            return
+        }
+        val epoch = accountEpoch
+        profileEditorJob?.cancel()
+        _uiState.update { it.copy(profileEditor = ProfileEditorState()) }
+        profileEditorJob = viewModelScope.launch {
+            try {
+                val profile = withContext(ioDispatcher) { repository.loadEditableProfile(owner) }
+                currentCoroutineContext().ensureActive()
+                if (epoch != accountEpoch) return@launch
+                if (profile.artist.id != owner) throw UnconfirmedProfile()
+                publishProfile(profile.artist, ProfileEditorState(profile))
+                // The compact mobile /me can omit visuals, especially when entering via Settings.
+                // Enrich only the banner; a late public read must not replace any editable fields.
+                if (_uiState.value.accountProfile?.bannerUrl == null) {
+                    val banner = runCatching { withContext(ioDispatcher) { repository.getArtistProfile(owner) } }
+                        .getOrNull()?.takeIf { it.id == owner }?.bannerUrl ?: return@launch
+                    currentCoroutineContext().ensureActive()
+                    if (epoch == accountEpoch) _uiState.update { current ->
+                        val artist = current.accountProfile ?: return@update current
+                        if (artist.id != owner || artist.bannerUrl != null) current
+                        else current.copy(accountProfile = artist.copy(bannerUrl = banner))
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                if (epoch == accountEpoch) _uiState.update {
+                    it.copy(profileEditor = ProfileEditorState(error = e.profileError(saving = false)))
+                }
+            }
+        }
+    }
+
+    fun dismissProfileEditor() {
+        if (_uiState.value.profileEditor?.saving == true) return
+        profileEditorJob?.cancel()
+        _uiState.update { it.copy(profileEditor = null) }
+    }
+
+    fun saveProfile(change: ProfileChange) {
+        val state = _uiState.value
+        val editor = state.profileEditor ?: return
+        val original = editor.profile ?: return
+        if (editor.saving || state.accountId != original.artist.id || state.accountName == null) return
+        val epoch = accountEpoch
+        _uiState.update { it.copy(profileEditor = editor.copy(saving = true, error = null)) }
+        profileEditorJob = viewModelScope.launch {
+            try {
+                val result = withContext(ioDispatcher) { repository.saveProfile(original, change) }
+                currentCoroutineContext().ensureActive()
+                if (epoch != accountEpoch) return@launch
+                if (result.artist.id != original.artist.id) throw UnconfirmedProfile()
+                // Keep the draft and its original baseline. Replacing it with newer server fields
+                // would make an unrelated remote edit look like a local change on the next save.
+                val keepEditing = if (change is ProfileChange.Avatar) {
+                    ProfileEditorState(original.copy(artist = result.artist))
+                } else null
+                publishProfile(result.artist, keepEditing)
+                _uiState.update { it.copy(snackbarMessage = UiMessage(R.string.profile_saved)) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                if (epoch != accountEpoch) return@launch
+                val actual = (e as? UnconfirmedProfile)?.actual?.takeIf { it.artist.id == original.artist.id }
+                val failed = editor.copy(error = e.profileError(saving = true))
+                if (actual != null) publishProfile(actual.artist, failed)
+                else _uiState.update { it.copy(profileEditor = failed) }
+            }
+        }
+    }
+
+    private fun publishProfile(profile: ArtistSummary, editor: ProfileEditorState?) {
+        profileRevision++
+        _uiState.update { state ->
+            if (profile.id != state.accountId) return@update state
+            val previous = state.selectedArtist?.takeIf { state.isOwnProfile } ?: state.accountProfile
+            val owner = profile.copy(
+                bannerUrl = profile.bannerUrl ?: previous?.bannerUrl,
+                profileUrl = profile.profileUrl ?: previous?.profileUrl,
+                followersLabel = profile.followersLabel.ifBlank { previous?.followersLabel.orEmpty() },
+                followingsLabel = profile.followingsLabel ?: previous?.followingsLabel,
+            )
+            state.copy(
+                accountName = owner.name,
+                accountProfile = owner,
+                selectedArtist = if (state.isOwnProfile && state.selectedArtist?.id == owner.id) owner else state.selectedArtist,
+                profileEditor = editor,
+            )
+        }
+    }
+
     fun openMyProfile() {
         val epoch = accountEpoch
         artistLoadJob?.cancel()
         artistLoadJob = viewModelScope.launch {
-            val artist = runCatching { repository.getCurrentArtist() }.getOrNull()
+            val artist = _uiState.value.accountProfile ?: runCatching { repository.getCurrentArtist() }.getOrNull()
             currentCoroutineContext().ensureActive()
             if (epoch != accountEpoch) return@launch
             if (artist == null) {
@@ -1850,7 +2101,7 @@ class SoundWaveViewModel(
                 return@launch
             }
             if (_uiState.value.accountId?.let { it != artist.id } == true) return@launch
-            _uiState.update { it.copy(accountId = artist.id) }
+            _uiState.update { it.copy(accountId = artist.id, accountProfile = artist) }
             openArtistProfile(artist, own = true)
         }
     }
@@ -1895,6 +2146,7 @@ class SoundWaveViewModel(
     private fun openArtistProfile(artist: ArtistSummary, own: Boolean = false) {
         if (own) parentProfile = null
         val artistId = artist.id
+        val revision = profileRevision
         artistLoadJob?.cancel()
         _uiState.update {
             it.copy(
@@ -1925,6 +2177,11 @@ class SoundWaveViewModel(
             profile.await()?.let { details ->
                 _uiState.update { state ->
                     val current = state.selectedArtist?.takeIf { it.id == artistId } ?: return@update state
+                    if (own && revision != profileRevision) {
+                        // A newer /me read won the race. Only import the public banner.
+                        val updated = current.copy(bannerUrl = details.bannerUrl ?: current.bannerUrl)
+                        return@update state.copy(selectedArtist = updated, accountProfile = updated)
+                    }
                     val hydrated = details.copy(
                         isFollowing = current.isFollowing,
                         avatarUrl = details.avatarUrl ?: current.avatarUrl,
@@ -1938,6 +2195,7 @@ class SoundWaveViewModel(
                     )
                     state.copy(
                         selectedArtist = hydrated,
+                        accountProfile = if (own) hydrated else state.accountProfile,
                         accountName = if (own && state.accountName != null) hydrated.name else state.accountName,
                         artists = if (own) state.artists else state.artists.map { if (it.id == artistId) hydrated else it },
                     )
@@ -1955,6 +2213,7 @@ class SoundWaveViewModel(
                 val avatar = current.avatarUrl ?: rows.firstNotNullOfOrNull { if (it.artistId == artistId) it.artistAvatarUrl else null }
                 state.copy(
                     selectedArtist = current.copy(avatarUrl = avatar),
+                    accountProfile = if (own) current.copy(avatarUrl = avatar) else state.accountProfile,
                     artistTracks = rows,
                     profileRepostIds = if (own) orderedReposts(cloudReposts.orEmpty()) else emptyList(),
                     profilePostsFailed = result.isFailure,
@@ -2003,6 +2262,13 @@ class SoundWaveViewModel(
         val state = _uiState.value
         if (state.currentTrackId != trackId) return
         toggleFollow(state.currentTrackFollowTarget ?: return)
+    }
+
+    fun toggleDiscoverFollow(trackId: String) {
+        val state = _uiState.value
+        if (state.accountName == null || trackId !in state.discoverTrackIds) return
+        val track = state.tracksById[trackId] ?: return
+        toggleFollow(state.followTarget(track) ?: return)
     }
 
     private fun toggleFollow(artist: ArtistSummary) {
@@ -2216,6 +2482,7 @@ class SoundWaveViewModel(
     }
 
     fun togglePlayPause() {
+        stopFeedPreview()
         val state = _uiState.value
         if (state.isPlaying) {
             pausePlayback()
@@ -2620,11 +2887,17 @@ class SoundWaveViewModel(
 
     fun updatePlayerSettings(settings: PlayerSettings) {
         val enableComments = settings.showTimedComments && !_uiState.value.playerSettings.showTimedComments
+        if (settings.quality != _uiState.value.playerSettings.quality) {
+            prefetchJob?.cancel()
+            repository.setStreamQuality(settings.quality)
+        }
         _uiState.update { it.copy(playerSettings = settings) }
         appContext?.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE)?.edit {
             putBoolean(KEY_TAP_PLAY_PAUSE, settings.tapToPlayPause)
             putBoolean(KEY_SWIPE_SKIP, settings.swipeToSkip)
             putBoolean(KEY_TIMED_COMMENTS, settings.showTimedComments)
+            putString(KEY_QUALITY, settings.quality.name)
+            putBoolean(KEY_WIFI_ONLY, settings.wifiOnly)
         }
         if (enableComments) loadComments(_uiState.value.currentTrackId)
     }
@@ -2728,6 +3001,32 @@ class SoundWaveViewModel(
         }
     }
 
+    fun clearSearchHistory() {
+        searchJob?.cancel()
+        debounceSearchJob?.cancel()
+        persistRecents(emptyList())
+        _uiState.update {
+            it.copy(
+                recentSearches = emptyList(), searchQuery = "", searchCompletedQuery = null, isSearching = false,
+                remoteSearchArtists = emptyList(), remoteSearchPlaylists = emptyList(), remoteSearchTrackIds = emptyList(),
+                searchError = null, snackbarMessage = UiMessage(R.string.search_cleared),
+            )
+        }
+    }
+
+    fun clearListeningHistory() {
+        persistHistory(emptyList())
+        _uiState.update { it.copy(historyTrackIds = emptyList(), snackbarMessage = UiMessage(R.string.listening_cleared)) }
+    }
+
+    /** Only UI toggles; do not clear shared preferences containing account histories. */
+    fun resetPreferences() {
+        updateAppearance(AppearanceSettings())
+        updatePlayerSettings(PlayerSettings())
+        if (!_uiState.value.autoplayRadio) toggleAutoplayRadio()
+        _uiState.update { it.copy(snackbarMessage = UiMessage(R.string.preferences_reset)) }
+    }
+
     fun removeRecentSearch(term: String) {
         _uiState.update { state ->
             val updated = state.recentSearches.filterNot { r -> r == term }
@@ -2762,14 +3061,21 @@ class SoundWaveViewModel(
     }
 
     fun openSheet(sheet: ActiveModalSheet) {
-        _uiState.update { it.copy(activeSheet = sheet) }
+        _uiState.update { it.copy(activeSheet = sheet, feedCommentsId = null) }
         if (sheet == ActiveModalSheet.COMMENTS) {
             loadComments(_uiState.value.currentTrackId)
         }
     }
 
+    // Opening a card's comments must not start audio, change the queue or target the mini player.
+    fun openFeedComments(trackId: String) {
+        if (trackId !in _uiState.value.tracksById) return
+        _uiState.update { it.copy(activeSheet = ActiveModalSheet.COMMENTS, feedCommentsId = trackId) }
+        loadComments(trackId)
+    }
+
     fun dismissSheet() {
-        _uiState.update { it.copy(activeSheet = ActiveModalSheet.NONE) }
+        _uiState.update { it.copy(activeSheet = ActiveModalSheet.NONE, feedCommentsId = null) }
     }
 
     // Audio Lab DSP Controls
@@ -2905,7 +3211,7 @@ class SoundWaveViewModel(
 
     fun editCommentDraft(text: String) {
         _uiState.update { state ->
-            val id = state.currentTrackId ?: return@update state
+            val id = state.commentsTrackId ?: return@update state
             state.copy(
                 commentDrafts = if (text.isEmpty()) state.commentDrafts - id else state.commentDrafts + (id to text),
             )
@@ -2916,9 +3222,9 @@ class SoundWaveViewModel(
         val clean = text.trim()
         if (clean.isEmpty()) return
         val current = _uiState.value
-        val trackId = current.currentTrackId ?: return
+        val trackId = current.commentsTrackId ?: return
         if (trackId in current.sendingComments || !current.tracksById.containsKey(trackId)) return
-        val timestamp = _playbackPositionMs.value
+        val timestamp = if (trackId == current.currentTrackId) _playbackPositionMs.value else 0L
         val epoch = accountEpoch
         _uiState.update { state ->
             state.copy(
@@ -2995,6 +3301,8 @@ class SoundWaveViewModel(
         const val KEY_TAP_PLAY_PAUSE = "tap_play_pause"
         const val KEY_SWIPE_SKIP = "swipe_skip"
         const val KEY_TIMED_COMMENTS = "timed_comments"
+        const val KEY_QUALITY = "stream_quality"
+        const val KEY_WIFI_ONLY = "wifi_only"
         const val SEARCH_DEBOUNCE_MS = 350L
     }
 }

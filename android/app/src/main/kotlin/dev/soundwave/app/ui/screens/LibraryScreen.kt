@@ -20,12 +20,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Sort
-import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -47,10 +47,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.soundwave.app.BuildConfig
 import dev.soundwave.app.R
 import dev.soundwave.app.domain.LibrarySection
 import dev.soundwave.app.domain.LibrarySort
+import dev.soundwave.app.ui.components.AccountAvatar
 import dev.soundwave.app.ui.components.CreatePlaylistDialog
 import dev.soundwave.app.ui.components.HeaderActionButton
 import dev.soundwave.app.ui.components.IconActionButton
@@ -84,14 +84,11 @@ fun LibraryScreen(
     onOpenSettings: () -> Unit,
     onExportDownloads: () -> Unit,
     onLoginClick: () -> Unit,
-    onLogout: () -> Unit,
     onOpenProfile: () -> Unit,
     modifier: Modifier = Modifier,
     onCreatePlaylist: (String) -> Unit = {},
-    onCheckUpdates: () -> Unit = {},
 ) {
     var sortMenuExpanded by remember { mutableStateOf(false) }
-    var accountMenuExpanded by remember { mutableStateOf(false) }
     var showCreatePlaylist by rememberSaveable { mutableStateOf(false) }
 
     val tracks = remember(
@@ -137,37 +134,12 @@ fun LibraryScreen(
                     tint = TextPrimary,
                 )
             } else {
-                Box {
-                    IconActionButton(
-                        icon = Icons.Outlined.AccountCircle,
-                        contentDescription = state.accountName?.let { stringResource(R.string.account_name, it) } ?: stringResource(R.string.sign_in_soundcloud),
-                        onClick = {
-                            if (state.accountName == null) onLoginClick()
-                            else accountMenuExpanded = true
-                        },
-                        modifier = Modifier.size(48.dp),
-                        iconSize = 28.dp,
+                IconButton(onClick = if (state.accountName == null) onLoginClick else onOpenProfile) {
+                    AccountAvatar(
+                        state.accountAvatarUrl,
+                        state.accountName?.let { stringResource(R.string.account_name, it) }
+                            ?: stringResource(R.string.sign_in_soundcloud),
                     )
-                    DropdownMenu(
-                        expanded = accountMenuExpanded,
-                        onDismissRequest = { accountMenuExpanded = false },
-                        containerColor = SurfaceElevated,
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.profile_handle, state.accountName.orEmpty()), color = TextPrimary) },
-                            onClick = {
-                                accountMenuExpanded = false
-                                onOpenProfile()
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.sign_out), color = TextPrimary) },
-                            onClick = {
-                                accountMenuExpanded = false
-                                onLogout()
-                            },
-                        )
-                    }
                 }
             }
             Text(
@@ -217,9 +189,6 @@ fun LibraryScreen(
                         value = count.takeIf { it > 0 }?.toString(),
                         onClick = { onSelectSection(section) },
                     )
-                }
-                item(key = "lib_updates") {
-                    LibraryRow(title = stringResource(R.string.updates), value = BuildConfig.VERSION_NAME, onClick = onCheckUpdates)
                 }
                 item(key = "lib_recents") {
                     Spacer(Modifier.height(20.dp))
