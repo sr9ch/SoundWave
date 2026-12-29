@@ -31,6 +31,7 @@ internal data class UpdateUiState(
     val progress: Int = 0,
     @get:StringRes val messageRes: Int? = null,
     val visible: Boolean = false,
+    val includePreviews: Boolean = false,
 )
 
 internal data class UpdateTime(val wallMs: Long, val elapsedMs: Long, val boot: Int)
@@ -39,6 +40,7 @@ internal interface UpdatePreferences {
     var ignoredVersion: String?
     var lastSuccess: UpdateTime?
     var lastAttempt: UpdateTime?
+    var includePreviews: Boolean
 }
 
 internal class DeviceUpdatePreferences(context: Context) : UpdatePreferences {
@@ -55,6 +57,10 @@ internal class DeviceUpdatePreferences(context: Context) : UpdatePreferences {
     override var lastAttempt: UpdateTime?
         get() = readTime("attempted_at")
         set(value) = writeTime("attempted_at", value)
+
+    override var includePreviews: Boolean
+        get() = prefs.getBoolean("include_previews", false)
+        set(value) = prefs.edit { putBoolean("include_previews", value) }
 
     private fun readTime(key: String): UpdateTime? {
         if (!prefs.contains(key)) return null
@@ -83,10 +89,27 @@ internal class UpdateViewModel(
     private val verify: suspend (File, AppRelease) -> Unit,
     private val now: () -> UpdateTime,
 ) : ViewModel() {
-    private val mutableState = MutableStateFlow(UpdateUiState())
+    private val mutableState = MutableStateFlow(UpdateUiState(includePreviews = preferences.includePreviews))
     val state = mutableState.asStateFlow()
     private var operation: Job? = null
     private var verified: AppRelease? = null
+
+    fun setIncludePreviews(enabled: Boolean) {
+        if (preferences.includePreviews == enabled) return
+        preferences.includePreviews = enabled
+        preferences.lastSuccess = null
+        preferences.lastAttempt = null
+        if (state.value.stage == UpdateStage.DOWNLOADING) {
+            mutableState.update { it.copy(includePreviews = enabled) }
+            return
+        }
+        operation?.cancel()
+        if (state.value.visible) {
+            check(manual = true)
+        } else {
+            mutableState.value = UpdateUiState(includePreviews = enabled)
+        }
+    }
 
     fun checkAutomatically() {
         if (state.value.visible || operation?.isActive == true) return
@@ -122,31 +145,42 @@ internal class UpdateViewModel(
     }
 
     private fun check(manual: Boolean) {
+        val includePreviews = preferences.includePreviews
         preferences.lastAttempt = now()
-        mutableState.value = UpdateUiState(UpdateStage.CHECKING, visible = manual)
+        mutableState.value = UpdateUiState(UpdateStage.CHECKING, visible = manual, includePreviews = includePreviews)
         operation = viewModelScope.launch {
             try {
-                val release = source.latest()
+                val release = source.latest(includePreviews)
                 currentCoroutineContext().ensureActive()
+                if (preferences.includePreviews != includePreviews) return@launch
                 val explicit = state.value.visible
                 preferences.lastSuccess = now()
                 preferences.lastAttempt = null
                 mutableState.value = when {
-                    !isNewerVersion(release.version, installed) -> UpdateUiState(visible = explicit)
-                    !explicit && release.version == preferences.ignoredVersion -> UpdateUiState()
+                    !isNewerVersion(release.version, installed, includePreviews) ->
+                        UpdateUiState(visible = explicit, includePreviews = includePreviews)
+                    !explicit && release.version == preferences.ignoredVersion ->
+                        UpdateUiState(includePreviews = includePreviews)
                     release == verified && apk.isFile ->
-                        UpdateUiState(UpdateStage.READY, release, progress = 100, visible = true)
-                    else -> UpdateUiState(UpdateStage.AVAILABLE, release, visible = true)
+                        UpdateUiState(UpdateStage.READY, release, progress = 100, visible = true, includePreviews = includePreviews)
+                    else ->
+                        UpdateUiState(UpdateStage.AVAILABLE, release, visible = true, includePreviews = includePreviews)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 currentCoroutineContext().ensureActive()
+                if (preferences.includePreviews != includePreviews) return@launch
                 preferences.lastAttempt = now()
                 // An unavailable update service must not interrupt listening.
                 mutableState.value = if (state.value.visible) {
-                    UpdateUiState(UpdateStage.ERROR, messageRes = R.string.update_error_check, visible = true)
-                } else UpdateUiState()
+                    UpdateUiState(
+                        UpdateStage.ERROR,
+                        messageRes = R.string.update_error_check,
+                        visible = true,
+                        includePreviews = includePreviews,
+                    )
+                } else UpdateUiState(includePreviews = includePreviews)
             }
         }
     }
@@ -160,7 +194,7 @@ internal class UpdateViewModel(
 
     fun dismiss() {
         operation?.cancel()
-        mutableState.value = UpdateUiState()
+        mutableState.value = UpdateUiState(includePreviews = preferences.includePreviews)
     }
 
     fun cancelDownload() {
@@ -190,7 +224,15 @@ internal class UpdateViewModel(
                 verify(apk, release)
                 job.ensureActive()
                 verified = release
-                mutableState.value = current.copy(stage = UpdateStage.READY, progress = 100)
+                mutableState.update {
+                    it.copy(
+                        stage = UpdateStage.READY,
+                        release = release,
+                        progress = 100,
+                        visible = true,
+                        includePreviews = preferences.includePreviews,
+                    )
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -204,7 +246,12 @@ internal class UpdateViewModel(
 
     fun fail(@StringRes messageRes: Int) {
         verified = null
-        mutableState.value = UpdateUiState(UpdateStage.ERROR, messageRes = messageRes, visible = true)
+        mutableState.value = UpdateUiState(
+            UpdateStage.ERROR,
+            messageRes = messageRes,
+            visible = true,
+            includePreviews = preferences.includePreviews,
+        )
     }
 
     class Factory(private val app: Context) : ViewModelProvider.Factory {

@@ -39,11 +39,13 @@ internal fun UpdateSheet(
     onCancel: () -> Unit,
     onInstall: () -> Unit,
     onRetry: () -> Unit,
+    onTogglePreviews: (Boolean) -> Unit = {},
 ) {
+    val isPreview = state.release?.isPreview == true
     val title = when (state.stage) {
         UpdateStage.CHECKING -> stringResource(R.string.check_updates)
         UpdateStage.CURRENT -> stringResource(R.string.no_updates)
-        UpdateStage.AVAILABLE -> stringResource(R.string.update_available)
+        UpdateStage.AVAILABLE -> stringResource(if (isPreview) R.string.preview_update_available else R.string.update_available)
         UpdateStage.DOWNLOADING -> stringResource(R.string.update_downloading)
         UpdateStage.READY -> stringResource(R.string.update_ready)
         UpdateStage.ERROR -> stringResource(R.string.update_failed)
@@ -64,18 +66,25 @@ internal fun UpdateSheet(
                 }
                 UpdateStage.CURRENT -> {
                     UpdateDetail(stringResource(R.string.up_to_date, BuildConfig.VERSION_NAME))
+                    PreviewChannelRow(state.includePreviews, onTogglePreviews)
                     PrimaryButton(stringResource(R.string.done), onClick = onDismiss, modifier = Modifier.fillMaxWidth())
                 }
                 UpdateStage.AVAILABLE -> {
                     val release = checkNotNull(state.release)
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        val sizeMb = release.size / (1024.0 * 1024.0)
                         Text(
-                            text = stringResource(R.string.version_size, release.version, release.size / (1024.0 * 1024.0)),
+                            text = if (release.isPreview) {
+                                stringResource(R.string.preview_version_size, release.version, sizeMb)
+                            } else {
+                                stringResource(R.string.version_size, release.version, sizeMb)
+                            },
                             style = MaterialTheme.typography.titleMedium,
                             color = TextPrimary,
                         )
                         UpdateDetail(stringResource(R.string.update_source, BuildConfig.VERSION_NAME))
                     }
+                    PreviewChannelRow(state.includePreviews, onTogglePreviews)
                     UpdateActions(onDownload, onDismiss, onIgnore)
                 }
                 UpdateStage.DOWNLOADING -> {
@@ -97,11 +106,22 @@ internal fun UpdateSheet(
                 }
                 UpdateStage.ERROR -> {
                     UpdateDetail(stringResource(state.messageRes ?: R.string.check_connection))
+                    PreviewChannelRow(state.includePreviews, onTogglePreviews)
                     PrimaryButton(stringResource(R.string.retry), onClick = onRetry, modifier = Modifier.fillMaxWidth())
                 }
             }
         }
     }
+}
+
+@Composable
+private fun PreviewChannelRow(enabled: Boolean, onToggle: (Boolean) -> Unit) {
+    ToggleRow(
+        title = stringResource(R.string.preview_builds),
+        checked = enabled,
+        onToggle = { onToggle(!enabled) },
+        subtitle = stringResource(R.string.preview_builds_hint),
+    )
 }
 
 @Composable

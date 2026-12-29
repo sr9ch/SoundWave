@@ -79,6 +79,7 @@ internal fun UpdateHost(model: UpdateViewModel, canShow: Boolean) {
                 }
             },
             onRetry = model::checkManually,
+            onTogglePreviews = model::setIncludePreviews,
         )
     }
 }

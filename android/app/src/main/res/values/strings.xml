@@ -518,4 +518,8 @@
         <item quantity="many">%1$s подписок</item>
         <item quantity="other">%1$s подписок</item>
     </plurals>
+    <string name="preview_builds">Превью-билды</string>
+    <string name="preview_builds_hint">Получать превью-билды с GitHub раньше стабильного релиза</string>
+    <string name="preview_update_available">Доступен превью-билд</string>
+    <string name="preview_version_size">SoundWave %1$s · Превью-билд · %2$.1f МБ</string>
 </resources>

@@ -507,4 +507,8 @@
         <item quantity="one">%1$s following</item>
         <item quantity="other">%1$s following</item>
     </plurals>
+    <string name="preview_builds">Preview builds</string>
+    <string name="preview_builds_hint">Receive preview builds from GitHub before stable releases</string>
+    <string name="preview_update_available">Preview build available</string>
+    <string name="preview_version_size">SoundWave %1$s · Preview build · %2$.1f MB</string>
 </resources>

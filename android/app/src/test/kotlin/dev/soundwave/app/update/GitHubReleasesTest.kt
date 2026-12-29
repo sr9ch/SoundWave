@@ -39,13 +39,53 @@ class GitHubReleasesTest {
         }.build(),
     )
 
-    @Test fun comparesNumericComponentsAndExcludesPreviewsAndDowngrades() {
+    @Test fun comparesNumericComponentsAndExcludesPreviewsByDefault() {
         assertTrue(isNewerVersion("1.10.0", "1.9.9"))
         assertTrue(isNewerVersion("v2.0.0", "1.10.7"))
-        assertTrue(isNewerVersion("1.1.1", "1.1.0-review"))
-        for (invalid in listOf("1.1.0", "1.0.9", "1.2", "1.2.0-rc.1", "x", "1.01.4", "999999999999.0.0")) {
+        assertTrue(isNewerVersion("1.1.1", "1.1.0-preview.1"))
+        assertTrue(isNewerVersion("1.2.0", "1.2.0-preview.1"))
+        for (invalid in listOf("1.1.0", "1.0.9", "1.2", "1.2.0-preview.1", "1.2.0-rc.1", "x", "1.01.4", "999999999999.0.0")) {
             assertFalse(invalid, isNewerVersion(invalid, "1.1.0"))
         }
+    }
+
+    @Test fun comparesSemVerPreviewBuildsWhenEnabled() {
+        assertTrue(isNewerVersion("1.3.0-preview.1", "1.2.2", includePreviews = true))
+        assertTrue(isNewerVersion("1.3.0-preview.2", "1.3.0-preview.1", includePreviews = true))
+        assertTrue(isNewerVersion("1.3.0-preview.10", "1.3.0-preview.2", includePreviews = true))
+        assertTrue(isNewerVersion("1.3.0", "1.3.0-preview.10", includePreviews = true))
+        assertTrue(isNewerVersion("1.3.0-preview.1", "1.3.0-preview", includePreviews = true))
+        assertFalse(isNewerVersion("1.2.2", "1.3.0-preview.1", includePreviews = true))
+        assertFalse(isNewerVersion("1.3.0-preview.1", "1.3.0-preview.1", includePreviews = true))
+        assertFalse(isNewerVersion("1.3.0-preview.1", "1.3.0", includePreviews = true))
+        assertFalse(isNewerVersion("1.3.0-preview.01", "1.2.2", includePreviews = true))
+        assertFalse(isNewerVersion("1.3.0-", "1.2.2", includePreviews = true))
+    }
+
+    @Test fun allowsValidPreviewReleaseDownloadAndRejectsBadPreviewUrl() = runBlocking {
+        val preview = AppRelease(
+            "1.3.0-preview.1",
+            "https://github.com/sr9ch/SoundWave/releases/download/v1.3.0-preview.1/SoundWave-v1.3.0-preview.1.apk",
+            3L,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            isPreview = true,
+        )
+        val okClient = OkHttpClient.Builder().addInterceptor { chain ->
+            calls++
+            val request = chain.request()
+            assertEquals(preview.url, request.url.toString())
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                .code(200).message("fixture").body("abc".toResponseBody()).build()
+        }.build()
+        GitHubReleases(okClient).download(preview, destination) {}
+        assertEquals("abc", destination.readText())
+        assertEquals(1, calls)
+
+        val badPreview = preview.copy(
+            url = "https://github.com/sr9ch/SoundWave/releases/download/v1.3.0-preview.2/SoundWave-v1.3.0-preview.2.apk",
+        )
+        assertTrue(runCatching { GitHubReleases(okClient).download(badPreview, destination) {} }.exceptionOrNull() is IOException)
+        assertEquals(1, calls)
     }
 
     @Test fun verifiedDownloadReplacesPreviousFileOnlyOnSuccess() = runBlocking {

@@ -25,18 +25,41 @@ class GitHubReleasesTest {
         ]}
     """.trimIndent()
 
-    private suspend fun latest(body: String): AppRelease {
+    private suspend fun latest(body: String, includePreviews: Boolean = false): AppRelease {
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
-            assertEquals("https://api.github.com/repos/sr9ch/SoundWave/releases/latest", request.url.toString())
+            val expectedUrl = if (includePreviews) {
+                "https://api.github.com/repos/sr9ch/SoundWave/releases?per_page=20"
+            } else {
+                "https://api.github.com/repos/sr9ch/SoundWave/releases/latest"
+            }
+            assertEquals(expectedUrl, request.url.toString())
+            assertEquals("application/vnd.github+json", request.header("Accept"))
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
                 .code(200).message("fixture").body(body.toResponseBody()).build()
         }.build()
-        return GitHubReleases(client).latest()
+        return GitHubReleases(client).latest(includePreviews)
     }
 
     @Test fun selectsOnlyThePublishedSignedApk() = runBlocking {
         assertEquals(AppRelease("1.0.0", url, 13_683_799, digest), latest(release))
+    }
+
+    @Test fun selectsHighestValidPreviewBuildWhenEnabled() = runBlocking {
+        val previewUrl = "https://github.com/sr9ch/SoundWave/releases/download/v1.3.0-preview.2/SoundWave-v1.3.0-preview.2.apk"
+        val body = """[
+          {"tag_name":"v1.4.0-preview.1","draft":true,"prerelease":true,"assets":[]},
+          {"tag_name":"v1.3.0-preview.2","draft":false,"prerelease":true,"assets":[
+            {"name":"SoundWave-v1.3.0-preview.2.apk","state":"uploaded","size":15000000,
+             "digest":"sha256:$digest","browser_download_url":"$previewUrl"}
+          ]},
+          {"tag_name":"v1.3.0-preview.10","draft":false,"prerelease":true,"assets":[]},
+          $release
+        ]""".trimIndent()
+        assertEquals(
+            AppRelease("1.3.0-preview.2", previewUrl, 15_000_000, digest, isPreview = true),
+            latest(body, includePreviews = true),
+        )
     }
 
     @Test fun rejectsIncompleteDraftAndMismatchedAssets() = runBlocking {
