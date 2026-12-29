@@ -5,8 +5,12 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -26,6 +30,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -34,6 +41,7 @@ import coil3.compose.AsyncImage
 import dev.soundwave.app.domain.ArtworkPalette
 import dev.soundwave.app.domain.ArtworkPattern
 import dev.soundwave.app.ui.theme.TextPrimary
+import dev.soundwave.app.ui.theme.TextSecondary
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 private val SC_ARTWORK_SIZE_REGEX =
@@ -270,6 +278,31 @@ fun ArtworkTile(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .padding(horizontal = 6.dp, vertical = 4.dp),
+            )
+        }
+    }
+}
+
+/** The button's accessibility label is independent of Coil's loading/error state. */
+@Composable
+internal fun AccountAvatar(url: String?, label: String, size: Dp = 32.dp) {
+    val photo = url?.takeUnless { it.isBlank() || it.contains("/default_avatar") }
+    var loaded by remember(photo) { mutableStateOf(false) }
+    Box(
+        Modifier.size(size).clip(CircleShape).semantics { contentDescription = label },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (!loaded) {
+            Icon(Icons.Outlined.AccountCircle, null, Modifier.fillMaxSize().testTag("account_fallback"), tint = TextSecondary)
+        }
+        if (photo != null) {
+            AsyncImage(
+                model = photo,
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize().then(if (loaded) Modifier.testTag("account_photo") else Modifier),
+                contentScale = ContentScale.Crop,
+                onSuccess = { loaded = true },
+                onError = { loaded = false },
             )
         }
     }

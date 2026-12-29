@@ -7,18 +7,23 @@ import dev.soundwave.app.data.StreamUnavailableException
 import dev.soundwave.app.data.playback.AudioPlayer
 import dev.soundwave.app.data.playback.NoopAudioPlayer
 import dev.soundwave.app.data.resolveMobileMediaUrl
+import dev.soundwave.app.domain.AppTab
 import dev.soundwave.app.domain.CatalogRepository
 import dev.soundwave.app.domain.ChartGenre
+import dev.soundwave.app.domain.EditableProfile
 import dev.soundwave.app.domain.HomeCard
 import dev.soundwave.app.domain.HomeFeedData
 import dev.soundwave.app.domain.HomeLayout
 import dev.soundwave.app.domain.HomeSection
 import dev.soundwave.app.domain.Playlist
+import dev.soundwave.app.domain.ProfileChange
+import dev.soundwave.app.domain.ProfileFields
 import dev.soundwave.app.domain.ProfilePosts
 import dev.soundwave.app.domain.SearchResults
 import dev.soundwave.app.domain.TimedComment
 import dev.soundwave.app.domain.Track
 import dev.soundwave.app.domain.TrackRestriction
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -37,7 +42,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import uniffi.sc_ffi.FfiException
-import java.io.IOException
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PlaybackAndCatalogTest {
@@ -81,14 +85,166 @@ class PlaybackAndCatalogTest {
     private fun model(repository: CatalogRepository) =
         SoundWaveViewModel(repository, player, ioDispatcher = dispatcher)
 
+    @Test fun discoverUsesOrderedPlayableHomeTracksAndNeverBorrowsAnotherFeed() {
+        val state = model(demo).uiState.value
+        val home = state.homeFeed.copy(
+            sections = listOf(
+                HomeSection("shortcuts", "", HomeLayout.SHORTCUTS, listOf(HomeCard.Song("t6"))),
+                HomeSection("mix", "", HomeLayout.TRACKS, listOf(HomeCard.Song("t5"), HomeCard.Song("t1"))),
+            ),
+            trendingTrackIds = listOf("t2", "missing", "t5", "t3"),
+            quickPickTrackIds = listOf("t4", "t1"),
+        )
+        val restricted = state.tracksById.getValue("t2").copy(restriction = TrackRestriction.POSSIBLE_REGION)
+        assertEquals(listOf("t5", "t1", "t3", "t4"), state.copy(homeFeed = home,
+            tracksById = state.tracksById + ("t2" to restricted)).discoverTrackIds)
+        assertTrue(state.feedItems.isNotEmpty())
+        assertTrue(state.copy(homeFeed = HomeFeedData(emptyList(), emptyList(), emptyList())).discoverTrackIds.isEmpty())
+    }
+
+    @Test fun playlistOnlyHomeSuppliesAnActualDiscoverMixWithoutChangingLibraryOrQueue() = runBlocking {
+        val mix = demo.getPlaylists().first().copy(id = "mix", canEdit = false, isStation = false, isPartial = true)
+        val tracks = demo.getAllTracks().take(2)
+        val vm = model(object : CatalogRepository by demo {
+            override suspend fun getAllTracks() = emptyList<Track>()
+            override suspend fun getPlaylists() = emptyList<Playlist>()
+            override suspend fun getHomeFeed() = HomeFeedData(emptyList(), emptyList(), emptyList(), sections = listOf(
+                HomeSection("mix", "", HomeLayout.CAROUSEL, listOf(HomeCard.Collection(mix.id))),
+            ), recommendedPlaylists = mapOf(mix.id to mix))
+            override suspend fun getPlaylist(playlistId: String): Playlist {
+                assertEquals(mix.id, playlistId)
+                return mix.copy(tracks = tracks + tracks)
+            }
+        })
+        val state = vm.uiState.value
+        assertEquals(listOf("t1", "t2"), state.discoverTrackIds)
+        assertEquals(mix.title, state.discoverMix?.title)
+        assertTrue(state.playlists.isEmpty())
+        assertTrue(state.queueTrackIds.isEmpty())
+        assertNull(state.currentTrackId)
+    }
+
+    @Test fun discoverFollowTargetsTheCardNotThePlayerAndSkipsTheOwner() {
+        val changes = mutableListOf<Pair<String, Boolean>>()
+        val vm = model(object : CatalogRepository by demo {
+            override val accountId = "42"
+            override suspend fun restoreSession() = "demo"
+            override suspend fun getAllTracks() = demo.getAllTracks().map {
+                it.copy(artistId = if (it.id == "t3") "soundcloud:users:91" else "42")
+            }
+            override suspend fun setFollowing(artistId: String, following: Boolean): Boolean {
+                changes += artistId to following
+                return following
+            }
+        })
+        vm.toggleDiscoverFollow("t1")
+        vm.toggleDiscoverFollow("t3")
+        val state = vm.uiState.value
+        assertTrue(state.followTarget(state.tracksById.getValue("t3"))!!.isFollowing)
+        vm.toggleDiscoverFollow("t3")
+        assertEquals(listOf("91" to true, "91" to false), changes)
+        assertEquals("t1", vm.uiState.value.currentTrackId)
+    }
+
+    @Test fun excerptsNeverReplaceTheQueueOrPersistAcrossTabsPlaybackAndLogout() {
+        val stopped = mutableListOf<String>()
+        val vm = SoundWaveViewModel(object : CatalogRepository by demo {
+            override val accountId = "42"
+            override suspend fun restoreSession() = "demo"
+            override suspend fun getStreamUrl(trackId: String) = trackId
+        }, player, ioDispatcher = dispatcher, playExcerpt = { url ->
+            try { kotlinx.coroutines.awaitCancellation() } finally { stopped += url }
+        })
+        vm.playTrack("t1", listOf("t1", "t2"))
+        vm.seekTo(5000L)
+        val original = vm.uiState.value
+        vm.toggleFeedPreview("t5")
+        assertNull(vm.uiState.value.feedPreviewId)
+        vm.selectTab(AppTab.FEED)
+        vm.toggleFeedPreview("t5")
+        val preview = vm.uiState.value
+        assertEquals("t5", preview.feedPreviewId)
+        assertFalse(preview.isPlaying)
+        assertEquals(5000L, vm.playbackPositionMs.value)
+        assertEquals(original.currentTrackId, preview.currentTrackId)
+        assertEquals(original.queueTrackIds, preview.queueTrackIds)
+        assertEquals(original.historyTrackIds, preview.historyTrackIds)
+        vm.toggleFeedPreview("t5")
+        assertNull(vm.uiState.value.feedPreviewId)
+        vm.toggleFeedPreview("t2")
+        vm.selectTab(AppTab.SEARCH)
+        assertNull(vm.uiState.value.feedPreviewId)
+        vm.selectTab(AppTab.FEED)
+        vm.toggleFeedPreview("t1")
+        vm.togglePlayPause()
+        assertTrue(vm.uiState.value.isPlaying)
+        assertNull(vm.uiState.value.feedPreviewId)
+        vm.toggleFeedPreview("t2")
+        vm.logout()
+        assertNull(vm.uiState.value.feedPreviewId)
+        assertEquals(listOf("t5", "t2", "t1", "t2"), stopped)
+    }
+
+    @Test fun previewFailuresAndCancelledResolutionLeaveNoStaleSound() {
+        val gate = CompletableDeferred<String>()
+        val urls = mutableListOf<String>()
+        val vm = SoundWaveViewModel(object : CatalogRepository by demo {
+            override suspend fun getStreamUrl(trackId: String): String {
+                if (trackId == "t1") throw IOException("private URL")
+                return withContext(NonCancellable) { gate.await() }
+            }
+        }, player, ioDispatcher = dispatcher, playExcerpt = { urls += it })
+        vm.selectTab(AppTab.FEED)
+        vm.toggleFeedPreview("t1")
+        assertNull(vm.uiState.value.feedPreviewId)
+        assertEquals(UiMessage(R.string.notice_preview_failed), vm.uiState.value.snackbarMessage)
+        vm.toggleFeedPreview("t2")
+        vm.toggleFeedPreview(null)
+        gate.complete("late")
+        assertTrue(urls.isEmpty())
+        assertNull(vm.uiState.value.feedPreviewId)
+    }
+
+    @Test fun feedCommentsUseTheDisplayedTrackWithoutStartingItOrReusingAPlayerTimestamp() {
+        val vm = model(object : CatalogRepository by demo {
+            override suspend fun getStreamUrl(trackId: String) = trackId
+        })
+        vm.playTrack("t1", listOf("t1", "t2"))
+        vm.seekTo(12000L)
+        val queue = vm.uiState.value.queueTrackIds
+        vm.openFeedComments("t5")
+        vm.editCommentDraft("track five")
+        assertEquals("track five", vm.uiState.value.commentDrafts["t5"])
+        vm.postTimedComment("track five")
+        val posted = vm.uiState.value.currentComments.single { it.body == "track five" }
+        assertEquals("t5", posted.trackId)
+        assertEquals(0L, posted.timestampMs)
+        assertEquals("t1", vm.uiState.value.currentTrackId)
+        assertEquals(queue, vm.uiState.value.queueTrackIds)
+        assertEquals(12000L, vm.playbackPositionMs.value)
+        vm.dismissSheet()
+        assertEquals("t1", vm.uiState.value.commentsTrackId)
+    }
+
+    @Test fun editorOnlyChangesVisibleFieldsAndPreservesUneditedWhitespace() {
+        val owner = ProfileFields("User", " original bio ", "Paris", "FR", "First", "Last")
+        assertEquals(owner, owner.applyEdits(owner))
+        assertEquals(owner.copy(city = "Amsterdam", countryCode = "NL"),
+            owner.applyEdits(ProfileFields("User", owner.description, " Amsterdam ", "NL")))
+        assertTrue(owner.copy(username = "a".repeat(50), city = "b".repeat(35)).valid)
+        assertFalse(owner.copy(username = "a".repeat(51)).valid)
+        assertFalse(owner.copy(city = "a".repeat(36)).valid)
+    }
+
     @Test fun feedMatchesReposterToAnAlreadyLoadedArtist() {
         val vm = model(object : CatalogRepository by demo {
             override suspend fun getFollowingFeed() = listOf(
                 demo.getFollowingFeed().first().copy(repostedBy = "Репост", reposterId = "33"),
             )
-            override suspend fun getArtists() = listOf(demo.getArtists().first().copy(id = "33", name = "Artist"))
+            override suspend fun getArtists() = listOf(demo.getArtists().first().copy(id = "33", name = "Artist", avatarUrl = "actor"))
         })
         assertEquals("Artist", vm.uiState.value.feedItems.single().repostedBy)
+        assertEquals("actor", vm.uiState.value.feedItems.single().reposterAvatarUrl)
     }
 
     @Test fun searchAndDownloadErrorsDoNotExposeResponsesOrSignedUrls() {
@@ -994,6 +1150,100 @@ class PlaybackAndCatalogTest {
         assertClean()
         vm.submitSearch("Exclusive")
         assertTrue(vm.uiState.value.searchResults.tracks.isEmpty())
+    }
+
+    @Test fun profileWriteCannotLeakAcrossAccountSwitchOrRunTwice() = runBlocking {
+        val gate = CompletableDeferred<Unit>()
+        var writes = 0
+        val owner = demo.getArtists().first().copy(id = "41", avatarUrl = "photo")
+        val vm = model(object : CatalogRepository by demo {
+            override var accountId = "41"
+            override suspend fun restoreSession() = "A"
+            override suspend fun getCurrentArtist() = owner
+            override suspend fun loadEditableProfile(ownerId: String) = EditableProfile(owner, ProfileFields(owner.name))
+            override suspend fun saveProfile(original: EditableProfile, change: ProfileChange): EditableProfile {
+                writes++
+                withContext(NonCancellable) { gate.await() }
+                return original.copy(artist = owner.copy(name = "late"))
+            }
+            override suspend fun login(token: String, refreshToken: String?): String {
+                accountId = "42"
+                return "B"
+            }
+        })
+        assertEquals("photo", vm.uiState.value.accountAvatarUrl)
+        vm.openProfileEditor()
+        repeat(2) { vm.saveProfile(ProfileChange.Metadata(ProfileFields("late"))) }
+        assertEquals(1, writes)
+        assertTrue(vm.uiState.value.profileEditor!!.saving)
+        vm.login("fixture")
+        gate.complete(Unit)
+        assertNull(vm.uiState.value.profileEditor)
+        assertNull(vm.uiState.value.accountAvatarUrl)
+        assertEquals("B", vm.uiState.value.accountName)
+    }
+
+    @Test fun wifiOnlyDoesNotStartUnverifiedTransfersAndLogoutCancelsRunningOnes() {
+        val gate = CompletableDeferred<Unit>()
+        var started = 0
+        var cancelled = false
+        val vm = model(object : CatalogRepository by demo {
+            override val accountId = "41"
+            override suspend fun restoreSession() = "A"
+            override suspend fun downloadTrack(trackId: String): String? {
+                started++
+                try { gate.await() } finally { cancelled = true }
+                return null
+            }
+        })
+        vm.updatePlayerSettings(PlayerSettings(wifiOnly = true))
+        vm.downloadTrack("t1")
+        assertEquals(0, started)
+        assertEquals(UiMessage(R.string.wifi_required), vm.uiState.value.snackbarMessage)
+        vm.resetPreferences()
+        vm.downloadTrack("t1")
+        assertEquals(1, started)
+        vm.logout()
+        assertTrue(cancelled)
+        assertTrue(vm.uiState.value.downloadingTrackIds.isEmpty())
+    }
+
+    @Test fun changingAvatarDoesNotTurnConcurrentServerChangesIntoDraftEdits() = runBlocking {
+        val owner = demo.getArtists().first().copy(id = "41")
+        val before = EditableProfile(owner, ProfileFields(owner.name, city = "A"))
+        val after = EditableProfile(owner.copy(avatarUrl = "new"), before.fields.copy(city = "B"))
+        val vm = model(object : CatalogRepository by demo {
+            override val accountId = owner.id
+            override suspend fun restoreSession() = owner.name
+            override suspend fun getCurrentArtist() = owner
+            override suspend fun loadEditableProfile(ownerId: String) = before
+            override suspend fun saveProfile(original: EditableProfile, change: ProfileChange) = after
+        })
+        vm.openProfileEditor()
+        vm.saveProfile(ProfileChange.Avatar(byteArrayOf(1)))
+        assertEquals("new", vm.uiState.value.accountAvatarUrl)
+        val baseline = vm.uiState.value.profileEditor!!.profile!!
+        assertEquals("new", baseline.artist.avatarUrl)
+        assertEquals(before.fields, baseline.fields)
+    }
+
+    @Test fun clearingHistoriesDoesNotChangePlaybackOrPreferences() {
+        val vm = model(object : CatalogRepository by demo {
+            override suspend fun getStreamUrl(trackId: String) = trackId
+        })
+        vm.submitSearch("query")
+        vm.playTrack("t1", listOf("t1", "t2", "t3"))
+        val queue = vm.uiState.value.queueTrackIds
+        assertTrue(vm.uiState.value.historyTrackIds.isNotEmpty())
+        vm.clearSearchHistory()
+        assertTrue(vm.uiState.value.recentSearches.isEmpty())
+        assertEquals("", vm.uiState.value.searchQuery)
+        vm.clearListeningHistory()
+        assertTrue(vm.uiState.value.historyTrackIds.isEmpty())
+        assertEquals(queue, vm.uiState.value.queueTrackIds)
+        assertTrue(vm.uiState.value.isPlaying)
+        assertFalse(ProfileFields("   ").valid)
+        assertFalse(ProfileFields("valid", countryCode = "XX").valid)
     }
 
     @Test fun directLoginRejectsLateSearchAndStreamForTheSameQueryAndId() {

@@ -7,6 +7,8 @@ use crate::models::{Track, Transcoding};
 pub enum StreamKind {
     /// Prefer HLS (higher bitrate, seekable).
     Playback,
+    /// Prefer the smallest advertised full rendition.
+    DataSaver,
     /// Prefer progressive (one HTTP file, no segment reassembly).
     Download,
 }
@@ -60,8 +62,13 @@ pub async fn resolve(sc: &SoundCloud, track: &Track, kind: StreamKind) -> Result
         return Err(ScError::NoStream(track.id));
     }
 
-    // Best score first.
+    // Best score first. Leave downloads and unknown protocols on the existing path.
     usable.sort_by_key(|t| std::cmp::Reverse(score(t, kind)));
+
+    if kind != StreamKind::Download {
+        // Stable sort preserves protocol and codec preferences for equal renditions.
+        usable.sort_by_key(|t| quality_order(t, kind));
+    }
 
     let mut last: Option<ScError> = None;
 
@@ -105,6 +112,23 @@ fn check_policy(track: &Track) -> Result<()> {
     Ok(())
 }
 
+/// Presets such as aac_96k and mp3_0_1 do not all contain a bitrate.
+/// Keep unknown rates behind known ones within the same quality tier.
+fn quality_order(t: &Transcoding, kind: StreamKind) -> (bool, u32) {
+    let rate = t.preset.split('_').find_map(|part| {
+        part.strip_suffix('k')?
+            .parse::<u32>()
+            .ok()
+            .filter(|v| *v > 0)
+    });
+    let hq = t.quality == "hq";
+    if kind == StreamKind::DataSaver {
+        (hq, rate.unwrap_or(u32::MAX))
+    } else {
+        (!hq, u32::MAX - rate.unwrap_or(0))
+    }
+}
+
 fn score(t: &Transcoding, kind: StreamKind) -> i32 {
     let mut score = 0;
     if t.quality == "hq" {
@@ -113,7 +137,7 @@ fn score(t: &Transcoding, kind: StreamKind) -> i32 {
 
     let is_hls = t.protocol() == "hls" || t.url.contains("/hls");
     score += match kind {
-        StreamKind::Playback => {
+        StreamKind::Playback | StreamKind::DataSaver => {
             if is_hls {
                 10
             } else {
@@ -153,6 +177,26 @@ fn protocol_of(t: &Transcoding, final_url: &str) -> Protocol {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stream_preferences_use_the_advertised_tier_and_rate() {
+        let mut streams = [
+            ("mp3_0_1", "sq"),
+            ("aac_160k", "sq"),
+            ("aac_96k", "sq"),
+            ("aac_256k", "hq"),
+        ]
+        .map(|(preset, quality)| Transcoding {
+            preset: preset.into(),
+            quality: quality.into(),
+            ..Default::default()
+        });
+        streams.sort_by_key(|t| quality_order(t, StreamKind::DataSaver));
+        assert_eq!(streams[0].preset, "aac_96k");
+        streams.sort_by_key(|t| quality_order(t, StreamKind::Playback));
+        assert_eq!(streams[0].preset, "aac_256k");
+        assert_eq!(streams[1].preset, "aac_160k");
+    }
 
     #[tokio::test]
     async fn explicit_preview_and_block_policies_override_transcoding_flags() {

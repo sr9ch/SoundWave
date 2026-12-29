@@ -1208,7 +1208,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_sc_ffi_checksum_method_scclient_set_web_cookies() != 34121.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sc_ffi_checksum_method_scclient_stream_url() != 9390.toShort()) {
+    if (lib.uniffi_sc_ffi_checksum_method_scclient_stream_url() != 3305.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sc_ffi_checksum_method_scclient_streams() != 43878.toShort()) {
@@ -1774,7 +1774,7 @@ public interface ScClientInterface {
     suspend fun `setWebCookies`(`cookies`: kotlin.String?)
     
     /**
-     * `kind` is `playback` or `download`. Returns the signed CDN url Media3
+     * `kind` is `playback`, `data_saver` or `download`. Returns the signed CDN url Media3
      * can play directly. Uses cached track metadata when available to cut
      * tap-to-play latency in half.
      */
@@ -2447,7 +2447,7 @@ open class ScClient: Disposable, AutoCloseable, ScClientInterface
 
     
     /**
-     * `kind` is `playback` or `download`. Returns the signed CDN url Media3
+     * `kind` is `playback`, `data_saver` or `download`. Returns the signed CDN url Media3
      * can play directly. Uses cached track metadata when available to cut
      * tap-to-play latency in half.
      */

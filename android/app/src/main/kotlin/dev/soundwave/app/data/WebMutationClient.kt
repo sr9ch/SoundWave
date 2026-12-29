@@ -12,6 +12,12 @@ import co.datadome.sdk.DataDomeInterceptor
 import co.datadome.sdk.DataDomeSDK
 import co.datadome.sdk.DataDomeSDKListener
 import dev.soundwave.app.BuildConfig
+import dev.soundwave.app.domain.StreamQuality
+import java.math.BigInteger
+import java.security.MessageDigest
+import java.text.Normalizer
+import java.util.Locale
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -28,11 +34,6 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.json.JSONObject
-import java.math.BigInteger
-import java.security.MessageDigest
-import java.text.Normalizer
-import java.util.Locale
-import java.util.concurrent.TimeUnit
 
 /**
  * SoundCloud account mutations and official pairing auth client.
@@ -288,8 +289,63 @@ object WebMutationClient {
         body: String? = null,
     ): Result = withContext(Dispatchers.IO) {
         hydrateSession()
-        val token = officialToken ?: throw IllegalStateException("нет official token")
-        val http = sharedHttpClient()
+        val token = officialToken ?: throw SoundCloudStatusException(401)
+        executeV2(method, path, webClientId, body, token, officialDataDome)
+    }
+
+    /** Pin credentials for the entire read/write/read sequence, including a legacy web login. */
+    internal fun profileApi(
+        owner: String,
+        webClientId: suspend () -> String,
+        legacyToken: String?,
+        stillActive: () -> Boolean,
+    ): ProfileApi {
+        val paired = officialToken
+        val token = paired ?: legacyToken ?: throw SoundCloudStatusException(401)
+        val cookie = if (paired != null) officialDataDome else null
+        fun checkOwner() {
+            if (paired != officialToken || !stillActive() ||
+                (paired != null && officialAccountId?.toString() != owner)
+            ) throw SoundCloudStatusException(401)
+        }
+        // A paired login can read the mobile /me while web /me rejects the same GET.
+        // Bypass the identity cache, not the owner checks: save needs a fresh read on both sides.
+        val readPaired: (suspend () -> Result)? = if (paired == null) null else suspend {
+            checkOwner()
+            val result = withOfficialResponse("GET", "/me", null, expectedToken = paired) { response ->
+                Result(response.code, response.body?.string().orEmpty())
+            }
+            checkOwner()
+            result
+        }
+        return ProfileApi(owner, readPaired) { method, path, body ->
+            withContext(Dispatchers.IO) {
+                checkOwner()
+                val clientId = webClientId()
+                checkOwner()
+                val result = executeV2(method, path, clientId, body, token, cookie)
+                checkOwner()
+                if (paired != null && method == "PUT" && result.ok) {
+                    meMutex.withLock {
+                        checkOwner()
+                        cachedOfficialMeJson = null
+                    }
+                }
+                result
+            }
+        }
+    }
+
+    private fun executeV2(
+        method: String,
+        path: String,
+        webClientId: String,
+        body: String?,
+        token: String,
+        cookie: String?,
+    ): Result {
+        val http = sharedHttpClient().newBuilder().followRedirects(false)
+            .retryOnConnectionFailure(method.equals("GET", ignoreCase = true)).build()
         require(path.startsWith('/') && !path.startsWith("//"))
         val base = "https://api-v2.soundcloud.com$path"
         val sep = if (base.contains('?')) '&' else '?'
@@ -297,7 +353,6 @@ object WebMutationClient {
         val verb = method.uppercase(Locale.US)
         val payload = body?.toRequestBody(json)
             ?: if (verb == "POST" || verb == "PUT" || verb == "PATCH") ByteArray(0).toRequestBody(null) else null
-        val cookie = officialDataDome
         val request = Request.Builder()
             .url(url)
             .header("Authorization", "OAuth $token")
@@ -310,7 +365,7 @@ object WebMutationClient {
             }
             .method(verb, payload)
             .build()
-        http.newCall(request).execute().use { response ->
+        return http.newCall(request).execute().use { response ->
             val text = response.body?.string().orEmpty()
             if (BuildConfig.DEBUG) {
                 Log.i(TAG, "api-v2 official: $verb -> ${response.code} (${text.length} bytes)")
@@ -464,11 +519,15 @@ object WebMutationClient {
     // Never read a progressive audio response as text or pass account headers to the player.
     internal suspend fun mediaUrl(path: String): String? = mediaUrl(path, null)
 
-    internal suspend fun mediaUrl(path: String, excludedUrl: String?): String? = withOfficialResponse("GET", path, null) { response ->
+    internal suspend fun mediaUrl(
+        path: String,
+        excludedUrl: String?,
+        quality: StreamQuality = StreamQuality.BEST,
+    ): String? = withOfficialResponse("GET", path, null) { response ->
         if (!response.isSuccessful) throw SoundCloudStatusException(response.code)
         val body = response.body
         val target = if (body?.contentType()?.subtype == "json") {
-            JSONObject(body.string()).mediaTarget(preview = "/preview/" in path, excludedUrl = excludedUrl)
+            JSONObject(body.string()).mediaTarget(preview = "/preview/" in path, excludedUrl = excludedUrl, quality = quality)
         } else {
             response.request.url
         }
@@ -483,10 +542,12 @@ object WebMutationClient {
         method: String,
         path: String,
         body: String?,
+        expectedToken: String? = null,
         read: (Response) -> T,
     ): T = withContext(Dispatchers.IO) {
         hydrateSession()
-        val token = officialToken ?: throw IllegalStateException("нет official token")
+        val token = officialToken ?: throw SoundCloudStatusException(401)
+        if (expectedToken != null && token != expectedToken) throw SoundCloudStatusException(401)
         val verb = method.uppercase(Locale.US)
         // DataDome protects official mobile API traffic. Use the SDK-enabled
         // client for every official request (reads and writes), like the
@@ -668,8 +729,16 @@ private fun HttpUrl.isSoundCloudMedia(excludedUrl: String?): Boolean =
         (host.endsWith(".sndcdn.com") || host == "playback.media-streaming.soundcloud.cloud")
 
 /** A single transcoding returns url. A collection can instead name the AAC HLS variants. */
-internal fun JSONObject.mediaTarget(preview: Boolean, excludedUrl: String? = null): HttpUrl? {
-    val fields = if (preview) listOf("url") else listOf("hls_aac_160_url", "hls_aac_96_url", "url")
+internal fun JSONObject.mediaTarget(
+    preview: Boolean,
+    excludedUrl: String? = null,
+    quality: StreamQuality = StreamQuality.BEST,
+): HttpUrl? {
+    val fields = when {
+        preview -> listOf("url")
+        quality == StreamQuality.DATA_SAVER -> listOf("hls_aac_96_url", "hls_aac_160_url", "url")
+        else -> listOf("hls_aac_160_url", "hls_aac_96_url", "url")
+    }
     return fields.firstNotNullOfOrNull { field ->
         optString(field).toHttpUrlOrNull()?.takeIf { it.isSoundCloudMedia(excludedUrl) }
     }

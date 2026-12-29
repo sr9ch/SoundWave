@@ -1,5 +1,6 @@
 package dev.soundwave.app.data
 
+import dev.soundwave.app.domain.StreamQuality
 import dev.soundwave.app.domain.TrackRestriction
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -9,6 +10,15 @@ import uniffi.sc_ffi.FfiException
 import java.io.IOException
 
 class PlaybackStreamsTest {
+    @Test fun prefetchedAndAlternateUrlsAreScopedToTheSelectedQuality() = runBlocking {
+        val streams = PlaybackStreams()
+        assertEquals("best", streams.resolve(7u, { "best" }, null))
+        assertEquals("small", streams.resolve(7u, { "small" }, null, StreamQuality.DATA_SAVER))
+        streams.rememberAlternate(7u, "other", StreamQuality.DATA_SAVER)
+        assertEquals("best", streams.resolve(7u, { error("not cached") }, null))
+        assertEquals("other", streams.resolve(7u, { error("not cached") }, null, StreamQuality.DATA_SAVER))
+    }
+
     @Test fun oldFailureNeverEvictsANewerSource() = runBlocking {
         val streams = PlaybackStreams()
         assertEquals("first", streams.resolve(7u, { "first" }, null))

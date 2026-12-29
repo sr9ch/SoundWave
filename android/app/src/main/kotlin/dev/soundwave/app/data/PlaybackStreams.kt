@@ -1,5 +1,6 @@
 package dev.soundwave.app.data
 
+import dev.soundwave.app.domain.StreamQuality
 import dev.soundwave.app.domain.TrackRestriction
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -12,23 +13,28 @@ internal class PlaybackStreams(
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     private data class Entry(val url: String, val expiresAt: Long)
-    private val urls = ConcurrentHashMap<ULong, Entry>()
+    private data class Key(val id: ULong, val quality: StreamQuality)
+    private val urls = ConcurrentHashMap<Key, Entry>()
 
-    fun invalidate(id: ULong, failedUrl: String) {
-        urls[id]?.takeIf { it.url == failedUrl }?.let { urls.remove(id, it) }
+    fun invalidate(id: ULong, failedUrl: String, quality: StreamQuality = StreamQuality.BEST) {
+        val key = Key(id, quality)
+        urls[key]?.takeIf { it.url == failedUrl }?.let { urls.remove(key, it) }
     }
 
-    fun rememberAlternate(id: ULong, url: String) {
-        urls[id] = Entry(url, now() + 120_000L)
+    fun rememberAlternate(id: ULong, url: String, quality: StreamQuality = StreamQuality.BEST) {
+        val key = Key(id, quality)
+        urls[key] = Entry(url, now() + 120_000L)
     }
 
     suspend fun resolve(
         id: ULong,
         web: suspend () -> String,
         account: (suspend () -> String?)?,
+        quality: StreamQuality = StreamQuality.BEST,
     ): String {
+        val key = Key(id, quality)
         val start = now()
-        urls[id]?.takeIf { it.expiresAt > start }?.let { return it.url }
+        urls[key]?.takeIf { it.expiresAt > start }?.let { return it.url }
         val url = try {
             web().takeIf(String::isNotBlank) ?: throw FfiException.NoStream(id)
         } catch (e: FfiException) {
@@ -60,7 +66,7 @@ internal class PlaybackStreams(
         }
         currentCoroutineContext().ensureActive()
         urls.entries.removeIf { it.value.expiresAt <= start }
-        urls[id] = Entry(url, start + if (account == null) 600_000L else 120_000L)
+        urls[key] = Entry(url, start + if (account == null) 600_000L else 120_000L)
         return url
     }
 }

@@ -1,15 +1,16 @@
 package dev.soundwave.app
 
-import dev.soundwave.app.data.allowedStreamPaths
-import dev.soundwave.app.data.mobileRequestUrl
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.soundwave.app.data.PairedPlaylists
-import dev.soundwave.app.data.mediaTarget
-import dev.soundwave.app.data.previewPaths
-import dev.soundwave.app.data.StreamUnavailableException
-import dev.soundwave.app.domain.TrackRestriction
 import dev.soundwave.app.data.SoundCloudStatusException
+import dev.soundwave.app.data.StreamUnavailableException
 import dev.soundwave.app.data.WebMutationClient.Result
+import dev.soundwave.app.data.allowedStreamPaths
+import dev.soundwave.app.data.mediaTarget
+import dev.soundwave.app.data.mobileRequestUrl
+import dev.soundwave.app.data.previewPaths
+import dev.soundwave.app.domain.StreamQuality
+import dev.soundwave.app.domain.TrackRestriction
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
@@ -256,6 +257,7 @@ class PairedPlaylistsTest {
         val high = "$cdn/160/playlist.m3u8?x=3"
         val rows = JSONObject().put("hls_aac_160_url", high).put("hls_aac_96_url", low)
         assertEquals(high, rows.mediaTarget(false).toString())
+        assertEquals(low, rows.mediaTarget(false, quality = StreamQuality.DATA_SAVER).toString())
         assertEquals(low, rows.mediaTarget(false, high.substringBefore('?') + "?x=1").toString())
         assertEquals(null, rows.mediaTarget(true, high))
         assertEquals(null, rows.mediaTarget(true))
@@ -298,6 +300,7 @@ class PairedPlaylistsTest {
             ),
             track.allowedStreamPaths(),
         )
+        assertEquals("/media/7/c/stream/hls", track.allowedStreamPaths(StreamQuality.DATA_SAVER).first())
         assertTrue(track.put("policy", "BLOCK").allowedStreamPaths().isEmpty())
         assertTrue(track.put("policy", "ALLOW").put("access", "preview").allowedStreamPaths().isEmpty())
     }

@@ -15,7 +15,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.QueueMusic
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.*
@@ -35,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.soundwave.app.R
 import dev.soundwave.app.domain.*
+import dev.soundwave.app.ui.components.AccountAvatar
 import dev.soundwave.app.ui.components.ArtworkTile
 import dev.soundwave.app.ui.components.TrackRow
 import dev.soundwave.app.ui.displayArtist
@@ -99,8 +99,9 @@ fun HomeScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     IconButton(onOpenProfile) {
-                        Icon(Icons.Rounded.Person, if (state.accountName == null) stringResource(R.string.sign_in) else stringResource(R.string.profile),
-                            Modifier.size(32.dp), tint = TextSecondary)
+                        AccountAvatar(state.accountAvatarUrl, stringResource(
+                            if (state.accountName == null) R.string.sign_in else R.string.profile,
+                        ))
                     }
                     Spacer(Modifier.weight(1f))
                     IconButton(onOpenAudioLab) {

@@ -134,7 +134,6 @@
 
     <!-- Profile and artists -->
     <string name="no_device_picker">Выбор устройства недоступен</string>
-    <string name="edit_profile_help">В профиле SoundCloud нажмите «Редактировать»</string>
     <string name="cannot_open_soundcloud">Не удалось открыть SoundCloud</string>
     <string name="audio_output">Выбрать устройство воспроизведения</string>
     <string name="profile_menu">Меню профиля</string>
@@ -146,7 +145,7 @@
     <string name="list_failed">Не удалось загрузить список</string>
     <string name="empty_list">Список пуст</string>
     <string name="posts_failed">Не удалось загрузить публикации SoundCloud.</string>
-    <string name="edit_profile">Редактировать профиль в SoundCloud</string>
+    <string name="edit_profile">Редактировать профиль</string>
     <string name="shuffle_profile">Перемешать треки профиля</string>
     <string name="pause_profile">Приостановить профиль</string>
     <string name="play_profile">Слушать профиль</string>
@@ -230,6 +229,24 @@
     <string name="open_playlist">Открыть плейлист</string>
 
     <!-- Feed -->
+    <string name="up_next">Далее в очереди</string>
+    <string name="feed_from_mix">Из подборки «%1$s»</string>
+    <string name="feed_discover">Обзор</string>
+    <string name="feed_options">Меню трека</string>
+    <string name="feed_filters">Фильтры</string>
+    <string name="feed_posted">опубликовал трек</string>
+    <string name="feed_reposted">сделал репост</string>
+    <string name="feed_ago">%1$s назад</string>
+    <string name="feed_add">Добавить</string>
+    <string name="tap_to_preview">Нажмите для превью</string>
+    <string name="feed_mute">Выключить звук</string>
+    <string name="no_editable_playlists">Нет плейлистов, в которые можно добавить трек. Создайте плейлист кнопкой «+».</string>
+    <plurals name="feed_days">
+        <item quantity="one">%1$d день назад</item>
+        <item quantity="few">%1$d дня назад</item>
+        <item quantity="many">%1$d дней назад</item>
+        <item quantity="other">%1$d дня назад</item>
+    </plurals>
     <string name="following_feed">Лента подписок</string>
     <string name="empty_filter">По этому фильтру пока пусто</string>
     <string name="feed_login_hint">Войди в SoundCloud, чтобы видеть новые треки и репосты любимых артистов.</string>
@@ -237,11 +254,8 @@
     <string name="feed_follow_hint">Подпишись на артистов, чтобы их свежие треки появлялись здесь.</string>
     <string name="reset_filter">Сбросить фильтр</string>
     <string name="repost">Репост</string>
-    <string name="open_profile">Открыть профиль</string>
-    <string name="plays">Прослушивания</string>
     <string name="remove_liked">Убрать из понравившихся</string>
     <string name="like_action">Нравится</string>
-    <string name="up_next">Далее</string>
 
     <!-- Audio Lab -->
     <string name="hz_60">60 Гц</string>
@@ -518,6 +532,83 @@
         <item quantity="many">%1$s подписок</item>
         <item quantity="other">%1$s подписок</item>
     </plurals>
+    <!-- Profile editor -->
+    <string name="profile_photo">Фото профиля</string>
+    <string name="choose_photo">Выбрать фото</string>
+    <string name="change_photo">Сменить фото профиля?</string>
+    <string name="photo_failed">Не удалось прочитать фото. Выберите другое изображение.</string>
+    <string name="photo_upload_hint">Фото будет опубликовано сразу. Изменения текста сохраняются отдельно.</string>
+    <string name="profile_banner_limit">Через API SoundCloud для этой сессии нельзя подтвердить загрузку баннера. Измените его в SoundCloud.</string>
+    <string name="display_name">Отображаемое имя</string>
+    <string name="bio">О себе</string>
+    <string name="city">Город</string>
+    <string name="country">Страна</string>
+    <string name="country_none">Не указывать</string>
+    <string name="verified_name_warning">При смене отображаемого имени можно потерять отметку о верификации. Продолжить?</string>
+    <string name="saving">Сохраняем…</string>
+    <string name="profile_saved">Изменения профиля подтверждены SoundCloud</string>
+    <string name="profile_auth_error">Не удалось подтвердить аккаунт. Войдите в SoundCloud ещё раз.</string>
+    <string name="profile_invalid">SoundCloud отклонил данные. Проверьте поля и размер фото.</string>
+    <string name="profile_read_denied">SoundCloud не разрешил загрузить данные профиля для редактора (403). Изменения не отправлены.</string>
+    <string name="profile_forbidden">SoundCloud запретил изменение профиля для этой сессии. Может потребоваться дополнительная проверка.</string>
+    <string name="profile_unavailable">Редактирование профиля недоступно через API SoundCloud для этой сессии.</string>
+    <string name="profile_unconfirmed">SoundCloud не подтвердил все изменения. Откройте редактор заново и проверьте данные.</string>
+
+    <!-- Settings -->
+    <string name="account">Аккаунт</string>
+    <string name="guest">Гость</string>
+    <string name="signed_in">Выполнен вход в SoundCloud</string>
+    <string name="not_signed_in">Вход не выполнен</string>
+    <string name="logout_hint">Выйти из SoundCloud на этом устройстве? Воспроизведение и активные загрузки остановятся.</string>
+    <string name="theme">Тема</string>
+    <string name="audio_lab">Audio Lab</string>
+    <string name="streaming_quality">Качество стриминга</string>
+    <string name="best_available">Лучшее доступное</string>
+    <string name="data_saver">Экономия трафика</string>
+    <string name="quality_hint">Выбор действует со следующего трека. Если SoundCloud предлагает несколько полных потоков, экономия предпочитает меньший битрейт. При одном потоке разницы не будет. Скачанные треки не меняются.</string>
+    <string name="downloads">Загрузки</string>
+    <string name="download_summary">Треков на устройстве: %1$d · %2$s</string>
+    <string name="downloads_device_hint">Скачанные треки доступны на устройстве и после выхода. Экспорт создаёт копии в общей папке Music/SoundWave.</string>
+    <string name="wifi_only">Загружать только по Wi-Fi</string>
+    <string name="wifi_hint">Для новых загрузок. При потере Wi-Fi загрузка отменяется.</string>
+    <string name="wifi_required">Для скачивания подключитесь к Wi-Fi</string>
+    <string name="export_unsupported">Для экспорта в Music/SoundWave нужен Android 10 или новее.</string>
+    <string name="artwork_cache">Кеш изображений на диске</string>
+    <string name="clear_cache">Очистить кеш</string>
+    <string name="cache_hint">Очистить только кеш обложек и аватаров? Вход в аккаунт, лайки и скачанные треки сохранятся.</string>
+    <string name="cache_error">Не удалось получить доступ к кешу изображений</string>
+    <string name="privacy_social">Конфиденциальность и общение</string>
+    <string name="cloud_signed_out">Для синхронизации лайков войдите в SoundCloud.</string>
+    <string name="cloud_syncing">Синхронизация с SoundCloud…</string>
+    <string name="cloud_unknown">Не удалось подтвердить список лайков SoundCloud.</string>
+    <string name="cloud_count">Лайки в SoundCloud: %1$d. Они могут быть видны в профиле.</string>
+    <string name="local_count">Только на устройстве: %1$d. Эти лайки не отправляются в SoundCloud.</string>
+    <string name="history_scope">Очистка действует только для текущего аккаунта или гостя на этом устройстве. История на серверах SoundCloud не изменится.</string>
+    <string name="clear_recent_searches">Очистить историю поиска</string>
+    <string name="clear_listening">Очистить историю прослушивания</string>
+    <string name="search_cleared">История поиска очищена</string>
+    <string name="listening_cleared">История прослушивания очищена</string>
+    <string name="notifications">Уведомления</string>
+    <string name="notifications_on">Уведомления включены</string>
+    <string name="notifications_off">Уведомления выключены</string>
+    <string name="permission_yes">Android: разрешение предоставлено</string>
+    <string name="permission_no">Android: разрешение не предоставлено</string>
+    <string name="system_notifications">Настройки уведомлений Android</string>
+    <string name="check_github">Проверить обновления на GitHub</string>
+    <string name="support">Поддержка</string>
+    <string name="support_hint">Сообщите об ошибке на GitHub. Обращения публичны: не прикладывайте коды входа, токены и личные данные.</string>
+    <string name="issues">Открыть GitHub Issues</string>
+    <string name="legal">Правовая информация</string>
+    <string name="independent">SoundWave — независимый проект, не связанный с SoundCloud.</string>
+    <string name="mit_license">SoundWave · лицензия MIT</string>
+    <string name="font_license">Шрифт Inter Tight · SIL Open Font License</string>
+    <string name="troubleshooting">Устранение неполадок</string>
+    <string name="copy_diagnostics">Скопировать данные о сборке и Android</string>
+    <string name="diagnostics_copied">Диагностика скопирована</string>
+    <string name="reset_preferences">Сбросить настройки</string>
+    <string name="reset_hint">Вернуть исходные настройки оформления, языка, воспроизведения, жестов, стриминга и Wi-Fi? Audio Lab, аккаунт, лайки и файлы не изменятся.</string>
+    <string name="preferences_reset">Настройки сброшены</string>
+    <string name="action_failed">Не удалось выполнить действие на этом устройстве</string>
     <string name="preview_builds">Превью-билды</string>
     <string name="preview_builds_hint">Получать превью-билды с GitHub раньше стабильного релиза</string>
     <string name="preview_update_available">Доступен превью-билд</string>
