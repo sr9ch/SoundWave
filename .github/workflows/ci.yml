@@ -5,6 +5,9 @@ on:
     branches: [main, master]
   pull_request:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -15,22 +18,23 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
+      - name: Install Rust
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+          echo "RUSTUP_TOOLCHAIN=1.100.1" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-      - name: Run unit tests
-        run: cargo test --locked --workspace --all-features
-      - name: Run clippy
-        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - name: Check formatting, unit tests and clippy
+        run: bash .github/scripts/check_rust.sh
 
   android:
     name: Android tests & lint
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Check translations and release notes
+        run: |
+          python3 .github/scripts/check_strings.py
+          python3 .github/scripts/release_notes.py
       - uses: actions/setup-java@v4
         with:
           distribution: temurin

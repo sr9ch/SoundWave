@@ -15,7 +15,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: true
 
 jobs:
@@ -25,7 +25,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
 
       - name: Resolve release version
         id: meta
@@ -33,38 +34,39 @@ jobs:
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::Use a version tag such as v1.2.3 or v1.2.3-rc.1"
-            exit 1
+          args=("$TAG")
+          # A preview can be tagged on a branch outside the first-parent history.
+          previous=$(git tag --sort=-creatordate --list 'v[0-9]*' |
+            awk -v tag="$TAG" 'seen && !printed {print; printed=1} $0 == tag {seen=1}')
+          if [[ -n "$previous" ]]; then
+            git show "$previous:android/app/build.gradle.kts" > "$RUNNER_TEMP/previous.gradle.kts"
+            args+=("$RUNNER_TEMP/previous.gradle.kts")
           fi
-          VERSION="${TAG#v}"
+          python3 .github/scripts/release_notes.py "${args[@]}" > "$RUNNER_TEMP/notes.md"
+          python3 .github/scripts/check_strings.py
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Install cargo-ndk
-        run: cargo install cargo-ndk --locked
-
-      - name: Build 16 KB aligned Android ARM64 library
-        env:
-          RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384"
+      - name: Install Rust
         run: |
-          NDK_DIR="${ANDROID_NDK_LATEST_HOME:-$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -n 1)}"
-          echo "Using NDK: $NDK_DIR"
-          ANDROID_NDK_HOME="$NDK_DIR" cargo ndk \
-            -t arm64-v8a \
-            -o android/app/src/main/jniLibs \
-            build --locked -p sc-ffi --release
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+          echo "RUSTUP_TOOLCHAIN=1.100.1" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@v2
+      - name: Check formatting, unit tests and clippy
+        run: bash .github/scripts/check_rust.sh
 
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
+
+      - name: Build ARM64 library from source
+        run: |
+          rustup target add aarch64-linux-android
+          ndk=$(awk '$1 == "ndkVersion" {gsub(/"/, "", $3); print $3}' android/app/build.gradle.kts)
+          if [[ ! -d "$ANDROID_HOME/ndk/$ndk" ]]; then
+            sdkmanager --install "ndk;$ndk"
+          fi
+          bash .github/scripts/build_arm64.sh
 
       - uses: gradle/actions/setup-gradle@v4
 
@@ -88,9 +90,7 @@ jobs:
           SOUNDWAVE_KEY_ALIAS: ${{ secrets.SOUNDWAVE_KEY_ALIAS }}
           SOUNDWAVE_KEY_PASSWORD: ${{ secrets.SOUNDWAVE_KEY_PASSWORD }}
         run: |
-          # Code 4 was used for local builds after v1.0.0 (code 3).
-          version_args=(-PversionName="${{ steps.meta.outputs.version }}" -PversionCode="$((GITHUB_RUN_NUMBER + 1))")
-          ./gradlew testDebugUnitTest lintDebug assembleRelease bundleRelease "${version_args[@]}" --no-daemon
+          ./gradlew testDebugUnitTest lintDebug assembleRelease bundleRelease --no-daemon
           mkdir -p ../dist
           cp app/build/outputs/apk/release/app-release.apk "../dist/SoundWave-${{ steps.meta.outputs.tag }}.apk"
           cp app/build/outputs/bundle/release/app-release.aab "../dist/SoundWave-${{ steps.meta.outputs.tag }}.aab"
@@ -120,10 +120,10 @@ jobs:
             if [[ "$TAG" == *-* ]]; then
               flags+=(--prerelease)
               if [[ "$TAG" == *-preview* ]]; then
-                title="SoundWave ${TAG} — Preview build"
+                title="SoundWave ${TAG} · Preview build"
               fi
             fi
             gh release create "$TAG" dist/* --verify-tag "${flags[@]}" \
               --title "$title" \
-              --generate-notes
+              --notes-file "$RUNNER_TEMP/notes.md"
           fi

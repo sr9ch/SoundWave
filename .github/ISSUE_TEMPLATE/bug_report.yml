@@ -1,0 +1,38 @@
+name: Bug report / Ошибка
+description: Describe a reproducible problem in SoundWave / Опишите ошибку и шаги для повтора
+body:
+  - type: markdown
+    attributes:
+      value: |
+        English or Russian is welcome. This report is public. Omit tokens, login codes, private URLs and account details. For security concerns, see SECURITY.md.
+        Пишите по-русски или по-английски. Уберите токены, коды входа, приватные ссылки и данные аккаунта. Для уязвимостей см. SECURITY.md.
+  - type: input
+    id: version
+    attributes:
+      label: SoundWave version and source / Версия и источник установки
+      placeholder: 1.3.0, GitHub Releases
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device and Android version / Устройство и версия Android
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / Шаги для повтора
+      description: Include the interface language and whether you were signed in or offline, if relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual result / Что ожидалось и что произошло
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Redacted screenshots or short log excerpts / Скриншоты или фрагменты лога без личных данных

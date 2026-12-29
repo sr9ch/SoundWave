@@ -1,0 +1,20 @@
+name: Feature request / Предложение
+description: Suggest an improvement / Предложите улучшение
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do? / Что вы хотите сделать?
+      description: Describe the screen and what gets in the way. Omit private information.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: How should SoundWave behave? / Как должно работать приложение?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What works today? / Как вы решаете задачу сейчас?

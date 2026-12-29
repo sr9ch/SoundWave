@@ -15,11 +15,11 @@
 
 ## Rust
 
-Установите стабильную версию Rust через [rustup](https://rustup.rs/). В репозитории есть `Cargo.lock`, поэтому команды сборки используют `--locked`.
+В CI и для выпуска используется Rust 1.100.1. Установите эту версию через [rustup](https://rustup.rs/). В репозитории есть `Cargo.lock`, поэтому команды сборки используют `--locked`.
 
 ```bash
-rustup toolchain install stable
-rustup component add rustfmt clippy
+rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+export RUSTUP_TOOLCHAIN=1.100.1
 ```
 
 Для проверки всех модулей Rust выполните следующие команды.
@@ -44,15 +44,23 @@ cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
 export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865"
 export PATH="$ANDROID_HOME/platform-tools:$PATH"
-rustup target add "$(rustc --print target-list | awk '/^aarch64-[^-]+-android$/')"
-cargo install cargo-ndk --locked
+rustup target add aarch64-linux-android
 ```
 
 ### 2. Соберите нативную библиотеку
 
 **Этот шаг нужен после клонирования проекта и при изменениях в Rust-ядре.** Git игнорирует каталог `jniLibs`, а Gradle не вызывает Cargo автоматически. Без `libsc_ffi.so` приложение не сможет загрузить Rust-ядро.
 
+На Linux x86_64 можно повторить сборку из release workflow. Скрипт берёт версии NDK и минимального Android API из Gradle и вызывает компоновщик из NDK.
+
 ```bash
+bash .github/scripts/build_arm64.sh
+```
+
+Альтернативный вариант для других систем с установленным NDK использует cargo-ndk.
+
+```bash
+cargo install cargo-ndk --locked
 RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384" \
   cargo ndk -t arm64-v8a \
   -o android/app/src/main/jniLibs \
@@ -138,7 +146,7 @@ Git игнорирует эти файлы. Не добавляйте их в к
 
 ## GitHub Actions
 
-[CI](../.github/workflows/ci.yml) проверяет Rust, собирает debug APK и тестовый APK, запускает JVM-тесты и Android Lint. Проверки на устройстве запускаются отдельно.
+[CI](../.github/workflows/ci.yml) проверяет Rust, ресурсы RU/EN и наличие описания версии, собирает debug APK и тестовый APK, запускает JVM-тесты и Android Lint. Проверки на устройстве запускаются отдельно.
 
 Для [публикации релиза](../.github/workflows/release.yml) настройте секреты репозитория в **Settings → Secrets and variables → Actions**.
 
@@ -149,6 +157,10 @@ Git игнорирует эти файлы. Не добавляйте их в к
 | `SOUNDWAVE_KEY_ALIAS` | Имя ключа |
 | `SOUNDWAVE_KEY_PASSWORD` | Пароль ключа |
 
-Публикацию запускает отправка нового тега `vX.Y.Z`. Workflow берёт имя версии из тега без `v`, задаёт код сборки по формуле `GITHUB_RUN_NUMBER + 1`, собирает нативную библиотеку, проверяет Android-код и подписывает APK и AAB. Теги с суффиксом вида `-rc.1` создают предварительные выпуски.
+Перед выпуском поднимите `versionName` и `versionCode` в Gradle. Код должен расти с каждым выпуском, включая превью билды. Добавьте раздел с заголовком вида `## [X.Y.Z](https://github.com/sr9ch/SoundWave/releases/tag/vX.Y.Z)` в [CHANGELOG.md](../CHANGELOG.md). Проверьте текст командой `python3 .github/scripts/release_notes.py vX.Y.Z`, подставив нужную версию.
+
+Публикацию запускает отправка тега `vX.Y.Z` или `vX.Y.Z-preview.N` для превью билда. Workflow проверяет соответствие тега исходникам, запускает проверки Rust и Android, собирает библиотеку из исходников, подписывает APK и AAB. Новая публикация получает текст из соответствующего раздела CHANGELOG. При повторном запуске для того же тега код сборки остаётся прежним.
+
+Фиксация версий Rust и NDK упрощает повторение сборки. Побайтовое совпадение APK пока не проверено. Образ runner, версии Actions и обновления JDK могут меняться.
 
 В стабильном выпуске должны быть файлы `SoundWave-vX.Y.Z.apk`, `SoundWave-vX.Y.Z.aab` и `SHA256SUMS.txt`. Для [постоянной ссылки на скачивание](https://github.com/sr9ch/SoundWave/releases/latest/download/SoundWave.apk) workflow также публикует копию подписанного APK под именем `SoundWave.apk`. Сохраняйте и файл с номером версии: встроенный клиент ищет его в последнем стабильном выпуске и сверяет размер и SHA-256 с полями `size` и `digest` в API GitHub. Перед установкой он также проверяет пакет, версию, код сборки и подпись. Перед выпуском из форка убедитесь, что код сборки больше предыдущего, и настройте адрес репозитория в [GitHubReleases.kt](../android/app/src/main/kotlin/dev/soundwave/app/update/GitHubReleases.kt).
