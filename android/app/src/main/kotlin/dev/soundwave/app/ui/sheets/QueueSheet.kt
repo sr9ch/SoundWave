@@ -22,7 +22,9 @@ import androidx.compose.ui.input.pointer.*
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import dev.soundwave.app.R
 import dev.soundwave.app.domain.RepeatMode
@@ -127,17 +129,20 @@ private fun QueueList(
     val ids = remember(tracks) { tracks.map { it.id } }
     var drag by remember { mutableStateOf<Drag?>(null) }
     val onMove by rememberUpdatedState(move)
+    val currentIds by rememberUpdatedState(ids)
+    val isRtl by rememberUpdatedState(LocalLayoutDirection.current == LayoutDirection.Rtl)
     fun target(y: Float) = nearestQueueRow(y, list.layoutInfo.visibleItemsInfo.mapNotNull { item ->
         // Header and footer have no track ID.
         val id = item.key as? String ?: return@mapNotNull null
         id to (item.offset + item.size / 2f)
     })
     // Keep the gesture on the viewport: the original row can scroll out of composition.
-    val gesture = Modifier.pointerInput(ids) {
+    val gesture = Modifier.pointerInput(Unit) {
         val grip = 48.dp.toPx()
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-            if (ids.size < 2 || down.position.x < size.width - grip) return@awaitEachGesture
+            val onGrip = if (isRtl) down.position.x <= grip else down.position.x >= size.width - grip
+            if (currentIds.size < 2 || !onGrip) return@awaitEachGesture
             val row = list.layoutInfo.visibleItemsInfo.firstOrNull {
                 it.key is String && down.position.y >= it.offset && down.position.y < it.offset + it.size
             } ?: return@awaitEachGesture
@@ -169,8 +174,8 @@ private fun QueueList(
         while (drag != null) {
             withFrameNanos { }
             val active = drag ?: break
-            val edge = active.height * .7f
             val bottom = list.layoutInfo.viewportSize.height
+            val edge = minOf(active.height * .7f, bottom * .35f)
             val speed = when {
                 active.center < edge -> active.center - edge
                 active.center > bottom - edge -> active.center - bottom + edge

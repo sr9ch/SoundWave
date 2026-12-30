@@ -10,7 +10,7 @@ import dev.soundwave.app.R
 internal fun Context.openSoundCloudTrack(url: String, resources: android.content.res.Resources) {
     val uri = url.toUri()
     if (uri.scheme != "https" || uri.host !in setOf("soundcloud.com", "www.soundcloud.com", "m.soundcloud.com") ||
-        uri.userInfo != null || uri.pathSegments.size < 2
+        uri.userInfo != null || uri.port != -1 || uri.pathSegments.size < 2
     ) {
         Toast.makeText(this, resources.getString(R.string.track_link_unavailable), Toast.LENGTH_SHORT).show()
         return
