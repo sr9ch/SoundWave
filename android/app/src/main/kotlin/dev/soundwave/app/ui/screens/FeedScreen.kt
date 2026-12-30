@@ -15,7 +15,6 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material3.*
@@ -61,8 +60,7 @@ internal class FeedActions(
     val togglePlay: () -> Unit,
     val preview: (String?) -> Unit,
     val like: (String) -> Unit,
-    val repost: (String) -> Unit,
-    val queue: (String) -> Unit,
+    val menu: (String, Boolean) -> Unit,
     val comments: (String) -> Unit,
     val add: (String, String) -> Unit,
     val openArtist: (String, String?, String?) -> Unit,
@@ -144,7 +142,7 @@ internal fun FeedScreen(
                 // The toolbar stays fixed as the pager settles; commands use the displayed track.
                 val current = picks.getOrNull(pager.currentPage)?.let(state.tracksById::get)
                 if (current != null) Box(Modifier.align(Alignment.TopEnd).padding(top = 6.dp, end = 6.dp)) {
-                    key(current.id) { FeedMenu(current, actions, { add(current.id) }) }
+                    key(current.id) { FeedMenu(current, actions, following = false) }
                 }
             } else {
                 Column(Modifier.fillMaxSize()) {
@@ -161,7 +159,7 @@ internal fun FeedScreen(
                                 val track = state.tracksById.getValue(item.trackId)
                                 Column {
                                     FollowingHeader(item, track) {
-                                        FeedMenu(track, actions, { add(track.id) }, state.feedFilter)
+                                        FeedMenu(track, actions, following = true)
                                     }
                                     card(index)
                                 }
@@ -253,35 +251,9 @@ private fun FollowingHeader(item: FeedItem, track: Track, menu: @Composable () -
 }
 
 @Composable
-private fun FeedMenu(track: Track, actions: FeedActions, add: () -> Unit, filter: FeedFilter? = null) {
-    var open by remember { mutableStateOf(false) }
-    var filters by remember { mutableStateOf(false) }
-    Box {
-        IconButton(onClick = { filters = false; open = true }, modifier = Modifier.testTag("feed_menu_${track.id}")) {
-            Icon(Icons.Rounded.MoreVert, stringResource(R.string.feed_options), tint = if (filter == null) Color.White else TextSecondary)
-        }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }, containerColor = SurfaceElevated) {
-            @Composable fun Option(label: Int, checked: Boolean = false, onClick: () -> Unit) {
-                DropdownMenuItem(text = { Text(stringResource(label), color = TextPrimary) },
-                    trailingIcon = if (checked) ({ Icon(Icons.Rounded.Check, null, tint = Accent) }) else null,
-                    onClick = { open = false; onClick() })
-            }
-            if (filters) {
-                FeedFilter.entries.forEach { choice ->
-                    Option(choice.labelRes, choice == filter) { actions.selectFilter(choice) }
-                }
-            } else {
-                Option(if (track.isReposted) R.string.undo_repost else R.string.repost_track) { actions.repost(track.id) }
-                Option(R.string.up_next) { actions.queue(track.id) }
-                Option(R.string.add_playlist, onClick = add)
-                if (track.artistId != null) Option(R.string.open_artist) { actions.artist(track) }
-                if (filter != null) {
-                    HorizontalDivider(color = BorderSubtle)
-                    DropdownMenuItem(text = { Text(stringResource(R.string.feed_filters), color = TextPrimary) },
-                        onClick = { filters = true })
-                }
-            }
-        }
+private fun FeedMenu(track: Track, actions: FeedActions, following: Boolean) {
+    IconButton(onClick = { actions.menu(track.id, following) }, modifier = Modifier.testTag("feed_menu_${track.id}")) {
+        Icon(Icons.Rounded.MoreVert, stringResource(R.string.feed_options), tint = if (following) TextSecondary else Color.White)
     }
 }
 

@@ -314,6 +314,110 @@ class SoundWaveViewModelTest {
     }
 
     @Test
+    fun menuAndCommentsStayBoundToTheSelectedTrackAcrossPlayerChanges() {
+        val vm = SoundWaveViewModel(DemoCatalogRepository(), ioDispatcher = dispatcher)
+        vm.openTrackInfo("t2", fromFollowing = true)
+        assertTrue(vm.uiState.value.showFeedFilters)
+        vm.playTrack("t3", listOf("t4", "t5"))
+        assertEquals("t2", vm.uiState.value.trackInfoId)
+        vm.openFeedComments("t2")
+        assertEquals("t2", vm.uiState.value.commentsTrackId)
+        assertEquals("t3", vm.uiState.value.currentTrackId)
+        assertEquals(listOf("t4", "t5"), vm.uiState.value.queueTrackIds)
+        vm.dismissSheet()
+        vm.openSheet(ActiveModalSheet.TRACK_INFO)
+        assertEquals("t3", vm.uiState.value.trackInfoId)
+        assertFalse(vm.uiState.value.showFeedFilters)
+        vm.dismissSheet()
+        assertNull(vm.uiState.value.trackInfoId)
+    }
+
+    @Test
+    fun nextAndLastMoveOneEntryAndCanExplicitlyReplayTheCurrentTrack() {
+        val vm = SoundWaveViewModel(DemoCatalogRepository(), ioDispatcher = dispatcher)
+        vm.playTrack("t1", listOf("t2", "t3", "t4"))
+        vm.addToQueueNext("t3")
+        assertEquals(listOf("t3", "t2", "t4"), vm.uiState.value.queueTrackIds)
+        vm.addToQueueLast("t3")
+        vm.addToQueueLast("t3")
+        assertEquals(listOf("t2", "t4", "t3"), vm.uiState.value.queueTrackIds)
+        vm.addToQueueNext("t1")
+        vm.skipNext()
+        assertEquals("t1", vm.uiState.value.currentTrackId)
+        assertEquals(listOf("t2", "t4", "t3"), vm.uiState.value.queueTrackIds)
+        vm.skipNext()
+        assertEquals("t2", vm.uiState.value.currentTrackId)
+    }
+
+    @Test
+    fun stationUsesOnlyPlayableSuggestionsAndPreservesCurrentPlayback() = runBlocking {
+        val demo = DemoCatalogRepository()
+        val tracks = demo.getAllTracks().associateBy { it.id }
+        val repo = object : CatalogRepository by demo {
+            override suspend fun getStreamUrl(trackId: String) = "memory://$trackId"
+            override suspend fun getRelatedTracks(trackId: String): List<Track> = when (trackId) {
+                "t1" -> listOf(tracks.getValue("t1"), tracks.getValue("t5").copy(isPreview = true),
+                    tracks.getValue("t6"), tracks.getValue("t6"), tracks.getValue("t3"))
+                else -> emptyList()
+            }
+        }
+        val vm = SoundWaveViewModel(repo, ioDispatcher = dispatcher)
+        vm.playTrack("t1", listOf("t2", "t3"))
+        assertTrue(vm.uiState.value.isPlaying)
+        vm.seekTo(12_000L)
+        vm.startStation("t1")
+        assertEquals(listOf("t6", "t3"), vm.uiState.value.queueTrackIds)
+        assertEquals(12_000L, vm.uiState.value.positionMs)
+        vm.startStation("t4")
+        assertEquals("t1", vm.uiState.value.currentTrackId)
+        assertEquals(listOf("t6", "t3"), vm.uiState.value.queueTrackIds)
+        assertEquals(UiMessage(R.string.station_unavailable), vm.uiState.value.snackbarMessage)
+    }
+
+    @Test
+    fun stationAndPlaylistTargetTheSelectedSongRatherThanThePlayingQueue() = runBlocking {
+        val demo = DemoCatalogRepository()
+        val initial = demo.getAllTracks()
+        val selected = initial.first().copy(id = "27", title = "Selected")
+        val repo = object : CatalogRepository by demo {
+            override suspend fun getAllTracks() = initial + selected
+            override suspend fun getStreamUrl(trackId: String) = "memory://$trackId"
+            override suspend fun getRelatedTracks(trackId: String) =
+                if (trackId == selected.id) initial.takeLast(2) else emptyList()
+            override suspend fun createPlaylistWithTracks(title: String, trackIds: List<String>) =
+                Playlist(id = "saved", title = title, trackIds = trackIds, curator = "Test",
+                    tracks = emptyList(), artworkPalette = selected.artworkPalette)
+        }
+        val vm = SoundWaveViewModel(repo, ioDispatcher = dispatcher)
+        vm.playTrack("t1", listOf("t2", "t3"))
+        vm.saveTrackAsPlaylist("New", selected.id)
+        val saved = vm.uiState.value.playlists.first { it.id == "saved" }
+        assertEquals(listOf(selected.id), saved.trackIds)
+        assertEquals(listOf(selected.id), saved.tracks.map { it.id })
+        assertEquals(listOf("t2", "t3"), vm.uiState.value.queueTrackIds)
+        vm.startStation(selected.id)
+        assertEquals(selected.id, vm.uiState.value.currentTrackId)
+        assertEquals(initial.takeLast(2).map { it.id }, vm.uiState.value.queueTrackIds)
+        assertTrue(vm.uiState.value.isPlaying)
+    }
+
+    @Test
+    fun manualQueueChangeWinsOverALateStation() = runBlocking {
+        val demo = DemoCatalogRepository()
+        val answer = CompletableDeferred<List<Track>>()
+        val repo = object : CatalogRepository by demo {
+            override suspend fun getRelatedTracks(trackId: String) = answer.await()
+        }
+        val vm = SoundWaveViewModel(repo, ioDispatcher = dispatcher)
+        vm.playTrack("t1", listOf("t2", "t3"))
+        vm.startStation("t4")
+        vm.addToQueueLast("t5")
+        answer.complete(demo.getAllTracks())
+        assertEquals("t1", vm.uiState.value.currentTrackId)
+        assertEquals(listOf("t2", "t3", "t5"), vm.uiState.value.queueTrackIds)
+    }
+
+    @Test
     fun autoplayRadioUsesRelatedTracksWhenQueueEnds() {
         val demo = DemoCatalogRepository()
         val repo = object : CatalogRepository by demo {

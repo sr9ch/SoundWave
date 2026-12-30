@@ -79,7 +79,7 @@ fun LibraryScreen(
     onRefresh: () -> Unit,
     onSelectArtist: (String) -> Unit,
     onToggleLike: (String) -> Unit,
-    onQueueNext: (String) -> Unit,
+    onTrackInfo: (String) -> Unit,
     onOpenExportBackup: () -> Unit,
     onOpenSettings: () -> Unit,
     onExportDownloads: () -> Unit,
@@ -209,7 +209,7 @@ fun LibraryScreen(
                         isPlaying = state.isPlaying && state.currentTrackId == track.id,
                         onClick = { onPlayTrack(track.id, history.map { it.id }) },
                         onToggleLike = { onToggleLike(track.id) },
-                        onQueueNext = { onQueueNext(track.id) },
+                        onTrackInfo = { onTrackInfo(track.id) },
                     )
                 }
                 return@LazyColumn
@@ -434,7 +434,7 @@ fun LibraryScreen(
                                     isPlaying = state.isPlaying && state.currentTrackId == track.id,
                                     onClick = { onPlayTrack(track.id, trackIds) },
                                     onToggleLike = { onToggleLike(track.id) },
-                                    onQueueNext = { onQueueNext(track.id) },
+                                    onTrackInfo = { onTrackInfo(track.id) },
                                 )
                             }
                         }

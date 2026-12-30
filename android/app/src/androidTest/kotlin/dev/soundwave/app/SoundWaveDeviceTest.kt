@@ -110,6 +110,10 @@ class SoundWaveDeviceTest {
                     onSeekMs = vm::seekTo,
                     onToggleLike = vm::toggleLike,
                     onToggleRepost = vm::toggleRepost,
+                    onOpenTrackMenu = vm::openTrackInfo,
+                    onQueueLast = vm::addToQueueLast,
+                    onStartStation = vm::startStation,
+                    onSaveTrack = vm::saveTrackAsPlaylist,
                     onQueueNext = { id ->
                         queued.add(id)
                         vm.addToQueueNext(id)
@@ -179,21 +183,21 @@ class SoundWaveDeviceTest {
         compose.onNodeWithTag("feed_following").assertIsSelected()
         compose.onNodeWithText("Сеты 20м+").assertDoesNotExist()
         compose.onNodeWithTag("feed_menu_t1").performClick()
-        tapText("Фильтры")
+        compose.onNodeWithText("Фильтры").performScrollTo().performClick()
         tapText("Сеты 20м+")
-        compose.runOnIdle { assertEquals("t2", state.filteredFeedItems.first().trackId) }
-        compose.onNodeWithTag("feed_menu_t2").performClick()
-        tapText("Сделать репост")
-        compose.runOnIdle { assertTrue(state.tracksById.getValue("t2").isReposted) }
-        compose.onNodeWithTag("feed_menu_t2").performClick()
-        tapText("Далее в очереди")
+        compose.runOnIdle { assertEquals("102", state.filteredFeedItems.first().trackId) }
+        compose.onNodeWithTag("feed_menu_102").performClick()
+        compose.onNodeWithText("Репост в SoundCloud").performScrollTo().performClick()
+        compose.waitUntil(5_000) { state.tracksById.getValue("102").isReposted }
+        compose.onNodeWithText("Слушать следующим").performScrollTo().performClick()
         compose.runOnIdle {
-            assertEquals("Feed action should enqueue the displayed track once", listOf("t2"), queued)
-            assertEquals("t2", state.queueTrackIds.first())
+            assertEquals("Feed action should enqueue the displayed track once", listOf("102"), queued)
+            assertEquals("102", state.queueTrackIds.first())
         }
-        compose.onNodeWithTag("feed_menu_t2").performClick()
-        tapText("Отменить репост")
-        compose.runOnIdle { assertFalse(state.tracksById.getValue("t2").isReposted) }
+        compose.onNodeWithTag("feed_menu_102").performClick()
+        compose.onNodeWithText("Отменить репост").performScrollTo().performClick()
+        compose.waitUntil(5_000) { !state.tracksById.getValue("102").isReposted }
+        compose.runOnIdle { assertEquals("t1", state.currentTrackId) }
     }
 
     @Test
@@ -940,6 +944,11 @@ class SoundWaveDeviceTest {
             return "memory://$trackId"
         }
 
+        // The feed copy uses a server-style id so it supports account actions (such as repost).
+        override suspend fun getFollowingFeed() = demo.getFollowingFeed().map {
+            if (it.trackId == "t2") it.copy(trackId = "102") else it
+        }
+
         override suspend fun getAllTracks() = demo.getAllTracks().map {
             it.copy(
                 artistId = when (it.id) {
@@ -951,6 +960,9 @@ class SoundWaveDeviceTest {
                 isReposted = false,
                 durationMs = if (it.id == "t10") 0L else it.durationMs,
             )
+        }.let { tracks ->
+            tracks + tracks.first { it.id == "t2" }.copy(id = "102", title = "Session 102",
+                permalinkUrl = "https://soundcloud.com/artist/session-102")
         }
 
         override suspend fun getArtistTracks(artistId: String): List<Track> {

@@ -112,7 +112,6 @@
     <string name="playing_track">Играет</string>
     <string name="downloaded">Скачано</string>
     <string name="preview">Фрагмент</string>
-    <string name="queue_next">Добавить следующим в очередь</string>
     <string name="waveform_description">Дорожка перемотки трека, длительность %1$s</string>
     <string name="collapse_player">Свернуть плеер</string>
     <string name="preview_duration">Фрагмент · %1$s%2$s</string>
@@ -155,7 +154,6 @@
     <string name="see_all">Смотреть все</string>
     <string name="track_actions">Действия с треком %1$s</string>
     <string name="undo_repost">Отменить репост</string>
-    <string name="repost_track">Сделать репост</string>
     <string name="play_next">Слушать следующим</string>
     <string name="artist">Артист</string>
     <string name="artist_verified">Проверенный артист</string>
@@ -230,7 +228,6 @@
     <string name="open_playlist">Открыть плейлист</string>
 
     <!-- Feed -->
-    <string name="up_next">Далее в очереди</string>
     <string name="feed_from_mix">Из подборки «%1$s»</string>
     <string name="feed_discover">Обзор</string>
     <string name="feed_options">Меню трека</string>
@@ -306,9 +303,28 @@
     <string name="offline">Доступно офлайн</string>
     <string name="about_track">О треке</string>
     <string name="add_playlist">Добавить в плейлист</string>
+    <string name="track_liked_by">Понравилось:</string>
+    <string name="send_to">ОТПРАВИТЬ</string>
+    <string name="choose_recipient">Выбрать</string>
+    <string name="share_label">ПОДЕЛИТЬСЯ</string>
+    <string name="share_contact">Выбрать контакт для SMS</string>
+    <string name="share_message">Написать</string>
+    <string name="share_link">Ссылка</string>
+    <string name="share_qr">QR-код</string>
+    <string name="share_qr_error">Не удалось создать QR-код</string>
+    <string name="play_last">В конец очереди</string>
+    <string name="notice_queue_last">В конце очереди: %1$s</string>
+    <string name="start_station">Запустить станцию</string>
+    <string name="station_started">Станция запущена</string>
+    <string name="station_unavailable">Не удалось подобрать похожие треки</string>
+    <string name="artist_profile_action">Перейти к профилю артиста</string>
+    <string name="view_comments">Посмотреть комментарии</string>
+    <string name="repost_soundcloud">Репост в SoundCloud</string>
+    <string name="report_track">Пожаловаться</string>
+    <string name="report_track_hint">Скопируйте ссылку на трек и укажите её в обращении в службу поддержки SoundCloud.</string>
+    <string name="report_open">Открыть поддержку</string>
     <string name="share_track">Поделиться треком</string>
     <string name="downloading">Скачивание…</string>
-    <string name="download_offline">Скачать для офлайна</string>
     <string name="refresh_offline">Обновить офлайн-файл</string>
     <string name="delete_download">Удалить скачанное</string>
     <string name="duration">Длительность</string>
@@ -439,7 +455,7 @@
     <string name="notice_queue_empty">Очередь пуста</string>
     <string name="notice_queue_failed">Не удалось сохранить очередь</string>
     <string name="notice_queue_saved">Очередь сохранена в «%1$s»</string>
-    <string name="notice_queue_unconfirmed">Плейлист создан, но SoundCloud не подтвердил состав очереди</string>
+    <string name="notice_queue_unconfirmed">Плейлист создан, но SoundCloud не подтвердил список треков</string>
     <string name="notice_read_only">Этот плейлист нельзя изменить</string>
     <string name="notice_add_failed">Не удалось добавить трек</string>
     <string name="notice_remove_track_failed">Не удалось убрать трек</string>

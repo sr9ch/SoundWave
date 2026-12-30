@@ -64,7 +64,7 @@ fun PlaylistScreen(
     onPlayAll: () -> Unit,
     onPlayTrack: (String, List<String>?) -> Unit,
     onToggleLike: (String) -> Unit,
-    onQueueNext: (String) -> Unit,
+    onTrackInfo: (String) -> Unit,
     modifier: Modifier = Modifier,
     isLoading: Boolean = false,
     onTogglePlaylistPlayback: (() -> Unit)? = null,
@@ -206,7 +206,7 @@ fun PlaylistScreen(
                         onPlayTrack(track.id, queue)
                     },
                     onToggleLike = { onToggleLike(track.id) },
-                    onQueueNext = { onQueueNext(track.id) },
+                    onTrackInfo = { onTrackInfo(track.id) },
                 )
             }
         }

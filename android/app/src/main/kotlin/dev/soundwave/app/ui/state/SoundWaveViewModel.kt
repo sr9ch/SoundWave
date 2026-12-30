@@ -141,6 +141,8 @@ data class SoundWaveUiState(
     val feedFilter: FeedFilter = FeedFilter.ALL,
     val discoverMix: Playlist? = null,
     val feedPreviewId: String? = null,
+    val trackInfoId: String? = null,
+    val showFeedFilters: Boolean = false,
     val feedCommentsId: String? = null,
     val playlists: List<Playlist> = emptyList(),
     val playlistLibraryState: PlaylistLibraryState = PlaylistLibraryState.LOADING,
@@ -871,7 +873,7 @@ class SoundWaveViewModel(
                 isLoadingLikes = false,
                 likesError = null,
                 // The queue may already exist when signed-in playback policy arrives.
-                queueTrackIds = tracks.playableQueue(it.queueTrackIds, it.currentTrackId),
+                queueTrackIds = tracks.playableQueue(it.queueTrackIds, it.currentTrackId, allowReplay = true),
             )
         }
     }
@@ -1120,9 +1122,14 @@ class SoundWaveViewModel(
     }
 
     /** Preserve server order and keep a queue of excerpts separate from full tracks. */
-    private fun Map<String, Track>.playableQueue(ids: List<String>, currentId: String?): List<String> {
+    private fun Map<String, Track>.playableQueue(
+        ids: List<String>, currentId: String?, allowReplay: Boolean = false,
+    ): List<String> {
         val preview = currentId?.let(::get)?.isPreview == true
-        return ids.filter { id -> id != currentId && get(id)?.let { it.isAvailable && it.isPreview == preview } == true }
+        // Building a queue drops the seed. An explicit Play Next/Last can add it back once.
+        return ids.filter { id ->
+            (allowReplay || id != currentId) && get(id)?.let { it.isAvailable && it.isPreview == preview } == true
+        }
     }
 
     private fun applyCatalogSnapshot(
@@ -1560,17 +1567,26 @@ class SoundWaveViewModel(
     }
 
     fun saveQueueAsPlaylist(title: String) {
+        val state = _uiState.value
+        savePlaylist(title, listOfNotNull(state.currentTrackId) + state.queueTrackIds)
+    }
+
+    fun saveTrackAsPlaylist(title: String, trackId: String) {
+        if (trackId !in _uiState.value.tracksById || trackId.toULongOrNull() == null) return
+        savePlaylist(title, listOf(trackId), singleTrack = true)
+    }
+
+    private fun savePlaylist(title: String, trackIds: List<String>, singleTrack: Boolean = false) {
         val clean = title.trim()
         if (clean.isEmpty()) return
-        val state = _uiState.value
-        val trackIds = listOfNotNull(state.currentTrackId) + state.queueTrackIds
         if (trackIds.isEmpty()) {
             _uiState.update { it.copy(snackbarMessage = UiMessage(R.string.notice_queue_empty)) }
             return
         }
         val epoch = accountEpoch
         viewModelScope.launch {
-            val created = accountWrite(epoch, UiMessage(R.string.notice_queue_failed)) {
+            val failure = if (singleTrack) R.string.notice_create_failed else R.string.notice_queue_failed
+            val created = accountWrite(epoch, UiMessage(failure)) {
                 repository.createPlaylistWithTracks(clean, trackIds)
             } ?: return@launch
             // A newly created playlist can be returned as a stub. Read once, never retry the POST.
@@ -1587,7 +1603,7 @@ class SoundWaveViewModel(
             playlistEdits[saved.id] = ++playlistRevision
             _uiState.update { s ->
                 val playlist = if (confirmed && saved.tracks.isEmpty()) {
-                    val tracks = saved.trackIds.mapNotNull(state.tracksById::get)
+                    val tracks = saved.trackIds.mapNotNull(s.tracksById::get)
                     saved.copy(
                         tracks = tracks,
                         isPartial = tracks.size != saved.trackIds.size,
@@ -1598,7 +1614,10 @@ class SoundWaveViewModel(
                 s.copy(
                     playlists = listOf(playlist) + s.playlists.filterNot { it.id == playlist.id },
                     snackbarMessage = if (confirmed) {
-                        UiMessage(R.string.notice_queue_saved, playlist.title.ifBlank { UiMessage(R.string.untitled_playlist) })
+                        UiMessage(
+                            if (singleTrack) R.string.notice_created else R.string.notice_queue_saved,
+                            playlist.title.ifBlank { UiMessage(R.string.untitled_playlist) },
+                        )
                     } else {
                         UiMessage(R.string.notice_queue_unconfirmed)
                     },
@@ -1897,6 +1916,46 @@ class SoundWaveViewModel(
         prefetchJob = viewModelScope.launch(ioDispatcher) {
             delay(400L)
             repository.prefetchStreamUrl(nextId)
+        }
+    }
+
+    /** A manual station replaces the queue only after SoundCloud returns playable suggestions. */
+    fun startStation(seed: String) {
+        val before = _uiState.value
+        if (unavailable(seed) || before.tracksById[seed]?.isPreview != false) return
+        val epoch = accountEpoch
+        playlistPlaybackJob?.cancel()
+        playlistPlaybackJob = viewModelScope.launch {
+            val related = try {
+                withContext(ioDispatcher) { repository.getRelatedTracks(seed) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
+            }
+            currentCoroutineContext().ensureActive()
+            val state = _uiState.value
+            if (epoch != accountEpoch || state.queueTrackIds != before.queueTrackIds ||
+                state.currentTrackId != before.currentTrackId || unavailable(seed)) return@launch
+            val candidates = related.filter { it.id != seed && it.isAvailable && !it.isPreview }.distinctBy { it.id }
+            val tracks = state.mergeTracks(candidates)
+            val queue = tracks.playableQueue(candidates.map { it.id }, seed)
+            if (queue.isEmpty()) {
+                _uiState.update { it.copy(snackbarMessage = UiMessage(R.string.station_unavailable)) }
+                return@launch
+            }
+            if (state.currentTrackId == seed && state.isPlaying && !waitingForRadio) {
+                // Keep the position of a seed that is already playing.
+                radioJob?.cancel()
+                queueEdited = true
+                _uiState.update {
+                    it.copy(tracksById = tracks, queueTrackIds = queue, snackbarMessage = UiMessage(R.string.station_started))
+                }
+                prefetchNextTrack()
+            } else {
+                _uiState.update { it.copy(tracksById = tracks) }
+                playTrack(seed, queue)
+            }
         }
     }
 
@@ -2526,7 +2585,7 @@ class SoundWaveViewModel(
         var updatedHistory: List<String>? = null
         val historyBeforeNext = _uiState.value.historyTrackIds
         _uiState.update { state ->
-            if (state.currentTrackId != null && state.tracksById.playableQueue(state.queueTrackIds, state.currentTrackId).isEmpty()) {
+            if (state.currentTrackId != null && state.tracksById.playableQueue(state.queueTrackIds, state.currentTrackId, allowReplay = true).isEmpty()) {
                 if (state.repeatMode == RepeatMode.ALL) {
                     nextId = state.currentTrackId
                     return@update state.copy(queueTrackIds = emptyList(), isPlaying = true, positionMs = 0L)
@@ -2623,7 +2682,7 @@ class SoundWaveViewModel(
     }
 
     private fun advanceToNextTrack(state: SoundWaveUiState, requeueCurrent: Boolean = true): SoundWaveUiState {
-        val available = state.tracksById.playableQueue(state.queueTrackIds, state.currentTrackId)
+        val available = state.tracksById.playableQueue(state.queueTrackIds, state.currentTrackId, allowReplay = true)
         val nextId = if (state.shuffleEnabled) available.randomOrNull() else available.firstOrNull()
 
         if (nextId != null) {
@@ -2823,15 +2882,22 @@ class SoundWaveViewModel(
         }
     }
 
-    fun addToQueueNext(trackId: String) {
+    fun addToQueueNext(trackId: String) = enqueue(trackId, first = true)
+
+    fun addToQueueLast(trackId: String) = enqueue(trackId, first = false)
+
+    private fun enqueue(trackId: String, first: Boolean) {
         if (unavailable(trackId)) return
         queueEdited = true
         _uiState.update { state ->
             val track = state.tracksById[trackId] ?: return@update state
             val cleaned = state.queueTrackIds.filterNot { it == trackId }
             state.copy(
-                queueTrackIds = listOf(trackId) + cleaned,
-                snackbarMessage = UiMessage(R.string.notice_queue_next, track.title.ifBlank { UiMessage(track.placeholderTitle) }),
+                queueTrackIds = if (first) listOf(trackId) + cleaned else cleaned + trackId,
+                snackbarMessage = UiMessage(
+                    if (first) R.string.notice_queue_next else R.string.notice_queue_last,
+                    track.title.ifBlank { UiMessage(track.placeholderTitle) },
+                ),
             )
         }
         prefetchNextTrack()
@@ -3061,11 +3127,28 @@ class SoundWaveViewModel(
     }
 
     fun closeNowPlaying() {
-        _uiState.update { it.copy(isNowPlayingOpen = false, activeSheet = ActiveModalSheet.NONE) }
+        _uiState.update { it.withoutSheet().copy(isNowPlayingOpen = false) }
+    }
+
+    fun openTrackInfo(id: String, fromFollowing: Boolean = false) {
+        _uiState.update { state ->
+            if (id !in state.tracksById) state
+            else state.copy(
+                activeSheet = ActiveModalSheet.TRACK_INFO, trackInfoId = id,
+                showFeedFilters = fromFollowing, feedCommentsId = null,
+            )
+        }
     }
 
     fun openSheet(sheet: ActiveModalSheet) {
-        _uiState.update { it.copy(activeSheet = sheet, feedCommentsId = null) }
+        _uiState.update {
+            it.copy(
+                activeSheet = sheet,
+                feedCommentsId = null,
+                showFeedFilters = false,
+                trackInfoId = it.currentTrackId.takeIf { sheet == ActiveModalSheet.TRACK_INFO },
+            )
+        }
         if (sheet == ActiveModalSheet.COMMENTS) {
             loadComments(_uiState.value.currentTrackId)
         }
@@ -3074,12 +3157,16 @@ class SoundWaveViewModel(
     // Opening a card's comments must not start audio, change the queue or target the mini player.
     fun openFeedComments(trackId: String) {
         if (trackId !in _uiState.value.tracksById) return
-        _uiState.update { it.copy(activeSheet = ActiveModalSheet.COMMENTS, feedCommentsId = trackId) }
+        _uiState.update { it.withoutSheet().copy(activeSheet = ActiveModalSheet.COMMENTS, feedCommentsId = trackId) }
         loadComments(trackId)
     }
 
+    private fun SoundWaveUiState.withoutSheet() = copy(
+        activeSheet = ActiveModalSheet.NONE, trackInfoId = null, showFeedFilters = false, feedCommentsId = null,
+    )
+
     fun dismissSheet() {
-        _uiState.update { it.copy(activeSheet = ActiveModalSheet.NONE, feedCommentsId = null) }
+        _uiState.update { it.withoutSheet() }
     }
 
     // Audio Lab DSP Controls

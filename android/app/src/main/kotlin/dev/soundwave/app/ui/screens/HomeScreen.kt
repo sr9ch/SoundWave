@@ -52,7 +52,7 @@ fun HomeScreen(
     onPlayTrack: (String, List<String>?) -> Unit,
     onPlayPlaylist: (String) -> Unit,
     onToggleLike: (String) -> Unit,
-    onQueueNext: (String) -> Unit,
+    onTrackInfo: (String) -> Unit,
     onOpenAudioLab: () -> Unit,
     onOpenProfile: () -> Unit,
     onOpenQueue: () -> Unit,
@@ -152,7 +152,7 @@ fun HomeScreen(
             for (section in shelves) {
                 item("section:${section.urn}") {
                     if (section.layout != HomeLayout.TRENDING) {
-                        HomeShelf(section, state, onPlayTrack, onOpenPlaylist, onToggleLike, onQueueNext)
+                        HomeShelf(section, state, onPlayTrack, onOpenPlaylist, onToggleLike, onTrackInfo)
                         return@item
                     }
                     HomeTitle(if (home.chartGenres.isEmpty()) stringResource(R.string.trending) else stringResource(R.string.trending_by_genre))
@@ -188,7 +188,7 @@ fun HomeScreen(
                     }
                     if (signedIn && tracks.isNotEmpty()) {
                         key(chart?.genre) {
-                            TrackWall(tracks, state, onPlayTrack, onToggleLike, onQueueNext)
+                            TrackWall(tracks, state, onPlayTrack, onToggleLike, onTrackInfo)
                         }
                     }
                 }
@@ -201,7 +201,7 @@ fun HomeScreen(
                         isPlaying = state.isPlaying && state.currentTrackId == track.id,
                         onClick = { onPlayTrack(track.id, ids) },
                         onToggleLike = { onToggleLike(track.id) },
-                        onQueueNext = { onQueueNext(track.id) },
+                        onTrackInfo = { onTrackInfo(track.id) },
                     )
                 }
             }
@@ -237,7 +237,7 @@ private fun TrackWall(
     state: SoundWaveUiState,
     play: (String, List<String>?) -> Unit,
     like: (String) -> Unit,
-    queueNext: (String) -> Unit,
+    trackInfo: (String) -> Unit,
 ) {
     val queue = remember(tracks) { tracks.map { it.id } }
     LazyRow {
@@ -249,7 +249,7 @@ private fun TrackWall(
                     isPlaying = state.isPlaying && state.currentTrackId == track.id,
                     onClick = { play(track.id, queue) },
                     onToggleLike = { like(track.id) },
-                    onQueueNext = { queueNext(track.id) },
+                    onTrackInfo = { trackInfo(track.id) },
                 )
             }
         }
@@ -263,12 +263,12 @@ private fun HomeShelf(
     play: (String, List<String>?) -> Unit,
     openPlaylist: (String) -> Unit,
     like: (String) -> Unit,
-    queueNext: (String) -> Unit,
+    trackInfo: (String) -> Unit,
 ) {
     val layout = section.layout
     if (layout != HomeLayout.SHORTCUTS && section.title.isNotBlank()) HomeTitle(localTitle(section.title))
     if (layout == HomeLayout.TRACKS && section.cards.all { it is HomeCard.Song }) {
-        TrackWall(section.trackIds.mapNotNull(state.tracksById::get), state, play, like, queueNext)
+        TrackWall(section.trackIds.mapNotNull(state.tracksById::get), state, play, like, trackInfo)
         return
     }
     val playlists = state.homeFeed.recommendedPlaylists

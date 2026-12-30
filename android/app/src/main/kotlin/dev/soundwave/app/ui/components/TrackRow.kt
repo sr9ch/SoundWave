@@ -18,7 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Equalizer
@@ -65,7 +65,7 @@ fun TrackRow(
     isPlaying: Boolean,
     onClick: () -> Unit,
     onToggleLike: () -> Unit,
-    onQueueNext: () -> Unit,
+    onTrackInfo: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Row(
@@ -160,20 +160,6 @@ fun TrackRow(
             }
         }
 
-        if (track.isAvailable && !track.isPreview) {
-            IconButton(
-                onClick = onQueueNext,
-                modifier = Modifier.size(48.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Outlined.PlaylistAdd,
-                    contentDescription = stringResource(R.string.queue_next),
-                    tint = TextSecondary,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-        }
-
         IconButton(
             onClick = onToggleLike,
             modifier = Modifier.size(48.dp),
@@ -186,6 +172,9 @@ fun TrackRow(
                     .likePopScale(track.isLiked)
                     .size(20.dp),
             )
+        }
+        IconButton(onClick = onTrackInfo) {
+            Icon(Icons.Rounded.MoreVert, stringResource(R.string.track_actions, track.displayTitle()), tint = TextSecondary)
         }
     }
 }

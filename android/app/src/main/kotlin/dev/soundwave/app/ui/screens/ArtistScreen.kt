@@ -66,7 +66,7 @@ fun ArtistScreen(
     onToggleArtistPlayback: (() -> Unit)?,
     onPlayPlaylist: (String) -> Unit,
     onToggleLike: (String) -> Unit,
-    onQueueNext: (String) -> Unit,
+    onTrackInfo: (String) -> Unit,
     modifier: Modifier = Modifier,
     onOpenPlaylist: (String) -> Unit = {},
 ) {
@@ -169,7 +169,7 @@ fun ArtistScreen(
                     isPlaying = isPlaying && track.id == currentTrackId,
                     onClick = { onPlayTrack(track.id, trackIds) },
                     onToggleLike = { onToggleLike(track.id) },
-                    onQueueNext = { onQueueNext(track.id) },
+                    onTrackInfo = { onTrackInfo(track.id) },
                 )
             }
         }

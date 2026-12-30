@@ -54,9 +54,7 @@ internal fun MyProfileScreen(
     onPlayProfile: (Boolean) -> Unit,
     onTogglePlayPause: () -> Unit,
     onPlayTrack: (String, List<String>?) -> Unit,
-    onToggleLike: (String) -> Unit,
-    onToggleRepost: (String) -> Unit,
-    onQueueNext: (String) -> Unit,
+    onTrackInfo: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val resources = LocalResources.current
@@ -137,7 +135,7 @@ internal fun MyProfileScreen(
                 item(title) {
                     val ids = remember(tracks) { tracks.map { it.id } }
                     ProfileTrackSection(title, tracks, current, state.isPlaying,
-                        onPlay = { onPlayTrack(it, ids) }, onToggleLike, onToggleRepost, onQueueNext)
+                        onPlay = { onPlayTrack(it, ids) }, onTrackInfo)
                 }
             }
             section(resources.getString(R.string.tracks), uploads)
@@ -213,9 +211,7 @@ private fun ProfileTrackSection(
     current: String?,
     playing: Boolean,
     onPlay: (String) -> Unit,
-    onLike: (String) -> Unit,
-    onRepost: (String) -> Unit,
-    onQueue: (String) -> Unit,
+    onTrackInfo: (String) -> Unit,
 ) {
     var showAll by rememberSaveable { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 20.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -227,7 +223,6 @@ private fun ProfileTrackSection(
     }
     Spacer(Modifier.height(8.dp))
     @Composable fun Song(track: Track) {
-        var menu by remember(track.id) { mutableStateOf(false) }
         Row(Modifier.fillMaxWidth().clickable { onPlay(track.id) }.padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically) {
             ArtworkTile(track.artworkPalette, Modifier.size(48.dp), artworkUrl = track.artworkUrl, cornerRadius = 0.dp)
@@ -240,19 +235,8 @@ private fun ProfileTrackSection(
                 val notice = if (!track.isAvailable) track.restriction?.let { stringResource(it.labelRes) } else if (track.isPreview) stringResource(R.string.preview) else null
                 if (notice != null) Text(notice, style = MaterialTheme.typography.bodySmall, color = TextMuted)
             }
-            Box {
-                IconButton(onClick = { menu = true }) {
-                    Icon(Icons.Rounded.MoreVert, stringResource(R.string.track_actions, track.displayTitle()), tint = TextPrimary)
-                }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    DropdownMenuItem(text = { Text(if (track.isLiked) stringResource(R.string.unlike) else stringResource(R.string.like_track)) },
-                        onClick = { menu = false; onLike(track.id) })
-                    DropdownMenuItem(text = { Text(if (track.isReposted) stringResource(R.string.undo_repost) else stringResource(R.string.repost_track)) },
-                        onClick = { menu = false; onRepost(track.id) })
-                    if (track.isAvailable && !track.isPreview) {
-                        DropdownMenuItem(text = { Text(stringResource(R.string.play_next)) }, onClick = { menu = false; onQueue(track.id) })
-                    }
-                }
+            IconButton(onClick = { showAll = false; onTrackInfo(track.id) }) {
+                Icon(Icons.Rounded.MoreVert, stringResource(R.string.track_actions, track.displayTitle()), tint = TextPrimary)
             }
         }
     }

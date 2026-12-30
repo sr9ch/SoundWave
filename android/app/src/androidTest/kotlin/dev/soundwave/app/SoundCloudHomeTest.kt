@@ -130,7 +130,7 @@ class SoundCloudHomeTest {
         compose.setContent {
             SoundWaveTheme {
                 HomeScreen(state, PaddingValues(), onPlayTrack = { _, ids -> queue = ids.orEmpty() }, onPlayPlaylist = {},
-                    onToggleLike = {}, onQueueNext = {}, onOpenAudioLab = {}, onOpenProfile = {},
+                    onToggleLike = {}, onTrackInfo = {}, onOpenAudioLab = {}, onOpenProfile = {},
                     onOpenQueue = {}, onOpenLikes = { opened = "likes" }, onOpenPlaylist = { opened = it }, onChartGenre = { genre = it })
             }
         }

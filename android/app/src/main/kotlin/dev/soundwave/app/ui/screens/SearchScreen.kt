@@ -106,7 +106,7 @@ fun SearchScreen(
     onPlayTrack: (String, List<String>?) -> Unit,
     onPlayPlaylist: (String) -> Unit,
     onToggleLike: (String) -> Unit,
-    onQueueNext: (String) -> Unit,
+    onTrackInfo: (String) -> Unit,
     modifier: Modifier = Modifier,
     onOpenArtist: (String) -> Unit = {},
     onOpenPlaylist: (String) -> Unit = {},
@@ -408,7 +408,7 @@ fun SearchScreen(
                                 onPlayTrack(track.id, resultTrackIds)
                             },
                             onToggleLike = { onToggleLike(track.id) },
-                            onQueueNext = { onQueueNext(track.id) },
+                            onTrackInfo = { onTrackInfo(track.id) },
                         )
                     }
                 }

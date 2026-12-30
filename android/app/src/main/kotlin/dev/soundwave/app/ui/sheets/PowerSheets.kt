@@ -34,7 +34,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.ArrowDownward
@@ -43,10 +42,8 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.SaveAlt
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -61,11 +58,10 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -98,14 +94,11 @@ import dev.soundwave.app.ui.displayArtist
 import dev.soundwave.app.ui.displayAuthor
 import dev.soundwave.app.ui.displayTitle
 import dev.soundwave.app.ui.gainLabel
-import dev.soundwave.app.ui.openSoundCloudTrack
 import dev.soundwave.app.ui.speedLabel
 import dev.soundwave.app.ui.theme.Accent
 import dev.soundwave.app.ui.theme.AccentStrong
 import dev.soundwave.app.ui.theme.BorderSubtle
 import dev.soundwave.app.ui.theme.MotionTokens
-import dev.soundwave.app.ui.theme.StatusError
-import dev.soundwave.app.ui.theme.StatusOffline
 import dev.soundwave.app.ui.theme.SurfaceBase
 import dev.soundwave.app.ui.theme.SurfaceHigh
 import dev.soundwave.app.ui.theme.TabularTelemetryStyle
@@ -113,9 +106,6 @@ import dev.soundwave.app.ui.theme.TextMuted
 import dev.soundwave.app.ui.theme.TextPrimary
 import dev.soundwave.app.ui.theme.TextSecondary
 import dev.soundwave.app.ui.timeAgo
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import java.io.File
 import kotlin.math.roundToInt
 
 // ModalBottomSheet uses its own window, above the activity's snackbar host.
@@ -370,6 +360,7 @@ fun QueueSheet(
     autoplayRadio: Boolean,
     onDismiss: () -> Unit,
     onPlayFromQueue: (String) -> Unit,
+    onTrackInfo: (String) -> Unit,
     onMoveItem: (Int, Int) -> Unit,
     onRemoveItem: (Int) -> Unit,
     onClearQueue: () -> Unit,
@@ -385,7 +376,7 @@ fun QueueSheet(
         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 552.dp)) {
             item {
                 if (currentTrack != null) {
-                    TrackSummary(currentTrack, isCurrent = true)
+                    TrackSummary(currentTrack, Modifier.clickable { onTrackInfo(currentTrack.id) }, isCurrent = true)
                     HorizontalDivider(color = BorderSubtle)
                 }
                 AutoplayToggle(autoplayRadio, onToggleAutoplay)
@@ -437,6 +428,12 @@ fun QueueSheet(
                 ) {
                     TrackSummary(track, modifier = Modifier.weight(1f))
                     IconActionButton(
+                        icon = Icons.Rounded.MoreVert,
+                        contentDescription = stringResource(R.string.track_actions, track.displayTitle()),
+                        onClick = { onTrackInfo(track.id) },
+                        iconSize = 20.dp,
+                    )
+                    IconActionButton(
                         icon = Icons.Rounded.ArrowUpward,
                         contentDescription = stringResource(R.string.move_up),
                         onClick = { onMoveItem(index, -1) },
@@ -477,17 +474,16 @@ private fun TrackSummary(
     track: Track,
     modifier: Modifier = Modifier,
     isCurrent: Boolean = false,
-    details: Boolean = false,
 ) {
     Row(
-        modifier = modifier.fillMaxWidth().padding(vertical = if (details) 16.dp else 8.dp),
+        modifier = modifier.fillMaxWidth().padding(vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ArtworkTile(
             palette = track.artworkPalette,
             artworkUrl = track.artworkUrl,
-            modifier = Modifier.size(if (details) 58.dp else 44.dp),
+            modifier = Modifier.size(44.dp),
             cornerRadius = 3.dp,
             monogramSizeSp = 12f,
         )
@@ -496,18 +492,14 @@ private fun TrackSummary(
                 text = track.displayTitle(),
                 style = MaterialTheme.typography.titleMedium,
                 color = if (isCurrent) AccentStrong else TextPrimary,
-                maxLines = if (details) Int.MAX_VALUE else 1,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = if (details) {
-                    listOf(track.displayArtist(), track.artistHandle).filter { it.isNotBlank() }.distinct().joinToString(" · ")
-                } else {
-                    "${track.displayArtist()} · ${formatDuration(track.durationMs)}"
-                },
+                text = "${track.displayArtist()} · ${formatDuration(track.durationMs)}",
                 style = MaterialTheme.typography.bodySmall,
                 color = TextSecondary,
-                maxLines = if (details) Int.MAX_VALUE else 1,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -668,125 +660,6 @@ private fun CommentTimestampPlaceholder(positionMsProvider: () -> Long) {
 }
 
 @Composable
-fun TrackInfoSheet(
-    track: Track,
-    isDownloading: Boolean = false,
-    onDismiss: () -> Unit,
-    onDownload: () -> Unit = {},
-    onDeleteDownload: () -> Unit = {},
-    playlists: List<dev.soundwave.app.domain.Playlist> = emptyList(),
-    onAddToPlaylist: (String) -> Unit = {},
-) {
-    val context = LocalContext.current
-    val resources = LocalResources.current
-    var playlistMenuExpanded by remember { mutableStateOf(false) }
-    val offlineSizeLabel by produceState<String?>(initialValue = null, track.localPath, resources) {
-        val path = track.localPath
-        value = if (path == null) {
-            null
-        } else {
-            withContext(Dispatchers.IO) {
-                val bytes = runCatching { File(path).length() }.getOrDefault(0L)
-                if (bytes > 0L) resources.getString(R.string.offline_size, bytes / (1024.0 * 1024.0))
-                else resources.getString(R.string.offline)
-            }
-        }
-    }
-    PlayerSheet(stringResource(R.string.about_track), onDismiss) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
-            TrackSummary(track, details = true)
-            HorizontalDivider(color = BorderSubtle)
-            if (playlists.isNotEmpty()) {
-                Box(Modifier.fillMaxWidth()) {
-                    SheetAction(
-                        text = stringResource(R.string.add_playlist),
-                        onClick = { playlistMenuExpanded = true },
-                        icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
-                    )
-                    DropdownMenu(
-                        expanded = playlistMenuExpanded,
-                        onDismissRequest = { playlistMenuExpanded = false },
-                    ) {
-                        playlists.forEach { playlist ->
-                            DropdownMenuItem(
-                                text = { Text(playlist.displayTitle()) },
-                                onClick = {
-                                    playlistMenuExpanded = false
-                                    onAddToPlaylist(playlist.id)
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-            if (!track.permalinkUrl.isNullOrBlank()) {
-                val shareTitle = "${track.displayArtist()} — ${track.displayTitle()}"
-                SheetAction(
-                    text = stringResource(R.string.open_soundcloud),
-                    onClick = { context.openSoundCloudTrack(track.permalinkUrl, resources) },
-                    icon = Icons.AutoMirrored.Rounded.OpenInNew,
-                )
-                SheetAction(
-                    text = resources.getString(R.string.share_track),
-                    onClick = {
-                        val share = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_SUBJECT, shareTitle)
-                            putExtra(Intent.EXTRA_TEXT, "$shareTitle\n${track.permalinkUrl}")
-                        }
-                        runCatching { context.startActivity(Intent.createChooser(share, resources.getString(R.string.share_track))) }
-                    },
-                    icon = Icons.Rounded.Share,
-                )
-            }
-            if (!track.isPreview) {
-                SheetAction(
-                    text = when {
-                        isDownloading -> stringResource(R.string.downloading)
-                        track.localPath == null -> stringResource(R.string.download_offline)
-                        else -> stringResource(R.string.refresh_offline)
-                    },
-                    enabled = !isDownloading && !track.id.startsWith("local_"),
-                    onClick = onDownload,
-                    icon = Icons.Rounded.SaveAlt,
-                )
-            }
-            if (track.localPath != null) {
-                SheetAction(
-                    text = stringResource(R.string.delete_download),
-                    enabled = !isDownloading,
-                    onClick = onDeleteDownload,
-                    icon = Icons.Rounded.DeleteOutline,
-                    tint = StatusError,
-                )
-            }
-
-            HorizontalDivider(color = BorderSubtle, modifier = Modifier.padding(vertical = 10.dp))
-            InfoRow(stringResource(R.string.duration), formatDuration(track.durationMs))
-            val published = if (track.uploadedAt == null && track.localPath != null) {
-                stringResource(R.string.downloaded)
-            } else resources.timeAgo(track.uploadedAt)
-            InfoRow(stringResource(R.string.published), published)
-            val audio = track.audioFormat
-            InfoRow(stringResource(R.string.format), stringResource(R.string.audio_format, audio.codec, audio.bitrateKbps))
-            InfoRow(stringResource(R.string.sample_rate), stringResource(R.string.sample_rate_value, audio.sampleRateHz))
-            audio.bpm?.let { InfoRow(stringResource(R.string.tempo), "$it BPM") }
-            audio.musicalKey?.takeIf { it.isNotBlank() }?.let { InfoRow(stringResource(R.string.key_signature), it) }
-            offlineSizeLabel?.let { InfoRow(stringResource(R.string.on_device), it, valueColor = StatusOffline) }
-
-            if (track.tags.isNotEmpty()) {
-                Text(
-                    text = track.tags.joinToString("   ") { "#${it.trimStart('#')}" },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TextSecondary,
-                    modifier = Modifier.padding(top = 12.dp),
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun SheetAction(
     text: String,
     icon: ImageVector,
@@ -803,27 +676,6 @@ private fun SheetAction(
     ) {
         Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp), tint = color)
         Text(text, style = MaterialTheme.typography.bodyLarge, color = color)
-    }
-}
-
-@Composable
-private fun InfoRow(
-    label: String,
-    value: String,
-    valueColor: Color = TextPrimary,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text(text = label, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
-        Text(
-            text = value,
-            modifier = Modifier.weight(1f),
-            style = MaterialTheme.typography.bodyMedium,
-            color = valueColor,
-            textAlign = TextAlign.End,
-        )
     }
 }
 

@@ -269,6 +269,9 @@ private fun SoundWaveHost(
             onToggleLike = viewModel::toggleLike,
             onToggleRepost = viewModel::toggleRepost,
             onQueueNext = viewModel::addToQueueNext,
+            onQueueLast = viewModel::addToQueueLast,
+            onStartStation = viewModel::startStation,
+            onOpenTrackMenu = viewModel::openTrackInfo,
             onMoveQueueItem = viewModel::moveQueueItem,
             onRemoveQueueItem = viewModel::removeFromQueue,
             onClearQueue = viewModel::clearQueue,
@@ -323,6 +326,7 @@ private fun SoundWaveHost(
             onDeleteDownload = viewModel::deleteDownload,
             onExportDownloads = viewModel::exportDownloads,
             onCreatePlaylist = viewModel::createPlaylist,
+            onSaveTrack = viewModel::saveTrackAsPlaylist,
             onSaveQueueAsPlaylist = viewModel::saveQueueAsPlaylist,
             onAddTrackToPlaylist = viewModel::addTrackToPlaylist,
             onOpenArtist = { id, name, handle -> viewModel.openArtist(id, name, handle) },
@@ -380,6 +384,9 @@ fun SoundWaveContent(
     onToggleLike: (String) -> Unit = {},
     onToggleRepost: (String) -> Unit = {},
     onQueueNext: (String) -> Unit = {},
+    onQueueLast: (String) -> Unit = {},
+    onStartStation: (String) -> Unit = {},
+    onOpenTrackMenu: (String, Boolean) -> Unit = { _, _ -> },
     onMoveQueueItem: (Int, Int) -> Unit = { _, _ -> },
     onRemoveQueueItem: (Int) -> Unit = {},
     onClearQueue: () -> Unit = {},
@@ -434,6 +441,7 @@ fun SoundWaveContent(
     onDeleteDownload: (String) -> Unit = {},
     onExportDownloads: () -> Unit = {},
     onCreatePlaylist: (String) -> Unit = {},
+    onSaveTrack: (String, String) -> Unit = { _, _ -> },
     onSaveQueueAsPlaylist: (String) -> Unit = {},
     onAddTrackToPlaylist: (String, String) -> Unit = { _, _ -> },
     onOpenArtist: (String, String?, String?) -> Unit = { _, _, _ -> },
@@ -488,10 +496,11 @@ fun SoundWaveContent(
             ProfileEditorDialog(editor, onEditProfile, onDismissProfileEditor, onSaveProfile,
                 bannerUrl = state.accountProfile?.takeIf { it.id == editor.profile?.artist?.id }?.bannerUrl)
         }
+        val onTrackInfo: (String) -> Unit = { onOpenTrackMenu(it, false) }
         val feedActions = FeedActions(
             selectFilter = onSelectFeedFilter, refresh = onRefreshHome, login = onLoginClick,
             play = onPlayTrack, togglePlay = onTogglePlayPause, preview = onFeedPreview,
-            like = onToggleLike, repost = onToggleRepost, queue = onQueueNext,
+            like = onToggleLike, menu = onOpenTrackMenu,
             comments = onFeedComments, add = onAddTrackToPlaylist,
             openArtist = onOpenArtist, follow = onDiscoverFollow,
         )
@@ -604,7 +613,7 @@ fun SoundWaveContent(
                             onPlayTrack = onPlayTrack,
                             onPlayPlaylist = onPlayPlaylist,
                             onToggleLike = onToggleLike,
-                            onQueueNext = onQueueNext,
+                            onTrackInfo = onTrackInfo,
                             onOpenSheet = onOpenSheet,
                             onRefreshHome = onRefreshHome,
                             onChartGenre = onChartGenre,
@@ -660,7 +669,7 @@ fun SoundWaveContent(
                     onPlayTrack = onPlayTrack,
                     onPlayPlaylist = onPlayPlaylist,
                     onToggleLike = onToggleLike,
-                    onQueueNext = onQueueNext,
+                    onTrackInfo = onTrackInfo,
                     onOpenSheet = onOpenSheet,
                     onRefreshHome = onRefreshHome,
                     onChartGenre = onChartGenre,
@@ -720,9 +729,7 @@ fun SoundWaveContent(
                             onTogglePlayPause = onTogglePlayPause,
                             onPlayTrack = onPlayTrack,
                             onOpenPlaylist = onOpenPlaylist,
-                            onToggleLike = onToggleLike,
-                            onToggleRepost = onToggleRepost,
-                            onQueueNext = onQueueNext,
+                            onTrackInfo = onTrackInfo,
                         )
                         miniPlayer(Modifier)
                         SoundWaveNavigation(state.activeTab, { tab -> onCloseArtist(); onSelectTab(tab) }, onCreateClick)
@@ -747,7 +754,7 @@ fun SoundWaveContent(
                         onPlayPlaylist = onPlayPlaylist,
                         onOpenPlaylist = onOpenPlaylist,
                         onToggleLike = onToggleLike,
-                        onQueueNext = onQueueNext,
+                        onTrackInfo = onTrackInfo,
                     )
                     miniPlayer(Modifier)
                 }
@@ -777,7 +784,7 @@ fun SoundWaveContent(
                         onTogglePlaylistPlayback = onTogglePlayPause.takeIf { controlsCurrent },
                         onPlayTrack = onPlayTrack,
                         onToggleLike = onToggleLike,
-                        onQueueNext = onQueueNext,
+                        onTrackInfo = onTrackInfo,
                         isLoading = state.isPlaylistLoading,
                     )
                     miniPlayer(Modifier)
@@ -813,9 +820,10 @@ fun SoundWaveContent(
             )
         }
 
+        val infoTrack = state.tracksById[state.trackInfoId ?: state.currentTrackId]
         val commentTrack = state.tracksById[state.commentsTrackId]
         if ((state.activeSheet == ActiveModalSheet.COMMENTS && commentTrack == null) ||
-            (state.activeSheet == ActiveModalSheet.TRACK_INFO && state.currentTrack == null)) {
+            (state.activeSheet == ActiveModalSheet.TRACK_INFO && infoTrack == null)) {
             LaunchedEffect(state.activeSheet) { onDismissSheet() }
         } else {
             val sheetSnackbar: @Composable () -> Unit = { SoundWaveSnackbarHost(snackbarHostState) }
@@ -835,6 +843,7 @@ fun SoundWaveContent(
                     )
 
                     ActiveModalSheet.QUEUE -> QueueSheet(
+                        onTrackInfo = onTrackInfo,
                         currentTrack = state.currentTrack,
                         queueTracks = state.queueTracks,
                         autoplayRadio = state.autoplayRadio,
@@ -874,10 +883,31 @@ fun SoundWaveContent(
                         }
                     }
 
-                    ActiveModalSheet.TRACK_INFO -> state.currentTrack?.let { track ->
+                    ActiveModalSheet.TRACK_INFO -> infoTrack?.let { track ->
                         key(track.id) {
                             TrackInfoSheet(
                                 track = track,
+                                signedIn = state.accountId != null || state.accountName != null,
+                                accountName = state.accountName,
+                                avatarUrl = state.accountAvatarUrl,
+                                filter = state.feedFilter.takeIf { state.showFeedFilters },
+                                onFilter = onSelectFeedFilter,
+                                onArtist = { id ->
+                                    onDismissSheet()
+                                    if (state.isNowPlayingOpen) onCloseNowPlaying()
+                                    if (activePlaylist != null) onClosePlaylist()
+                                    onOpenArtist(id, track.artist, track.artistHandle)
+                                },
+                                onComments = { onFeedComments(track.id) },
+                                onRepost = { onToggleRepost(track.id) },
+                                onLike = { onToggleLike(track.id) },
+                                onQueueNext = { onQueueNext(track.id) },
+                                onQueueLast = { onQueueLast(track.id) },
+                                onStation = { onStartStation(track.id) },
+                                onSaveTrack = { name ->
+                                    onSaveTrack(name, track.id)
+                                    onDismissSheet()
+                                },
                                 isDownloading = track.id in state.downloadingTrackIds,
                                 onDismiss = onDismissSheet,
                                 onDownload = { onDownloadTrack(track.id) },
@@ -885,7 +915,7 @@ fun SoundWaveContent(
                                     onDeleteDownload(track.id)
                                     onDismissSheet()
                                 },
-                                playlists = state.playlists.filter { it.canEdit },
+                                playlists = state.playlists.filter { it.canEdit && !it.isStation && !it.isPersonalized },
                                 onAddToPlaylist = { playlistId ->
                                     onAddTrackToPlaylist(playlistId, track.id)
                                     onDismissSheet()
@@ -951,7 +981,7 @@ private fun ActiveTabContent(
     onPlayTrack: (String, List<String>?) -> Unit,
     onPlayPlaylist: (String) -> Unit,
     onToggleLike: (String) -> Unit,
-    onQueueNext: (String) -> Unit,
+    onTrackInfo: (String) -> Unit,
     onOpenSheet: (ActiveModalSheet) -> Unit,
     onSelectTab: (AppTab) -> Unit,
     onRefreshHome: () -> Unit,
@@ -998,7 +1028,7 @@ private fun ActiveTabContent(
                     onPlayTrack = onPlayTrack,
                     onPlayPlaylist = onPlayPlaylist,
                     onToggleLike = onToggleLike,
-                    onQueueNext = onQueueNext,
+                    onTrackInfo = onTrackInfo,
                     onOpenAudioLab = { onOpenSheet(ActiveModalSheet.AUDIO_LAB) },
                     onRefresh = onRefreshHome,
                     onChartGenre = onChartGenre,
@@ -1023,7 +1053,7 @@ private fun ActiveTabContent(
                     onPlayTrack = onPlayTrack,
                     onPlayPlaylist = onPlayPlaylist,
                     onToggleLike = onToggleLike,
-                    onQueueNext = onQueueNext,
+                    onTrackInfo = onTrackInfo,
                     onOpenArtist = { id -> onOpenArtist(id, null, null) },
                     onOpenPlaylist = onOpenPlaylist,
                 )
@@ -1040,7 +1070,7 @@ private fun ActiveTabContent(
                     onOpenPlaylist = onOpenPlaylist,
                     onSelectArtist = onSelectArtistFromLibrary,
                     onToggleLike = onToggleLike,
-                    onQueueNext = onQueueNext,
+                    onTrackInfo = onTrackInfo,
                     onOpenExportBackup = { onOpenSheet(ActiveModalSheet.EXPORT_BACKUP) },
                     onOpenSettings = onOpenSettings,
                     onExportDownloads = onExportDownloads,

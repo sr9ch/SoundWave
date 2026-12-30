@@ -171,6 +171,9 @@ dependencies {
   implementation(libs.datadome.sdk)
   implementation(libs.okhttp)
 
+  // Encode share links offline; no camera or remote QR service.
+  implementation(libs.zxing.core)
+
   // Async image loading with memory + disk caching for SoundCloud artwork & avatars
   implementation(libs.coil.compose)
   implementation(libs.coil.network.okhttp)
