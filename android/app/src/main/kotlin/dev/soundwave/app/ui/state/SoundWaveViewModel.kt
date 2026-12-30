@@ -253,6 +253,10 @@ data class SoundWaveUiState(
             ?: homeFeed.recommendedPlaylists[id]
             ?: homeFeed.stations.firstOrNull { it.id == id }
 
+    // Home can suggest a current track even before the user presses play.
+    val startedTrack: Track?
+        get() = currentTrack?.takeIf { isPlaying || positionMs > 0L || historyTrackIds.firstOrNull() == it.id }
+
     val queueTracks: List<Track>
         get() = queueTrackIds.mapNotNull { tracksById[it] }
 
@@ -2903,28 +2907,23 @@ class SoundWaveViewModel(
         prefetchNextTrack()
     }
 
-    fun moveQueueItem(index: Int, delta: Int) {
+    fun moveQueueItem(fromId: String, toId: String) {
+        val snapshot = _uiState.value
+        if (fromId == toId || fromId !in snapshot.queueTrackIds || toId !in snapshot.queueTrackIds) return
         queueEdited = true
         _uiState.update { state ->
-            val target = index + delta
-            if (index !in state.queueTrackIds.indices || target !in state.queueTrackIds.indices) {
-                return@update state
-            }
-            val mutable = state.queueTrackIds.toMutableList()
-            val item = mutable.removeAt(index)
-            mutable.add(target, item)
-            state.copy(queueTrackIds = mutable)
+            // The player can advance or resolve a missing row during a gesture.
+            val ids = state.queueTrackIds
+            val from = ids.indexOf(fromId)
+            val to = ids.indexOf(toId)
+            if (from < 0 || to < 0 || state.currentTrackId == fromId || state.currentTrackId == toId) state
+            else state.copy(queueTrackIds = ids.toMutableList().apply { add(to, removeAt(from)) })
         }
     }
 
-    fun removeFromQueue(index: Int) {
+    fun removeFromQueue(id: String) {
         queueEdited = true
-        _uiState.update { state ->
-            if (index !in state.queueTrackIds.indices) return@update state
-            val mutable = state.queueTrackIds.toMutableList()
-            mutable.removeAt(index)
-            state.copy(queueTrackIds = mutable)
-        }
+        _uiState.update { it.copy(queueTrackIds = it.queueTrackIds - id) }
     }
 
     fun clearQueue() {
@@ -3137,6 +3136,13 @@ class SoundWaveViewModel(
                 activeSheet = ActiveModalSheet.TRACK_INFO, trackInfoId = id,
                 showFeedFilters = fromFollowing, feedCommentsId = null,
             )
+        }
+    }
+
+    fun openTrackInfo(id: String) {
+        _uiState.update { state ->
+            if (id !in state.tracksById) state
+            else state.copy(activeSheet = ActiveModalSheet.TRACK_INFO, trackInfoId = id, feedCommentsId = null)
         }
     }
 

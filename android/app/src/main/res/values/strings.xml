@@ -630,4 +630,6 @@
     <string name="preview_builds_hint">Получать превью билды с GitHub раньше стабильного релиза</string>
     <string name="preview_update_available">Доступен превью билд</string>
     <string name="preview_version_size">SoundWave %1$s · Превью билд · %2$.1f МБ</string>
+    <string name="next_up">Далее</string>
+    <string name="queue_handle">Перетащить или открыть действия для «%1$s»</string>
 </resources>

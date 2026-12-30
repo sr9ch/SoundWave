@@ -34,15 +34,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material.icons.rounded.ArrowDownward
-import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -58,10 +52,9 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -82,17 +75,12 @@ import dev.soundwave.app.domain.AudioLabConfig
 import dev.soundwave.app.domain.EqPreset
 import dev.soundwave.app.domain.SleepTimerOption
 import dev.soundwave.app.domain.TimedComment
-import dev.soundwave.app.domain.Track
 import dev.soundwave.app.domain.formatDuration
-import dev.soundwave.app.ui.components.ArtworkTile
 import dev.soundwave.app.ui.components.AvatarImage
-import dev.soundwave.app.ui.components.CreatePlaylistDialog
 import dev.soundwave.app.ui.components.FilterPill
 import dev.soundwave.app.ui.components.IconActionButton
 import dev.soundwave.app.ui.components.SheetHeader
-import dev.soundwave.app.ui.displayArtist
 import dev.soundwave.app.ui.displayAuthor
-import dev.soundwave.app.ui.displayTitle
 import dev.soundwave.app.ui.gainLabel
 import dev.soundwave.app.ui.speedLabel
 import dev.soundwave.app.ui.theme.Accent
@@ -116,6 +104,7 @@ internal val LocalSheetSnackbarHost = staticCompositionLocalOf<@Composable () ->
 internal fun PlayerSheet(
     title: String,
     onDismiss: () -> Unit,
+    header: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     ModalBottomSheet(
@@ -132,8 +121,10 @@ internal fun PlayerSheet(
             modifier = Modifier.fillMaxWidth().navigationBarsPadding().imePadding()
                 .padding(horizontal = 16.dp),
         ) {
-            SheetHeader(title = title, onDismiss = onDismiss)
-            HorizontalDivider(color = BorderSubtle)
+            if (header != null) header() else {
+                SheetHeader(title = title, onDismiss = onDismiss)
+                HorizontalDivider(color = BorderSubtle)
+            }
             LocalSheetSnackbarHost.current()
             content()
         }
@@ -352,168 +343,6 @@ internal fun AutoplayToggle(checked: Boolean, onToggle: () -> Unit) {
     )
 }
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-fun QueueSheet(
-    currentTrack: Track?,
-    queueTracks: List<Track>,
-    autoplayRadio: Boolean,
-    onDismiss: () -> Unit,
-    onPlayFromQueue: (String) -> Unit,
-    onTrackInfo: (String) -> Unit,
-    onMoveItem: (Int, Int) -> Unit,
-    onRemoveItem: (Int) -> Unit,
-    onClearQueue: () -> Unit,
-    onToggleAutoplay: () -> Unit,
-    onSaveQueueAsPlaylist: (String) -> Unit = {},
-) {
-    var showSaveDialog by rememberSaveable { mutableStateOf(false) }
-    var playlistTitle by rememberSaveable { mutableStateOf("") }
-    val currentTitle = currentTrack?.displayTitle()
-    val resources = LocalResources.current
-    PlayerSheet(stringResource(R.string.queue), onDismiss) {
-        // Keep the autoplay and playlist controls reachable on landscape displays.
-        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 552.dp)) {
-            item {
-                if (currentTrack != null) {
-                    TrackSummary(currentTrack, Modifier.clickable { onTrackInfo(currentTrack.id) }, isCurrent = true)
-                    HorizontalDivider(color = BorderSubtle)
-                }
-                AutoplayToggle(autoplayRadio, onToggleAutoplay)
-                HorizontalDivider(color = BorderSubtle)
-                if (queueTracks.isEmpty()) {
-                    Text(
-                        text = stringResource(R.string.queue_empty),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = TextSecondary,
-                        modifier = Modifier.padding(vertical = 24.dp),
-                    )
-                } else {
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Box(Modifier.heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
-                            Text(
-                                text = stringResource(R.string.queue_count, queueTracks.size),
-                                style = MaterialTheme.typography.titleMedium,
-                                color = TextPrimary,
-                            )
-                        }
-                        Row {
-                            TextButton(
-                                onClick = {
-                                    playlistTitle = currentTitle?.let { resources.getString(R.string.mix_name, it) } ?: resources.getString(R.string.my_queue)
-                                    showSaveDialog = true
-                                },
-                            ) {
-                                Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null, Modifier.size(20.dp), tint = TextPrimary)
-                                Spacer(Modifier.width(6.dp))
-                                Text(stringResource(R.string.to_playlist), color = TextPrimary)
-                            }
-                            TextButton(onClick = onClearQueue) { Text(stringResource(R.string.clear), color = TextSecondary) }
-                        }
-                    }
-                }
-            }
-            itemsIndexed(
-                items = queueTracks,
-                key = { _, track -> track.id },
-                contentType = { _, _ -> "queue_item" },
-            ) { index, track ->
-                Row(
-                    modifier = Modifier.fillMaxWidth()
-                        .clickable(onClickLabel = stringResource(R.string.start_playback)) { onPlayFromQueue(track.id) },
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    TrackSummary(track, modifier = Modifier.weight(1f))
-                    IconActionButton(
-                        icon = Icons.Rounded.MoreVert,
-                        contentDescription = stringResource(R.string.track_actions, track.displayTitle()),
-                        onClick = { onTrackInfo(track.id) },
-                        iconSize = 20.dp,
-                    )
-                    IconActionButton(
-                        icon = Icons.Rounded.ArrowUpward,
-                        contentDescription = stringResource(R.string.move_up),
-                        onClick = { onMoveItem(index, -1) },
-                        enabled = index > 0,
-                        iconSize = 18.dp,
-                    )
-                    IconActionButton(
-                        icon = Icons.Rounded.ArrowDownward,
-                        contentDescription = stringResource(R.string.move_down),
-                        onClick = { onMoveItem(index, 1) },
-                        enabled = index < queueTracks.lastIndex,
-                        iconSize = 18.dp,
-                    )
-                    IconActionButton(
-                        icon = Icons.Rounded.DeleteOutline,
-                        contentDescription = stringResource(R.string.remove_queue),
-                        onClick = { onRemoveItem(index) },
-                        iconSize = 19.dp,
-                    )
-                }
-            }
-            item { Spacer(Modifier.height(12.dp)) }
-        }
-    }
-
-    if (showSaveDialog) {
-        CreatePlaylistDialog(
-            onDismiss = { showSaveDialog = false },
-            onCreate = onSaveQueueAsPlaylist,
-            initialTitle = playlistTitle,
-            action = stringResource(R.string.save),
-        )
-    }
-}
-
-@Composable
-private fun TrackSummary(
-    track: Track,
-    modifier: Modifier = Modifier,
-    isCurrent: Boolean = false,
-) {
-    Row(
-        modifier = modifier.fillMaxWidth().padding(vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        ArtworkTile(
-            palette = track.artworkPalette,
-            artworkUrl = track.artworkUrl,
-            modifier = Modifier.size(44.dp),
-            cornerRadius = 3.dp,
-            monogramSizeSp = 12f,
-        )
-        Column(Modifier.weight(1f)) {
-            Text(
-                text = track.displayTitle(),
-                style = MaterialTheme.typography.titleMedium,
-                color = if (isCurrent) AccentStrong else TextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = "${track.displayArtist()} · ${formatDuration(track.durationMs)}",
-                style = MaterialTheme.typography.bodySmall,
-                color = TextSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        if (isCurrent) {
-            Icon(
-                imageVector = Icons.Rounded.GraphicEq,
-                contentDescription = stringResource(R.string.now_playing),
-                tint = Accent,
-                modifier = Modifier.size(24.dp),
-            )
-        }
-    }
-}
-
 @Composable
 fun CommentsSheet(
     comments: List<TimedComment>,
@@ -660,7 +489,7 @@ private fun CommentTimestampPlaceholder(positionMsProvider: () -> Long) {
 }
 
 @Composable
-private fun SheetAction(
+internal fun SheetAction(
     text: String,
     icon: ImageVector,
     onClick: () -> Unit,

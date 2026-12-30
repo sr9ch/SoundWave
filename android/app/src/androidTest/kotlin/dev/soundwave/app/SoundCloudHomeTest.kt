@@ -4,6 +4,8 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -125,12 +127,13 @@ class SoundCloudHomeTest {
         }) }
         val state = SoundWaveUiState(homeFeed = data.feed, tracksById = data.tracks.associateBy { it.id })
         var opened = ""
+        var menuId = ""
         var genre: ChartGenre? = null
         var queue = emptyList<String>()
         compose.setContent {
             SoundWaveTheme {
                 HomeScreen(state, PaddingValues(), onPlayTrack = { _, ids -> queue = ids.orEmpty() }, onPlayPlaylist = {},
-                    onToggleLike = {}, onTrackInfo = {}, onOpenAudioLab = {}, onOpenProfile = {},
+                    onTrackInfo = { menuId = it }, onOpenAudioLab = {}, onOpenProfile = {},
                     onOpenQueue = {}, onOpenLikes = { opened = "likes" }, onOpenPlaylist = { opened = it }, onChartGenre = { genre = it })
             }
         }
@@ -145,6 +148,9 @@ class SoundCloudHomeTest {
         compose.onNodeWithText("HIP HOP").assertIsSelected()
         compose.onNodeWithText("ALL GENRES").performClick()
         assertEquals(data.feed.chartGenres[1], genre)
+        compose.onAllNodesWithContentDescription("Меню трека").onFirst().performClick()
+        assertEquals("9", menuId)
+        assertTrue(queue.isEmpty())
         compose.onNodeWithText("First").performClick()
         assertEquals(listOf("9", "42"), queue)
     }

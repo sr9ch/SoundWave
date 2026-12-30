@@ -216,8 +216,8 @@ class SoundWaveViewModelTest {
 
         vm.addToQueueNext("t2")
         vm.addToQueueNext("t3")
-        vm.moveQueueItem(0, 1)
-        vm.removeFromQueue(0)
+        vm.moveQueueItem("t3", "t2")
+        vm.removeFromQueue("t2")
         vm.toggleShuffle()
         vm.cycleRepeatMode()
         vm.toggleAutoplayRadio()

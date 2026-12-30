@@ -292,6 +292,7 @@ private fun SoundWaveHost(
             onOpenNowPlaying = viewModel::openNowPlaying,
             onCloseNowPlaying = viewModel::closeNowPlaying,
             onOpenSheet = viewModel::openSheet,
+            onTrackInfo = viewModel::openTrackInfo,
             onDismissSheet = viewModel::dismissSheet,
             onToggleEq = viewModel::toggleEqEnabled,
             onSelectEqPreset = viewModel::selectEqPreset,
@@ -387,8 +388,8 @@ fun SoundWaveContent(
     onQueueLast: (String) -> Unit = {},
     onStartStation: (String) -> Unit = {},
     onOpenTrackMenu: (String, Boolean) -> Unit = { _, _ -> },
-    onMoveQueueItem: (Int, Int) -> Unit = { _, _ -> },
-    onRemoveQueueItem: (Int) -> Unit = {},
+    onMoveQueueItem: (String, String) -> Unit = { _, _ -> },
+    onRemoveQueueItem: (String) -> Unit = {},
     onClearQueue: () -> Unit = {},
     onToggleAutoplay: () -> Unit = {},
     onPlayerSettingsChange: (PlayerSettings) -> Unit = {},
@@ -407,6 +408,7 @@ fun SoundWaveContent(
     onOpenNowPlaying: () -> Unit = {},
     onCloseNowPlaying: () -> Unit = {},
     onOpenSheet: (ActiveModalSheet) -> Unit = {},
+    onTrackInfo: (String) -> Unit = {},
     onDismissSheet: () -> Unit = {},
     onToggleEq: () -> Unit = {},
     onSelectEqPreset: (dev.soundwave.app.domain.EqPreset) -> Unit = {},
@@ -695,10 +697,7 @@ fun SoundWaveContent(
         }
         }
 
-        // A preselected home track has no playback to pause or resume yet.
-        val startedTrack = state.currentTrack?.takeIf {
-            state.isPlaying || state.positionMs > 0L || state.historyTrackIds.firstOrNull() == it.id
-        }
+        val startedTrack = state.startedTrack
 
         // Keep last visible Artist / Playlist during exit animation using a non-snapshot holder
         // so composition never writes to MutableState.
@@ -843,10 +842,11 @@ fun SoundWaveContent(
                     )
 
                     ActiveModalSheet.QUEUE -> QueueSheet(
+                        state = state,
+                        onToggleShuffle = onToggleShuffle,
+                        onCycleRepeat = onCycleRepeat,
                         onTrackInfo = onTrackInfo,
-                        currentTrack = state.currentTrack,
-                        queueTracks = state.queueTracks,
-                        autoplayRadio = state.autoplayRadio,
+                        onTogglePlayback = onTogglePlayPause,
                         onDismiss = onDismissSheet,
                         onPlayFromQueue = { id -> onPlayTrack(id, null) },
                         onMoveItem = onMoveQueueItem,
@@ -1027,7 +1027,6 @@ private fun ActiveTabContent(
                     contentPadding = contentPadding,
                     onPlayTrack = onPlayTrack,
                     onPlayPlaylist = onPlayPlaylist,
-                    onToggleLike = onToggleLike,
                     onTrackInfo = onTrackInfo,
                     onOpenAudioLab = { onOpenSheet(ActiveModalSheet.AUDIO_LAB) },
                     onRefresh = onRefreshHome,
