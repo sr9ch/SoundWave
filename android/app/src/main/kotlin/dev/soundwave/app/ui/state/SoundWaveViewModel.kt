@@ -141,6 +141,7 @@ data class SoundWaveUiState(
     val feedFilter: FeedFilter = FeedFilter.ALL,
     val discoverMix: Playlist? = null,
     val feedPreviewId: String? = null,
+    val trackInfoId: String? = null,
     val feedCommentsId: String? = null,
     val playlists: List<Playlist> = emptyList(),
     val playlistLibraryState: PlaylistLibraryState = PlaylistLibraryState.LOADING,
@@ -250,6 +251,10 @@ data class SoundWaveUiState(
             ?: remoteSearchPlaylists.firstOrNull { it.id == id }
             ?: homeFeed.recommendedPlaylists[id]
             ?: homeFeed.stations.firstOrNull { it.id == id }
+
+    // Home can suggest a current track even before the user presses play.
+    val startedTrack: Track?
+        get() = currentTrack?.takeIf { isPlaying || positionMs > 0L || historyTrackIds.firstOrNull() == it.id }
 
     val queueTracks: List<Track>
         get() = queueTrackIds.mapNotNull { tracksById[it] }
@@ -1560,10 +1565,19 @@ class SoundWaveViewModel(
     }
 
     fun saveQueueAsPlaylist(title: String) {
+        val state = _uiState.value
+        savePlaylist(title, listOfNotNull(state.currentTrackId) + state.queueTrackIds)
+    }
+
+    fun saveTrackAsPlaylist(title: String, trackId: String) {
+        if (trackId !in _uiState.value.tracksById || trackId.toULongOrNull() == null) return
+        savePlaylist(title, listOf(trackId))
+    }
+
+    private fun savePlaylist(title: String, trackIds: List<String>) {
         val clean = title.trim()
         if (clean.isEmpty()) return
         val state = _uiState.value
-        val trackIds = listOfNotNull(state.currentTrackId) + state.queueTrackIds
         if (trackIds.isEmpty()) {
             _uiState.update { it.copy(snackbarMessage = UiMessage(R.string.notice_queue_empty)) }
             return
@@ -2837,28 +2851,23 @@ class SoundWaveViewModel(
         prefetchNextTrack()
     }
 
-    fun moveQueueItem(index: Int, delta: Int) {
+    fun moveQueueItem(fromId: String, toId: String) {
+        val snapshot = _uiState.value
+        if (fromId == toId || fromId !in snapshot.queueTrackIds || toId !in snapshot.queueTrackIds) return
         queueEdited = true
         _uiState.update { state ->
-            val target = index + delta
-            if (index !in state.queueTrackIds.indices || target !in state.queueTrackIds.indices) {
-                return@update state
-            }
-            val mutable = state.queueTrackIds.toMutableList()
-            val item = mutable.removeAt(index)
-            mutable.add(target, item)
-            state.copy(queueTrackIds = mutable)
+            // The player can advance or resolve a missing row during a gesture.
+            val ids = state.queueTrackIds
+            val from = ids.indexOf(fromId)
+            val to = ids.indexOf(toId)
+            if (from < 0 || to < 0 || state.currentTrackId == fromId || state.currentTrackId == toId) state
+            else state.copy(queueTrackIds = ids.toMutableList().apply { add(to, removeAt(from)) })
         }
     }
 
-    fun removeFromQueue(index: Int) {
+    fun removeFromQueue(id: String) {
         queueEdited = true
-        _uiState.update { state ->
-            if (index !in state.queueTrackIds.indices) return@update state
-            val mutable = state.queueTrackIds.toMutableList()
-            mutable.removeAt(index)
-            state.copy(queueTrackIds = mutable)
-        }
+        _uiState.update { it.copy(queueTrackIds = it.queueTrackIds - id) }
     }
 
     fun clearQueue() {
@@ -3064,8 +3073,21 @@ class SoundWaveViewModel(
         _uiState.update { it.copy(isNowPlayingOpen = false, activeSheet = ActiveModalSheet.NONE) }
     }
 
+    fun openTrackInfo(id: String) {
+        _uiState.update { state ->
+            if (id !in state.tracksById) state
+            else state.copy(activeSheet = ActiveModalSheet.TRACK_INFO, trackInfoId = id, feedCommentsId = null)
+        }
+    }
+
     fun openSheet(sheet: ActiveModalSheet) {
-        _uiState.update { it.copy(activeSheet = sheet, feedCommentsId = null) }
+        _uiState.update {
+            it.copy(
+                activeSheet = sheet,
+                feedCommentsId = null,
+                trackInfoId = it.currentTrackId.takeIf { sheet == ActiveModalSheet.TRACK_INFO },
+            )
+        }
         if (sheet == ActiveModalSheet.COMMENTS) {
             loadComments(_uiState.value.currentTrackId)
         }
@@ -3074,12 +3096,12 @@ class SoundWaveViewModel(
     // Opening a card's comments must not start audio, change the queue or target the mini player.
     fun openFeedComments(trackId: String) {
         if (trackId !in _uiState.value.tracksById) return
-        _uiState.update { it.copy(activeSheet = ActiveModalSheet.COMMENTS, feedCommentsId = trackId) }
+        _uiState.update { it.copy(activeSheet = ActiveModalSheet.COMMENTS, trackInfoId = null, feedCommentsId = trackId) }
         loadComments(trackId)
     }
 
     fun dismissSheet() {
-        _uiState.update { it.copy(activeSheet = ActiveModalSheet.NONE, feedCommentsId = null) }
+        _uiState.update { it.copy(activeSheet = ActiveModalSheet.NONE, trackInfoId = null, feedCommentsId = null) }
     }
 
     // Audio Lab DSP Controls

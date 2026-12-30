@@ -32,6 +32,7 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.unit.dp
@@ -140,6 +141,12 @@ class SoundWaveDeviceTest {
                     onOpenNowPlaying = vm::openNowPlaying,
                     onCloseNowPlaying = vm::closeNowPlaying,
                     onOpenSheet = vm::openSheet,
+                    onTrackInfo = vm::openTrackInfo,
+                    onMoveQueueItem = vm::moveQueueItem,
+                    onRemoveQueueItem = vm::removeFromQueue,
+                    onClearQueue = vm::clearQueue,
+                    onSaveTrack = vm::saveTrackAsPlaylist,
+                    onDeleteDownload = vm::deleteDownload,
                     onDismissSheet = vm::dismissSheet,
                     onEditCommentDraft = vm::editCommentDraft,
                     onPostComment = vm::postTimedComment,
@@ -897,6 +904,25 @@ class SoundWaveDeviceTest {
             assertEquals("t1", state.downloads.single().id)
             assertEquals("demo", state.accountName)
         }
+    }
+
+    @Test
+    fun dragQueueByHandleAndOpenCurrentTrackMenu() {
+        compose.runOnIdle {
+            model.playTrack("t1", listOf("t1", "t2", "t3", "t4"))
+            model.openSheet(ActiveModalSheet.QUEUE)
+        }
+        val title = state.tracksById.getValue("t2").title
+        compose.onNodeWithContentDescription("Перетащить или открыть действия для «$title»")
+            .performTouchInput { swipe(center, center + Offset(0f, height * 1.4f), durationMillis = 300) }
+        compose.runOnIdle {
+            assertEquals("t1", state.currentTrackId)
+            assertEquals(listOf("t3", "t2", "t4"), state.queueTrackIds)
+        }
+        compose.onAllNodesWithContentDescription("Меню трека").onLast().performClick()
+        compose.runOnIdle { assertEquals("t1", state.trackInfoId) }
+        compose.onNodeWithText("О треке").performScrollTo().performClick()
+        compose.onNodeWithText("Частота").assertExists()
     }
 
     @Test

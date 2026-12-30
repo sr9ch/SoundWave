@@ -85,6 +85,40 @@ class PlaybackAndCatalogTest {
     private fun model(repository: CatalogRepository) =
         SoundWaveViewModel(repository, player, ioDispatcher = dispatcher)
 
+    @Test fun moveQueueByIdentityPreservesCurrentTrackAndIgnoresStaleDrops() {
+        val vm = model(demo)
+        vm.playTrack("t1", listOf("t1", "t2", "t3", "t4"))
+        val before = vm.uiState.value
+        vm.moveQueueItem("t2", "t4")
+        assertEquals(listOf("t3", "t4", "t2"), vm.uiState.value.queueTrackIds)
+        vm.moveQueueItem("t2", "t3")
+        assertEquals(before.queueTrackIds, vm.uiState.value.queueTrackIds)
+        vm.removeFromQueue("t3")
+        vm.moveQueueItem("t3", "t4")
+        vm.moveQueueItem("t2", "missing")
+        vm.moveQueueItem("t1", "t2")
+        assertEquals(listOf("t2", "t4"), vm.uiState.value.queueTrackIds)
+        assertEquals("t1", vm.uiState.value.currentTrackId)
+        assertEquals(before.historyTrackIds, vm.uiState.value.historyTrackIds)
+        assertEquals(before.isPlaying, vm.uiState.value.isPlaying)
+    }
+
+    @Test fun menuAndCommentsTargetTheTappedRowWithoutStartingIt() {
+        val vm = model(demo)
+        vm.playTrack("t1", listOf("t1", "t2", "t3"))
+        vm.openTrackInfo("t3")
+        assertEquals("t3", vm.uiState.value.trackInfoId)
+        vm.openFeedComments("t3")
+        assertEquals("t3", vm.uiState.value.commentsTrackId)
+        assertEquals("t1", vm.uiState.value.currentTrackId)
+        assertEquals(listOf("t2", "t3"), vm.uiState.value.queueTrackIds)
+        vm.dismissSheet()
+        vm.openSheet(ActiveModalSheet.TRACK_INFO)
+        assertEquals("t1", vm.uiState.value.trackInfoId)
+        vm.dismissSheet()
+        assertNull(vm.uiState.value.trackInfoId)
+    }
+
     @Test fun discoverUsesOrderedPlayableHomeTracksAndNeverBorrowsAnotherFeed() {
         val state = model(demo).uiState.value
         val home = state.homeFeed.copy(

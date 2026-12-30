@@ -614,4 +614,10 @@
     <string name="preview_builds_hint">Получать превью билды с GitHub раньше стабильного релиза</string>
     <string name="preview_update_available">Доступен превью билд</string>
     <string name="preview_version_size">SoundWave %1$s · Превью билд · %2$.1f МБ</string>
+    <string name="next_up">Далее</string>
+    <string name="queue_handle">Перетащить или открыть действия для «%1$s»</string>
+    <string name="artist_profile_action">Профиль артиста</string>
+    <string name="view_comments">Комментарии</string>
+    <string name="repost_soundcloud">Репост в SoundCloud</string>
+    <string name="share_label">Поделиться</string>
 </resources>

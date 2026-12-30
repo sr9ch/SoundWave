@@ -285,7 +285,7 @@
     <string name="move_up">Move up</string>
     <string name="move_down">Move down</string>
     <string name="remove_queue">Remove from queue</string>
-    <string name="now_playing">Now playing</string>
+    <string name="now_playing">Now Playing</string>
     <string name="comments_of">Comments · %1$d of %2$d</string>
     <string name="comments_count">Comments · %1$d</string>
     <string name="comments_failed">Could not load. Retry</string>
@@ -301,7 +301,7 @@
     <!-- Track information and backup -->
     <string name="offline_size">%1$.1f MB · available offline</string>
     <string name="offline">Available offline</string>
-    <string name="about_track">About track</string>
+    <string name="about_track">Behind this track</string>
     <string name="add_playlist">Add to playlist</string>
     <string name="share_track">Share track</string>
     <string name="downloading">Downloading…</string>
@@ -601,4 +601,10 @@
     <string name="preview_builds_hint">Receive preview builds from GitHub before stable releases</string>
     <string name="preview_update_available">Preview build available</string>
     <string name="preview_version_size">SoundWave %1$s · Preview build · %2$.1f MB</string>
+    <string name="next_up">Next up</string>
+    <string name="queue_handle">Drag or open actions for %1$s</string>
+    <string name="artist_profile_action">Go to artist profile</string>
+    <string name="view_comments">View comments</string>
+    <string name="repost_soundcloud">Repost on SoundCloud</string>
+    <string name="share_label">Share</string>
 </resources>

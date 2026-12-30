@@ -1,5 +1,7 @@
 package dev.soundwave.app.ui.screens
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -36,7 +38,8 @@ import dev.soundwave.app.R
 import dev.soundwave.app.domain.*
 import dev.soundwave.app.ui.components.AccountAvatar
 import dev.soundwave.app.ui.components.ArtworkTile
-import dev.soundwave.app.ui.components.TrackRow
+import dev.soundwave.app.ui.components.CompactTrack
+import dev.soundwave.app.ui.components.TrackOptions
 import dev.soundwave.app.ui.displayArtist
 import dev.soundwave.app.ui.displaySubtitle
 import dev.soundwave.app.ui.displayTitle
@@ -51,8 +54,7 @@ fun HomeScreen(
     contentPadding: PaddingValues,
     onPlayTrack: (String, List<String>?) -> Unit,
     onPlayPlaylist: (String) -> Unit,
-    onToggleLike: (String) -> Unit,
-    onQueueNext: (String) -> Unit,
+    onTrackInfo: (String) -> Unit,
     onOpenAudioLab: () -> Unit,
     onOpenProfile: () -> Unit,
     onOpenQueue: () -> Unit,
@@ -77,7 +79,8 @@ fun HomeScreen(
     val tracks = remember(chartIds, state.tracksById) {
         chartIds.distinct().mapNotNull(state.tracksById::get)
     }
-    val ids = remember(tracks) { tracks.filter { it.isAvailable && !it.isPreview }.map(Track::id) }
+    val dark = LocalSoundWaveColors.current.dark
+    val selectedGenre = chart?.genre ?: home.selectedGenre
     val today = rememberHomeDate()
     val day = today.toEpochDay()
     val mix = remember(signedIn, pickIds, home.trendingTrackIds, state.tracksById, day) {
@@ -152,7 +155,7 @@ fun HomeScreen(
             for (section in shelves) {
                 item("section:${section.urn}") {
                     if (section.layout != HomeLayout.TRENDING) {
-                        HomeShelf(section, state, onPlayTrack, onOpenPlaylist, onToggleLike, onQueueNext)
+                        HomeShelf(section, state, onPlayTrack, onOpenPlaylist, onTrackInfo)
                         return@item
                     }
                     HomeTitle(if (home.chartGenres.isEmpty()) stringResource(R.string.trending) else stringResource(R.string.trending_by_genre))
@@ -161,8 +164,8 @@ fun HomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         items(chartFilters) { genre ->
-                            val selected = (chart?.genre ?: home.selectedGenre) == genre
-                            val tint = if (selected) AccentStrong else TextSecondary
+                            val selected = selectedGenre == genre
+                            val tint = if (selected) genreColor(genre?.slug, AccentStrong, dark) else TextSecondary
                             Box(
                                 Modifier.heightIn(min = 48.dp).selectable(selected) {
                                     if (!selected) onChartGenre(genre.takeUnless { it == home.selectedGenre })
@@ -178,31 +181,22 @@ fun HomeScreen(
                             }
                         }
                     }
-                    if (chart != null && chart.trackIds == null) {
-                        LinearProgressIndicator(Modifier.fillMaxWidth())
-                        Spacer(Modifier.height(160.dp))
-                    } else if (tracks.isEmpty()) {
-                        TextButton(onClick = { if (chart == null) onRefresh() else onChartGenre(chart.genre) }) {
-                            Text(stringResource(R.string.chart_unavailable))
-                        }
-                    }
-                    if (signedIn && tracks.isNotEmpty()) {
-                        key(chart?.genre) {
-                            TrackWall(tracks, state, onPlayTrack, onToggleLike, onQueueNext)
-                        }
-                    }
-                }
-            }
-            if (showGuestChart) {
-                items(tracks, key = { "trend-${it.id}" }, contentType = { "track" }) { track ->
-                    TrackRow(
-                        track = track,
-                        isCurrentTrack = state.currentTrackId == track.id,
-                        isPlaying = state.isPlaying && state.currentTrackId == track.id,
-                        onClick = { onPlayTrack(track.id, ids) },
-                        onToggleLike = { onToggleLike(track.id) },
-                        onQueueNext = { onQueueNext(track.id) },
+                    val glow by animateColorAsState(
+                        genreColor(selectedGenre?.slug, AccentStrong, dark), tween(360), label = "chart glow",
                     )
+                    Box(Modifier.fillMaxWidth().genreGlow(glow, dark)) {
+                        when {
+                            chart != null && chart.trackIds == null -> {
+                                Box(Modifier.fillMaxWidth().height(198.dp), contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator(Modifier.size(28.dp), color = glow, strokeWidth = 2.dp)
+                                }
+                            }
+                            tracks.isEmpty() -> TextButton(
+                                onClick = { if (chart == null) onRefresh() else onChartGenre(chart.genre) },
+                            ) { Text(stringResource(R.string.chart_unavailable)) }
+                            else -> key(selectedGenre) { TrackWall(tracks, state, onPlayTrack, onTrackInfo) }
+                        }
+                    }
                 }
             }
         }
@@ -236,21 +230,18 @@ private fun TrackWall(
     tracks: List<Track>,
     state: SoundWaveUiState,
     play: (String, List<String>?) -> Unit,
-    like: (String) -> Unit,
-    queueNext: (String) -> Unit,
+    info: (String) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val queue = remember(tracks) { tracks.map { it.id } }
-    LazyRow {
-        items(tracks.chunked(3)) { column ->
-            Column(Modifier.fillParentMaxWidth(if (tracks.size <= 3) 1f else .94f)) {
-                for (track in column) TrackRow(
-                    track = track,
-                    isCurrentTrack = state.currentTrackId == track.id,
-                    isPlaying = state.isPlaying && state.currentTrackId == track.id,
-                    onClick = { play(track.id, queue) },
-                    onToggleLike = { like(track.id) },
-                    onQueueNext = { queueNext(track.id) },
-                )
+    val columns = remember(tracks) { tracks.chunked(3) }
+    LazyRow(modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+        items(columns) { column ->
+            Column(Modifier.fillParentMaxWidth(if (tracks.size <= 3) 1f else .81f)) {
+                for (track in column) CompactTrack(
+                    track, state.startedTrack?.id == track.id, state.isPlaying, { play(track.id, queue) },
+                ) { TrackOptions { info(track.id) } }
             }
         }
     }
@@ -262,13 +253,15 @@ private fun HomeShelf(
     state: SoundWaveUiState,
     play: (String, List<String>?) -> Unit,
     openPlaylist: (String) -> Unit,
-    like: (String) -> Unit,
-    queueNext: (String) -> Unit,
+    info: (String) -> Unit,
 ) {
     val layout = section.layout
     if (layout != HomeLayout.SHORTCUTS && section.title.isNotBlank()) HomeTitle(localTitle(section.title))
     if (layout == HomeLayout.TRACKS && section.cards.all { it is HomeCard.Song }) {
-        TrackWall(section.trackIds.mapNotNull(state.tracksById::get), state, play, like, queueNext)
+        TrackWall(
+            section.trackIds.mapNotNull(state.tracksById::get), state, play, info,
+            Modifier.genreGlow(Color(0xFFBB88FF), LocalSoundWaveColors.current.dark),
+        )
         return
     }
     val playlists = state.homeFeed.recommendedPlaylists
