@@ -85,6 +85,24 @@ class PlaybackAndCatalogTest {
     private fun model(repository: CatalogRepository) =
         SoundWaveViewModel(repository, player, ioDispatcher = dispatcher)
 
+    @Test fun queueActionsCannotMixClipsWithFullTracksThatWouldBeSilentlySkipped() {
+        val vm = model(object : CatalogRepository by demo {
+            override suspend fun getAllTracks() = demo.getAllTracks().map { it.copy(isPreview = it.id == "t2") }
+            override suspend fun getRelatedTracks(trackId: String) = emptyList<Track>()
+            override suspend fun getPreviewUrl(trackId: String) = "clip-$trackId"
+            override suspend fun getStreamUrl(trackId: String) = "full-$trackId"
+        })
+        vm.playTrack("t1", listOf("t3"))
+        vm.addToQueueNext("t2")
+        assertEquals(listOf("t3"), vm.uiState.value.queueTrackIds)
+        vm.playTrack("t2", emptyList())
+        vm.addToQueueLast("t3")
+        assertTrue(vm.uiState.value.queueTrackIds.isEmpty())
+        vm.skipPrevious()
+        assertEquals("t1", vm.uiState.value.currentTrackId)
+        assertTrue(vm.uiState.value.queueTrackIds.isEmpty())
+    }
+
     @Test fun moveQueueByIdentityPreservesCurrentTrackAndIgnoresStaleDrops() {
         val vm = model(demo)
         vm.playTrack("t1", listOf("t1", "t2", "t3", "t4"))

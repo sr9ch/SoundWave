@@ -49,6 +49,91 @@ class SoundWaveViewModelTest {
     }
 
     @Test
+    fun explicitReplayCanBeMovedAndRemovedWithoutInterruptingThePlayer() {
+        val vm = SoundWaveViewModel(DemoCatalogRepository(), ioDispatcher = dispatcher)
+        vm.playTrack("t1", listOf("t2", "t3"))
+        vm.addToQueueNext("t1")
+        val before = vm.uiState.value
+        vm.moveQueueItem("t1", "t3")
+        assertEquals(listOf("t2", "t3", "t1"), vm.uiState.value.queueTrackIds)
+        vm.moveQueueItem("t2", "t1")
+        assertEquals(listOf("t3", "t1", "t2"), vm.uiState.value.queueTrackIds)
+        vm.removeFromQueue("t1")
+        assertEquals(before.copy(queueTrackIds = listOf("t3", "t2")), vm.uiState.value)
+    }
+
+    @Test
+    fun openingAnOrdinaryMenuClearsFollowingActions() {
+        val vm = SoundWaveViewModel(DemoCatalogRepository(), ioDispatcher = dispatcher)
+        vm.openTrackInfo("t2", fromFollowing = true)
+        vm.openTrackInfo("t3")
+        assertEquals("t3", vm.uiState.value.trackInfoId)
+        assertFalse(vm.uiState.value.showFeedFilters)
+    }
+
+    @Test
+    fun lateStationCannotReplaceANewerStationTrackOrAccount() = runBlocking {
+        val demo = DemoCatalogRepository()
+        val tracks = demo.getAllTracks()
+        for (replacement in listOf("station", "track", "logout")) {
+            val pending = CompletableDeferred<List<Track>>()
+            val vm = SoundWaveViewModel(object : CatalogRepository by demo {
+                override suspend fun getStreamUrl(trackId: String) = "memory://$trackId"
+                override suspend fun getRelatedTracks(trackId: String) = when (trackId) {
+                    "t4" -> pending.await()
+                    "t5" -> tracks.take(2)
+                    else -> emptyList()
+                }
+                override suspend fun logout() = Unit
+            }, ioDispatcher = dispatcher)
+            vm.startStation("t4")
+            when (replacement) {
+                "station" -> vm.startStation("t5")
+                "track" -> vm.playTrack("t1", listOf("t2"))
+                "logout" -> vm.logout()
+            }
+            val before = vm.uiState.value
+            pending.complete(tracks.take(2))
+            assertEquals(replacement, before.currentTrackId, vm.uiState.value.currentTrackId)
+            assertEquals(replacement, before.queueTrackIds, vm.uiState.value.queueTrackIds)
+        }
+    }
+
+    @Test
+    fun manualStationWinsEvenIfAutoplayFillsTheQueueFirst() = runBlocking {
+        val demo = DemoCatalogRepository()
+        val tracks = demo.getAllTracks()
+        val radio = CompletableDeferred<List<Track>>()
+        val station = CompletableDeferred<List<Track>>()
+        val vm = SoundWaveViewModel(object : CatalogRepository by demo {
+            override suspend fun getStreamUrl(trackId: String) = "memory://$trackId"
+            override suspend fun getRelatedTracks(trackId: String) =
+                if (trackId == "t1") radio.await() else station.await()
+        }, ioDispatcher = dispatcher)
+        vm.playTrack("t1", listOf("t2"))
+        vm.startStation("t4")
+        radio.complete(tracks.takeLast(2))
+        station.complete(tracks.take(2))
+        assertEquals("t4", vm.uiState.value.currentTrackId)
+        assertEquals(tracks.take(2).map { it.id }, vm.uiState.value.queueTrackIds)
+    }
+
+    @Test
+    fun clearingAnAlreadyEmptyQueueInvalidatesPendingStation() = runBlocking {
+        val demo = DemoCatalogRepository()
+        val station = CompletableDeferred<List<Track>>()
+        val vm = SoundWaveViewModel(object : CatalogRepository by demo {
+            override suspend fun getRelatedTracks(trackId: String) = station.await()
+        }, ioDispatcher = dispatcher)
+        vm.playTrack("t1", emptyList())
+        vm.startStation("t4")
+        vm.clearQueue()
+        station.complete(demo.getAllTracks().take(2))
+        assertEquals("t1", vm.uiState.value.currentTrackId)
+        assertTrue(vm.uiState.value.queueTrackIds.isEmpty())
+    }
+
+    @Test
     fun initialCatalogAndPlayerLoaded() {
         val vm = SoundWaveViewModel(DemoCatalogRepository(), ioDispatcher = dispatcher)
         val state = runBlocking {

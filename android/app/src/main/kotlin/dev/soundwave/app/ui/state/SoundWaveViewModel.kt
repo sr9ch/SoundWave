@@ -1939,8 +1939,7 @@ class SoundWaveViewModel(
             }
             currentCoroutineContext().ensureActive()
             val state = _uiState.value
-            if (epoch != accountEpoch || state.queueTrackIds != before.queueTrackIds ||
-                state.currentTrackId != before.currentTrackId || unavailable(seed)) return@launch
+            if (epoch != accountEpoch || state.currentTrackId != before.currentTrackId || unavailable(seed)) return@launch
             val candidates = related.filter { it.id != seed && it.isAvailable && !it.isPreview }.distinctBy { it.id }
             val tracks = state.mergeTracks(candidates)
             val queue = tracks.playableQueue(candidates.map { it.id }, seed)
@@ -2671,7 +2670,9 @@ class SoundWaveViewModel(
                 it.copy(
                     currentTrackId = previousId,
                     historyTrackIds = poppedHistory,
-                    queueTrackIds = (listOfNotNull(it.currentTrackId) + it.queueTrackIds).distinct(),
+                    queueTrackIds = it.tracksById.playableQueue(
+                        (listOfNotNull(it.currentTrackId) + it.queueTrackIds).distinct(), previousId, allowReplay = true,
+                    ),
                     positionMs = 0L,
                     isPlaying = true,
                 )
@@ -2886,13 +2887,21 @@ class SoundWaveViewModel(
         }
     }
 
+    // Explicit edits supersede pending playback requests. Background radio fills do not.
+    private fun beginQueueEdit() {
+        playlistPlaybackJob?.cancel()
+        queueEdited = true
+    }
+
     fun addToQueueNext(trackId: String) = enqueue(trackId, first = true)
 
     fun addToQueueLast(trackId: String) = enqueue(trackId, first = false)
 
     private fun enqueue(trackId: String, first: Boolean) {
         if (unavailable(trackId)) return
-        queueEdited = true
+        val snapshot = _uiState.value
+        if (snapshot.currentTrack?.isPreview == true || snapshot.tracksById[trackId]?.isPreview == true) return
+        beginQueueEdit()
         _uiState.update { state ->
             val track = state.tracksById[trackId] ?: return@update state
             val cleaned = state.queueTrackIds.filterNot { it == trackId }
@@ -2910,24 +2919,25 @@ class SoundWaveViewModel(
     fun moveQueueItem(fromId: String, toId: String) {
         val snapshot = _uiState.value
         if (fromId == toId || fromId !in snapshot.queueTrackIds || toId !in snapshot.queueTrackIds) return
-        queueEdited = true
+        beginQueueEdit()
         _uiState.update { state ->
             // The player can advance or resolve a missing row during a gesture.
             val ids = state.queueTrackIds
             val from = ids.indexOf(fromId)
             val to = ids.indexOf(toId)
-            if (from < 0 || to < 0 || state.currentTrackId == fromId || state.currentTrackId == toId) state
+            if (from < 0 || to < 0) state
             else state.copy(queueTrackIds = ids.toMutableList().apply { add(to, removeAt(from)) })
         }
     }
 
     fun removeFromQueue(id: String) {
-        queueEdited = true
+        if (id !in _uiState.value.queueTrackIds) return
+        beginQueueEdit()
         _uiState.update { it.copy(queueTrackIds = it.queueTrackIds - id) }
     }
 
     fun clearQueue() {
-        queueEdited = true
+        beginQueueEdit()
         cancelRadio()
         prefetchJob?.cancel()
         _uiState.update { it.copy(queueTrackIds = emptyList(), snackbarMessage = UiMessage(R.string.notice_queue_cleared)) }
@@ -3129,7 +3139,7 @@ class SoundWaveViewModel(
         _uiState.update { it.withoutSheet().copy(isNowPlayingOpen = false) }
     }
 
-    fun openTrackInfo(id: String, fromFollowing: Boolean = false) {
+    fun openTrackInfo(id: String, fromFollowing: Boolean) {
         _uiState.update { state ->
             if (id !in state.tracksById) state
             else state.copy(
@@ -3139,12 +3149,7 @@ class SoundWaveViewModel(
         }
     }
 
-    fun openTrackInfo(id: String) {
-        _uiState.update { state ->
-            if (id !in state.tracksById) state
-            else state.copy(activeSheet = ActiveModalSheet.TRACK_INFO, trackInfoId = id, feedCommentsId = null)
-        }
-    }
+    fun openTrackInfo(id: String) = openTrackInfo(id, fromFollowing = false)
 
     fun openSheet(sheet: ActiveModalSheet) {
         _uiState.update {

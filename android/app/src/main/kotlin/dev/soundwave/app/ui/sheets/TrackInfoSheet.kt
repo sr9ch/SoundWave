@@ -30,12 +30,12 @@ import dev.soundwave.app.R
 import dev.soundwave.app.domain.*
 import dev.soundwave.app.ui.components.CreatePlaylistDialog
 import dev.soundwave.app.ui.displayTitle
+import dev.soundwave.app.ui.soundCloudTrackUri
 import dev.soundwave.app.ui.theme.*
 import dev.soundwave.app.ui.timeAgo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.net.URI
 
 internal data class TrackActions(
     val link: String?,
@@ -50,10 +50,8 @@ internal data class TrackActions(
 internal fun trackActions(track: Track, signedIn: Boolean): TrackActions {
     val remote = (track.id.toULongOrNull() ?: 0uL) > 0uL
     val link = track.permalinkUrl?.takeIf { raw ->
-        val uri = runCatching { URI(raw) }.getOrNull() ?: return@takeIf false
-        uri.scheme == "https" && uri.host in setOf("soundcloud.com", "www.soundcloud.com", "m.soundcloud.com") &&
-            uri.userInfo == null && (uri.port == -1 || uri.port == 443) &&
-            uri.rawPath.split('/').count { it.isNotBlank() } == 2 && uri.rawQuery == null && uri.rawFragment == null
+        val uri = soundCloudTrackUri(raw) ?: return@takeIf false
+        uri.path.removeSuffix("/").count { it == '/' } == 2 && uri.rawQuery == null && uri.rawFragment == null
     }
     return TrackActions(
         link = link,
@@ -72,6 +70,7 @@ private enum class TrackPopup { PLAYLIST, CREATE, OFFLINE, FILTER, REPORT }
 @Composable
 internal fun TrackInfoSheet(
     track: Track,
+    previewQueue: Boolean = false,
     signedIn: Boolean,
     accountName: String?,
     avatarUrl: String?,
@@ -118,7 +117,7 @@ internal fun TrackInfoSheet(
                     clickLabel = stringResource(if (track.isLiked) R.string.unlike else R.string.like),
                     onClick = onLike,
                 )
-                if (track.isAvailable && !track.isPreview) {
+                if (!previewQueue && track.isAvailable && !track.isPreview) {
                     MenuAction(stringResource(R.string.play_next), ImageVector.vectorResource(R.drawable.ic_play_next)) {
                         onQueueNext(); onDismiss()
                     }

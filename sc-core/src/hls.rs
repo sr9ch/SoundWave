@@ -138,7 +138,10 @@ pub async fn download(http: &reqwest::Client, master_url: &str, dest: &Path) -> 
                 plans.last().map(|plan| &plan.segment),
             )?,
             key: current_key.clone(),
-            sequence: media.media_sequence.saturating_add(index as u64),
+            sequence: media
+                .media_sequence
+                .checked_add(index as u64)
+                .ok_or_else(|| ScError::Hls("media sequence overflow".into()))?,
         });
     }
 
@@ -276,6 +279,8 @@ async fn fetch_bytes(
                                 "server did not return requested byte range".into(),
                             ));
                         }
+                    } else if ok_resp.status() != StatusCode::OK {
+                        return Err(ScError::Hls("expected a complete HLS resource".into()));
                     }
                     let oversized = || ScError::Hls("HLS resource exceeds size limit".into());
                     if ok_resp.content_length().is_some_and(|n| n > limit as u64) {
@@ -361,6 +366,34 @@ fn decrypt_in_place(key: &[u8], iv: &[u8], mut buffer: Vec<u8>) -> Result<Vec<u8
 mod tests {
     use super::*;
     use aes::cipher::BlockEncryptMut;
+
+    #[tokio::test]
+    async fn overflowing_media_sequence_fails_before_writing_segments() {
+        let (http, base) = crate::test_http::serve(1, |_| {
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:18446744073709551615\n#EXTINF:1,\na\n#EXTINF:1,\nb\n#EXT-X-ENDLIST\n"
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("audio");
+        assert!(matches!(
+            download(&http, base.as_str(), &output).await,
+            Err(ScError::Hls(message)) if message == "media sequence overflow"
+        ));
+        assert!(!output.exists());
+    }
+
+    #[tokio::test]
+    async fn whole_resources_reject_partial_or_unresolved_redirect_bodies() {
+        for response in [
+            "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-2/9\r\nConnection: close\r\n\r\nabc",
+            "HTTP/1.1 302 Found\r\nConnection: close\r\n\r\nredirect",
+        ] {
+            let (http, base) = crate::test_http::serve(1, move |_| response);
+            assert!(matches!(
+                fetch_bytes(&http, base.as_str(), None, MAX_SEGMENT).await,
+                Err(ScError::Hls(_))
+            ));
+        }
+    }
 
     #[tokio::test]
     async fn follows_redirects_and_joins_explicit_and_implicit_ranges_in_order() {

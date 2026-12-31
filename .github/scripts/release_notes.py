@@ -9,8 +9,8 @@ code = re.compile(r'versionCode = .*?getOrElse\(([1-9]\d*)\)')
 current = code.search(gradle)
 if not version or not current:
     raise SystemExit("Missing Android versionName or versionCode")
-if len(sys.argv) > 2:
-    previous = code.search(Path(sys.argv[2]).read_text(encoding="utf-8"))
+for source in sys.argv[2:]:
+    previous = code.search(Path(source).read_text(encoding="utf-8"))
     if not previous or int(current[1]) <= int(previous[1]):
         raise SystemExit("Increase versionCode above the previous release, including previews")
 name = version[1]

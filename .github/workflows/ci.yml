@@ -35,6 +35,7 @@ jobs:
         run: |
           python3 .github/scripts/check_strings.py
           python3 .github/scripts/release_notes.py
+          python3 .github/scripts/test_release_notes.py
       - uses: actions/setup-java@v4
         with:
           distribution: temurin

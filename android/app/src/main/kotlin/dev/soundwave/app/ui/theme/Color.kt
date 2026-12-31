@@ -9,6 +9,10 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import dev.soundwave.app.ui.state.AccentColor
 
+// White text must stay legible even when the cover beneath it is entirely white.
+internal val ArtworkScrim = Color.Black.copy(alpha = .60f)
+internal val ArtworkSecondary = Color.White.copy(alpha = .90f)
+
 private val DarkSurface = Color(0xFF121212)
 private val LightSurface = Color(0xFFFAFAFA)
 private val DarkElevated = Color(0xFF202020)

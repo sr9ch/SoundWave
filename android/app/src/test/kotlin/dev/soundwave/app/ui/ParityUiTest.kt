@@ -1,6 +1,7 @@
 package dev.soundwave.app.ui
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
 import dev.soundwave.app.data.DemoCatalogRepository
 import dev.soundwave.app.domain.TrackRestriction
@@ -8,6 +9,8 @@ import dev.soundwave.app.ui.screens.genreColor
 import dev.soundwave.app.ui.sheets.nearestQueueRow
 import dev.soundwave.app.ui.sheets.trackActions
 import dev.soundwave.app.ui.state.SoundWaveUiState
+import dev.soundwave.app.ui.theme.ArtworkScrim
+import dev.soundwave.app.ui.theme.ArtworkSecondary
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -15,6 +18,14 @@ import org.junit.Test
 class ParityUiTest {
     private val track = runBlocking { DemoCatalogRepository().getAllTracks().first() }
         .copy(id = "42", artistId = "77", localPath = null, permalinkUrl = "https://soundcloud.com/artist/song")
+
+    @Test fun artworkLabelsRemainReadableEvenOnAWhiteCover() {
+        val background = ArtworkScrim.compositeOver(Color.White)
+        for (ink in listOf(Color.White, ArtworkSecondary)) {
+            val contrast = (ink.compositeOver(background).luminance() + .05f) / (background.luminance() + .05f)
+            assertTrue("$ink contrast $contrast", contrast >= 4.5f)
+        }
+    }
 
     @Test fun suggestedTrackHasNoPlaybackBadgeUntilStarted() {
         val suggested = SoundWaveUiState(currentTrackId = track.id, tracksById = mapOf(track.id to track))

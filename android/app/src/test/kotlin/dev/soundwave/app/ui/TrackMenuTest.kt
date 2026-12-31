@@ -15,6 +15,17 @@ class TrackMenuTest {
         permalinkUrl = "https://soundcloud.com/artist/song",
     )
 
+    @Test fun sharingRejectsAmbiguousPortsAndDisguisedPrivatePaths() {
+        for (link in listOf("https://soundcloud.com:/a/b", "https://soundcloud.com:0443/a/b",
+            "https://soundcloud.com/a/b%2Fs-private", "https://soundcloud.com/a/%2e%2e",
+            "https://soundcloud.com/a//b", "https://soundcloud.com/a/b%0a", "javascript:alert(1)")) {
+            assertNull(link, trackActions(track.copy(permalinkUrl = link), true).link)
+        }
+        for (link in listOf("https://soundcloud.com:443/a/b", "https://m.soundcloud.com/a/песня")) {
+            assertEquals(link, trackActions(track.copy(permalinkUrl = link), true).link)
+        }
+    }
+
     @Test fun sharingUsesOnlyPublicTrackLinks() {
         val guest = trackActions(track, false)
         assertEquals(track.permalinkUrl, guest.link)

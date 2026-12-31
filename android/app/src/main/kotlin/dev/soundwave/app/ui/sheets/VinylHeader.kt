@@ -33,6 +33,8 @@ import dev.soundwave.app.ui.components.ArtworkTile
 import dev.soundwave.app.ui.components.AvatarImage
 import dev.soundwave.app.ui.displayArtist
 import dev.soundwave.app.ui.displayTitle
+import dev.soundwave.app.ui.theme.ArtworkScrim
+import dev.soundwave.app.ui.theme.ArtworkSecondary
 
 @Composable
 internal fun VinylHeader(track: Track, likedBy: String?, avatarUrl: String?, onDismiss: () -> Unit) {
@@ -47,9 +49,7 @@ internal fun VinylHeader(track: Track, likedBy: String?, avatarUrl: String?, onD
                 listOf(track.artworkPalette.primary, track.artworkPalette.secondary),
             )))
         }
-        Box(Modifier.matchParentSize().background(Brush.horizontalGradient(listOf(
-            Color.Black.copy(alpha = .37f), Color.Black.copy(alpha = .61f),
-        ))))
+        Box(Modifier.matchParentSize().background(ArtworkScrim))
         Box(Modifier.align(Alignment.TopCenter).padding(top = 8.dp).size(32.dp, 4.dp)
             .background(Color.White.copy(alpha = .6f), CircleShape))
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -79,7 +79,7 @@ internal fun VinylHeader(track: Track, likedBy: String?, avatarUrl: String?, onD
                     Text(track.displayTitle(), style = MaterialTheme.typography.titleMedium, color = Color.White,
                         fontSize = 16.sp, letterSpacing = .25.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(track.displayArtist(), style = MaterialTheme.typography.bodyMedium,
-                        color = Color.White.copy(alpha = .78f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        color = ArtworkSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
             if (likedBy != null) {

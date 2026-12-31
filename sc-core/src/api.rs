@@ -118,6 +118,7 @@ pub struct SoundCloud {
 impl SoundCloud {
     pub fn new() -> Result<Self> {
         let http = reqwest::Client::builder()
+            .https_only(true)
             .user_agent(USER_AGENT)
             .gzip(true)
             .brotli(true)
@@ -1119,6 +1120,43 @@ mod tests {
         assert!(sc.set_playlist_tracks(8, &[2, 3, 2]).await.is_ok());
         let sc = playlist_write_fixture(ACK, Some(SAVED)).await;
         assert!(sc.set_playlist_tracks(8, &[2, 3]).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn media_resolution_skips_non_https_targets() {
+        let (http, base) = crate::test_http::serve(4, |request| {
+            if request.starts_with("GET /file?") {
+                "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"url\":\"file:///track.mp3\"}"
+            } else if request.starts_with("GET /http?") {
+                "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"url\":\"http://cdn.example/track\"}"
+            } else if request.starts_with("GET /port?") {
+                "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"url\":\"https://cdn.example:8080/track\"}"
+            } else {
+                "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"url\":\"https://cdn.example/track?sig=test\"}"
+            }
+        });
+        let ids = Arc::new(ClientIdSource::new(http.clone()));
+        let sc = SoundCloud::with_transport(http, ids, base);
+        sc.seed_client_id("fixture").await;
+        let track: Track = serde_json::from_str(
+            r#"{"id":8,"streamable":true,"media":{"transcodings":[
+                {"url":"/file"},{"url":"/http"},{"url":"/port"},{"url":"/valid"}]}}"#,
+        )
+        .unwrap();
+        let stream = sc.stream_info(&track, StreamKind::Playback).await.unwrap();
+        assert_eq!(stream.url, "https://cdn.example/track?sig=test");
+    }
+
+    #[tokio::test]
+    async fn production_transport_rejects_cleartext_before_connecting() {
+        let sc = SoundCloud::new().unwrap();
+        let err = sc
+            .http()
+            .get("http://127.0.0.1:0/")
+            .send()
+            .await
+            .unwrap_err();
+        assert!(err.is_builder());
     }
 
     #[test]

@@ -35,13 +35,14 @@ jobs:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           args=("$TAG")
-          # A preview can be tagged on a branch outside the first-parent history.
-          previous=$(git tag --sort=-creatordate --list 'v[0-9]*' |
-            awk -v tag="$TAG" 'seen && !printed {print; printed=1} $0 == tag {seen=1}')
-          if [[ -n "$previous" ]]; then
-            git show "$previous:android/app/build.gradle.kts" > "$RUNNER_TEMP/previous.gradle.kts"
-            args+=("$RUNNER_TEMP/previous.gradle.kts")
-          fi
+          # Lightweight tags use the commit date, not the publication date.
+          git tag --list 'v[0-9]*' > "$RUNNER_TEMP/versions"
+          while IFS= read -r previous; do
+            [[ "$previous" == "$TAG" ]] && continue
+            source_file="$RUNNER_TEMP/version-${#args[@]}.gradle.kts"
+            git show "refs/tags/$previous:android/app/build.gradle.kts" > "$source_file"
+            args+=("$source_file")
+          done < "$RUNNER_TEMP/versions"
           python3 .github/scripts/release_notes.py "${args[@]}" > "$RUNNER_TEMP/notes.md"
           python3 .github/scripts/check_strings.py
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
@@ -85,6 +86,7 @@ jobs:
       - name: Run Android tests and build release APK and AAB
         working-directory: android
         env:
+          TAG: ${{ steps.meta.outputs.tag }}
           SOUNDWAVE_KEYSTORE_PATH: ${{ runner.temp }}/release.keystore
           SOUNDWAVE_KEYSTORE_PASSWORD: ${{ secrets.SOUNDWAVE_KEYSTORE_PASSWORD }}
           SOUNDWAVE_KEY_ALIAS: ${{ secrets.SOUNDWAVE_KEY_ALIAS }}
@@ -92,8 +94,8 @@ jobs:
         run: |
           ./gradlew testDebugUnitTest lintDebug assembleRelease bundleRelease --no-daemon
           mkdir -p ../dist
-          cp app/build/outputs/apk/release/app-release.apk "../dist/SoundWave-${{ steps.meta.outputs.tag }}.apk"
-          cp app/build/outputs/bundle/release/app-release.aab "../dist/SoundWave-${{ steps.meta.outputs.tag }}.aab"
+          cp app/build/outputs/apk/release/app-release.apk "../dist/SoundWave-$TAG.apk"
+          cp app/build/outputs/bundle/release/app-release.aab "../dist/SoundWave-$TAG.aab"
 
       - name: Package release assets and checksums
         shell: bash

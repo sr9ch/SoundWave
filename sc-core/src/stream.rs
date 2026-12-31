@@ -81,7 +81,16 @@ pub async fn resolve(sc: &SoundCloud, track: &Track, kind: StreamKind) -> Result
                 let Some(url) = value.get("url").and_then(|v| v.as_str()) else {
                     continue;
                 };
-                if url.trim().is_empty() {
+                // Media3 also supports local schemes. Only forward an HTTPS media URL,
+                // preserving the original signed query rather than re-serializing it.
+                let Ok(target) = url::Url::parse(url) else {
+                    continue;
+                };
+                if target.scheme() != "https"
+                    || target.port().is_some()
+                    || !target.username().is_empty()
+                    || target.password().is_some()
+                {
                     continue;
                 }
                 return Ok(StreamInfo {

@@ -380,7 +380,7 @@ private fun DailyMix(onPlay: () -> Unit) {
             painterResource(R.drawable.daily_mix), null, Modifier.matchParentSize(),
             contentScale = ContentScale.Crop,
         )
-        Box(Modifier.matchParentSize().background(Brush.horizontalGradient(listOf(Color.Black.copy(.53f), Color.Transparent))))
+        Box(Modifier.matchParentSize().background(ArtworkScrim))
         Column(Modifier.padding(20.dp)) {
             Text("SoundWave", style = MaterialTheme.typography.labelMedium, color = Color.White)
             Text(stringResource(R.string.daily_mix), color = Color.White, fontSize = 34.sp, lineHeight = 32.sp, fontWeight = FontWeight.Black, letterSpacing = (-1.5).sp)

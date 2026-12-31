@@ -292,7 +292,6 @@ private fun SoundWaveHost(
             onOpenNowPlaying = viewModel::openNowPlaying,
             onCloseNowPlaying = viewModel::closeNowPlaying,
             onOpenSheet = viewModel::openSheet,
-            onTrackInfo = viewModel::openTrackInfo,
             onDismissSheet = viewModel::dismissSheet,
             onToggleEq = viewModel::toggleEqEnabled,
             onSelectEqPreset = viewModel::selectEqPreset,
@@ -408,7 +407,7 @@ fun SoundWaveContent(
     onOpenNowPlaying: () -> Unit = {},
     onCloseNowPlaying: () -> Unit = {},
     onOpenSheet: (ActiveModalSheet) -> Unit = {},
-    onTrackInfo: (String) -> Unit = {},
+    onTrackInfo: (String) -> Unit = { onOpenTrackMenu(it, false) },
     onDismissSheet: () -> Unit = {},
     onToggleEq: () -> Unit = {},
     onSelectEqPreset: (dev.soundwave.app.domain.EqPreset) -> Unit = {},
@@ -498,7 +497,6 @@ fun SoundWaveContent(
             ProfileEditorDialog(editor, onEditProfile, onDismissProfileEditor, onSaveProfile,
                 bannerUrl = state.accountProfile?.takeIf { it.id == editor.profile?.artist?.id }?.bannerUrl)
         }
-        val onTrackInfo: (String) -> Unit = { onOpenTrackMenu(it, false) }
         val feedActions = FeedActions(
             selectFilter = onSelectFeedFilter, refresh = onRefreshHome, login = onLoginClick,
             play = onPlayTrack, togglePlay = onTogglePlayPause, preview = onFeedPreview,
@@ -887,6 +885,7 @@ fun SoundWaveContent(
                         key(track.id) {
                             TrackInfoSheet(
                                 track = track,
+                                previewQueue = state.currentTrack?.isPreview == true,
                                 signedIn = state.accountId != null || state.accountName != null,
                                 accountName = state.accountName,
                                 avatarUrl = state.accountAvatarUrl,

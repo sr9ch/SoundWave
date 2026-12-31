@@ -39,6 +39,14 @@ class GitHubReleasesTest {
         }.build(),
     )
 
+    @Test fun comparisonRejectsMalformedBuildMetadataAndDuplicatePrefixes() {
+        for (invalid in listOf("2.0.0+", "2.0.0+a..b", "2.0.0+build+1", "vv2.0.0")) {
+            assertFalse(invalid, isNewerVersion(invalid, "1.0.0", includePreviews = true))
+        }
+        assertEquals(0, compareVersions("v2.0.0-preview.9+build.007", "2.0.0-preview.9"))
+        assertTrue(isNewerVersion("2.0.0+arm64-v8a", "2.0.0-rc.9"))
+    }
+
     @Test fun comparesNumericComponentsAndExcludesPreviewsByDefault() {
         assertTrue(isNewerVersion("1.10.0", "1.9.9"))
         assertTrue(isNewerVersion("v2.0.0", "1.10.7"))

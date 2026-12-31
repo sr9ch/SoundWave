@@ -43,10 +43,16 @@ private val releaseVersion = Regex(
 private val numericId = Regex("""0|[1-9][0-9]*""")
 private val hexDigest = Regex("[0-9a-f]{64}")
 
+private val buildMetadata = Regex("""[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*""")
+
+private fun comparableVersion(value: String): String? {
+    if ('+' in value && !buildMetadata.matches(value.substringAfter('+'))) return null
+    return value.removePrefix("v").substringBefore('+').takeIf(releaseVersion::matches)
+}
+
 internal fun compareVersions(left: String, right: String): Int? {
-    val a = left.removePrefix("v").substringBefore('+')
-    val b = right.removePrefix("v").substringBefore('+')
-    if (!releaseVersion.matches(a) || !releaseVersion.matches(b)) return null
+    val a = comparableVersion(left) ?: return null
+    val b = comparableVersion(right) ?: return null
     val aCore = a.substringBefore('-').split('.').map(String::toInt)
     val bCore = b.substringBefore('-').split('.').map(String::toInt)
     for (i in 0 until 3) {
@@ -75,10 +81,8 @@ internal fun compareVersions(left: String, right: String): Int? {
 }
 
 internal fun isNewerVersion(candidate: String, installed: String, includePreviews: Boolean = false): Boolean {
-    val remote = candidate.removePrefix("v").substringBefore('+')
-    val local = installed.removePrefix("v").substringBefore('+')
-    if (if (includePreviews) !releaseVersion.matches(remote) else !stableVersion.matches(remote)) return false
-    val cmp = compareVersions(remote, local) ?: return false
+    if (!includePreviews && '-' in candidate.substringBefore('+')) return false
+    val cmp = compareVersions(candidate, installed) ?: return false
     return cmp > 0
 }
 
