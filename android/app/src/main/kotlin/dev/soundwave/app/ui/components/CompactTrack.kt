@@ -1,6 +1,9 @@
 package dev.soundwave.app.ui.components
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -15,7 +18,9 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import dev.soundwave.app.R
 import dev.soundwave.app.domain.LikedByUser
 import dev.soundwave.app.domain.Track
@@ -37,7 +42,7 @@ internal fun CompactTrack(
     playing: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    likedBy: LikedByUser? = null,
+    likedBy: List<LikedByUser> = emptyList(),
     trailing: @Composable () -> Unit,
 ) {
     Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -66,7 +71,10 @@ internal fun CompactTrack(
                             subtitle, color = TextSecondary, style = MaterialTheme.typography.bodyMedium,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    if (likedBy != null) LikerBadge(likedBy)
+                    if (likedBy.isNotEmpty()) {
+                        Text(" · ", color = TextSecondary, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+                        LikersAvatarStack(likedBy)
+                    }
                 }
             }
         }
@@ -75,12 +83,18 @@ internal fun CompactTrack(
 }
 
 @Composable
-internal fun LikerBadge(user: LikedByUser) {
-    val description = "${stringResource(R.string.track_liked_by)} ${user.name}"
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clearAndSetSemantics {
-        contentDescription = description
-    }) {
-        Text(" · ", color = TextSecondary, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
-        AvatarImage(user.name, user.avatarUrl, Accent, Modifier.size(18.dp), textStyle = MaterialTheme.typography.labelSmall)
+internal fun LikersAvatarStack(users: List<LikedByUser>, size: Dp = 18.dp, describe: Boolean = true) {
+    val visible = users.take(3)
+    val label = stringResource(R.string.track_liked_by, visible.joinToString(", ") { it.name })
+    Row(
+        horizontalArrangement = Arrangement.spacedBy((-6).dp),
+        modifier = Modifier.clearAndSetSemantics { if (describe) contentDescription = label },
+    ) {
+        visible.forEachIndexed { index, user ->
+            AvatarImage(user.name, user.avatarUrl, Accent,
+                Modifier.size(size).zIndex(-index.toFloat()).background(SurfaceBase, CircleShape)
+                    .border(1.5.dp, SurfaceBase, CircleShape),
+                textStyle = MaterialTheme.typography.labelSmall)
+        }
     }
 }

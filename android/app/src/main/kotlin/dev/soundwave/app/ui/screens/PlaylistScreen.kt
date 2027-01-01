@@ -67,7 +67,7 @@ fun PlaylistScreen(
     onToggleLike: (String) -> Unit,
     onTrackInfo: (String) -> Unit,
     modifier: Modifier = Modifier,
-    likedBy: (String) -> LikedByUser? = { null },
+    likedBy: (String) -> List<LikedByUser> = { emptyList() },
     isLoading: Boolean = false,
     onTogglePlaylistPlayback: (() -> Unit)? = null,
 ) {

@@ -18,6 +18,7 @@ import dev.soundwave.app.data.CloudLikesSnapshot
 import dev.soundwave.app.data.DeviceFavorites
 import dev.soundwave.app.data.FileCloudLikesCache
 import dev.soundwave.app.data.FileDeviceFavorites
+import dev.soundwave.app.data.FileSocialLikesCache
 import dev.soundwave.app.data.LikeEdit
 import dev.soundwave.app.data.RustCatalogRepository
 import dev.soundwave.app.data.SoundCloudStatusException
@@ -139,7 +140,7 @@ data class SoundWaveUiState(
     val homeFeed: HomeFeedData = HomeFeedData(emptyList(), emptyList(), emptyList()),
     val genreChart: GenreChart? = null,
     val feedItems: List<FeedItem> = emptyList(),
-    internal val likedByTrack: Map<String, LikedByUser> = emptyMap(),
+    internal val likedByTrack: Map<String, List<LikedByUser>> = emptyMap(),
     val feedFilter: FeedFilter = FeedFilter.ALL,
     val discoverMix: Playlist? = null,
     val feedPreviewId: String? = null,
@@ -221,8 +222,11 @@ data class SoundWaveUiState(
     val currentTrackFollowTarget: ArtistSummary?
         get() = currentTrack?.let(::followTarget)
 
-    fun likedBy(trackId: String): LikedByUser? = likedByTrack[trackId]?.takeIf {
-        accountName != null && accountId != null && it.id != accountId
+    fun likedBy(trackId: String): List<LikedByUser> {
+        if (accountName == null || accountId == null) return emptyList()
+        val users = likedByTrack[trackId] ?: return emptyList()
+        val seen = hashSetOf(accountId)
+        return if (users.all { seen.add(it.id) }) users else users.filterNot { it.id == accountId }.distinctBy { it.id }
     }
 
     fun followTarget(track: Track): ArtistSummary? {
@@ -435,6 +439,8 @@ class SoundWaveViewModel(
     private var searchJob: Job? = null
     private var debounceSearchJob: Job? = null
     private var accountSectionsJob: Job? = null
+    private val socialCache = appContext?.let { FileSocialLikesCache(it.cacheDir) }
+    private var followingsLoaded = false
     private var socialLikes: SocialLikesSession? = null
     private var artistLoadJob: Job? = null
     private var profileEditorJob: Job? = null
@@ -661,7 +667,7 @@ class SoundWaveViewModel(
             _uiState.update { it.copy(accountName = restored) }
             loadFavorites(repository.accountId, epoch)
             loadAccountPhoto(epoch)
-            refreshCatalog(force = true)
+            refreshCatalog(force = true, manual = false)
             return
         }
         if (appContext != null) {
@@ -720,6 +726,7 @@ class SoundWaveViewModel(
         cloudReposts = null
         playlistEdits.clear()
         followEdits.clear()
+        followingsLoaded = false
         catalogJob?.cancel()
         accountSectionsJob?.cancel()
         socialLikes?.close()
@@ -764,6 +771,24 @@ class SoundWaveViewModel(
                 recentSearches = state.recentSearches.ifEmpty { previousHistory?.first.orEmpty() },
                 historyTrackIds = state.historyTrackIds.ifEmpty { previousHistory?.second.orEmpty() },
             )
+        }
+        // Hydrate only the last confirmed roster of this owner, never over a live response.
+        if (socialCache != null && owner != GUEST && !followingsLoaded) {
+            val cached = try {
+                withContext(ioDispatcher) { socialCache.followings(owner) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                android.util.Log.w("SoundWave", "social roster read failed")
+                emptyList()
+            }
+            if (epoch != accountEpoch) return
+            if (!followingsLoaded && cached.isNotEmpty()) {
+                _uiState.update { state ->
+                    state.copy(artists = (cached.map { it.withFollowState() } + state.artists).distinctBy { it.id })
+                }
+                refreshSocialLikes()
+            }
         }
         favoritesMutex.withLock {
             // A confirmed like is cached separately: an unlike must still go to SoundCloud.
@@ -1040,7 +1065,7 @@ class SoundWaveViewModel(
         }
     }
 
-    fun refreshCatalog(force: Boolean = true) {
+    fun refreshCatalog(force: Boolean = true, manual: Boolean = true) {
         if (favoritesOwner == null && appContext != null && WebMutationClient.hasOfficialSession()) {
             // /me can fail during the first pairing. A refresh should recover without another login.
             val epoch = accountEpoch
@@ -1059,11 +1084,11 @@ class SoundWaveViewModel(
         catalogJob?.cancel()
         accountSectionsJob?.cancel()
         catalogJob = viewModelScope.launch {
-            refreshCatalogInternal(force = force, showRefreshing = force)
+            refreshCatalogInternal(force = force, showRefreshing = force, syncLikes = manual && force)
         }
     }
 
-    private suspend fun refreshCatalogInternal(force: Boolean, showRefreshing: Boolean) = coroutineScope {
+    private suspend fun refreshCatalogInternal(force: Boolean, showRefreshing: Boolean, syncLikes: Boolean = false) = coroutineScope {
         val epoch = accountEpoch
         if (force) {
             repository.invalidateCache()
@@ -1084,7 +1109,7 @@ class SoundWaveViewModel(
             if (error is CancellationException) throw error
             if (epoch != accountEpoch) return@coroutineScope
             android.util.Log.e("SoundWave", "catalog refresh failed: ${error.javaClass.simpleName}")
-            scheduleAccountSections()
+            scheduleAccountSections(syncLikes)
             _uiState.update {
                 it.copy(
                     isLoading = false,
@@ -1110,7 +1135,7 @@ class SoundWaveViewModel(
         applyCatalogSnapshot(tracks, home)
         android.util.Log.i("SoundWave", "catalog loaded: tracks=${tracks.size}")
         loadComments(_uiState.value.currentTrackId)
-        scheduleAccountSections()
+        scheduleAccountSections(syncLikes)
         // Some accounts only get playlist cards. Resolve one real recommendation, without
         // treating it as a saved playlist, editing Home or replacing the playback queue.
         if (_uiState.value.discoverTrackIds.isEmpty()) loadDiscoverMix(home, epoch)
@@ -1135,9 +1160,9 @@ class SoundWaveViewModel(
         }
     }
 
-    private fun scheduleAccountSections() {
+    private fun scheduleAccountSections(syncLikes: Boolean) {
         accountSectionsJob?.cancel()
-        accountSectionsJob = viewModelScope.launch { loadAccountSections() }
+        accountSectionsJob = viewModelScope.launch { loadAccountSections(syncLikes) }
     }
 
     /** Preserve server order and keep a queue of excerpts separate from full tracks. */
@@ -1248,7 +1273,7 @@ class SoundWaveViewModel(
         }
     }
 
-    private suspend fun loadAccountSections() = coroutineScope {
+    private suspend fun loadAccountSections(syncLikes: Boolean) = coroutineScope {
         val epoch = accountEpoch
         launch {
             val ids = runCatching { withContext(ioDispatcher) { repository.getRepostedTrackIds() } }
@@ -1265,10 +1290,11 @@ class SoundWaveViewModel(
             }
         }
         val feedDef = async(ioDispatcher) { runCatching { repository.getFollowingFeed() }.getOrDefault(emptyList()) }
-        val artistsDef = async(ioDispatcher) { runCatching { repository.getArtists() }.getOrDefault(emptyList()) }
+        val artistsDef = async(ioDispatcher) { runCatching { repository.getArtists() }.getOrNull() }
         val genresDef = async(ioDispatcher) { runCatching { repository.getGenreTiles() }.getOrDefault(emptyList()) }
 
-        val artists = artistsDef.await()
+        val snapshot = artistsDef.await()
+        val artists = snapshot ?: _uiState.value.artists
         val artistsById = artists.associateBy { it.id }
         val feed = feedDef.await().map { item ->
             val actor = item.reposterId?.let(artistsById::get) ?: return@map item
@@ -1283,39 +1309,43 @@ class SoundWaveViewModel(
         )
         _uiState.update { state ->
             val feedTracks = feed.mapNotNull { it.track }
-            // A partial followings page may omit an artist just followed from search.
+            // A recent confirmed follow may not have propagated to the list yet.
             val confirmed = state.artists.filter { followEdits[it.id] == true }
             val refreshed = (artists + confirmed).distinctBy { it.id }.map { it.withFollowState() }
             val following = refreshed.associate { it.id to it.isFollowing }
             state.copy(
                 tracksById = state.mergeTracks(feedTracks),
                 feedItems = feed,
-                likedByTrack = emptyMap(),
+                likedByTrack = if (state.artists == refreshed) state.likedByTrack else emptyMap(),
                 artists = refreshed,
                 selectedArtist = state.selectedArtist?.let { it.withFollowState(following[it.id]) },
                 remoteSearchArtists = state.remoteSearchArtists.map { it.withFollowState(following[it.id]) },
                 genres = genres,
             )
         }
-        refreshSocialLikes()
+        if (snapshot != null) followingsLoaded = true
+        refreshSocialLikes(force = syncLikes)
     }
 
     private fun socialOwner(): String? {
         val state = _uiState.value
-        if (state.accountName == null) return null
         val owner = state.accountId ?: return null
+        // A paired restore can hydrate the index while /me is pending. likedBy() still
+        // requires a signed-in name, and no public scan runs before that point.
         val source = if (appContext != null && WebMutationClient.hasOfficialSession()) {
             WebMutationClient.officialAccountId?.toString()
-        } else repository.accountId
+        } else repository.accountId?.takeIf { state.accountName != null }
         return owner.takeIf { it == source }
     }
 
-    private fun refreshSocialLikes() {
+    private fun refreshSocialLikes(force: Boolean = false) {
         val owner = socialOwner() ?: return
         val session = socialLikes ?: SocialLikesSession(
             viewModelScope, repository, ioDispatcher, _uiState, isCurrent = { owner == socialOwner() },
+            cache = socialCache, now = nowMs,
         ).also { socialLikes = it }
-        session.refresh()
+        val sync = _uiState.value.accountName != null && (followingsLoaded || followEdits.isNotEmpty())
+        session.refresh(force = force, sync = sync)
     }
 
     fun login(token: String, refreshToken: String? = null) {
@@ -1338,7 +1368,7 @@ class SoundWaveViewModel(
                     }
                     loadFavorites(repository.accountId, accountEpoch)
                     loadAccountPhoto(accountEpoch)
-                    refreshCatalog(force = true)
+                    refreshCatalog(force = true, manual = false)
                 }
                 .onFailure { error ->
                     if (error is CancellationException) throw error
@@ -1375,7 +1405,7 @@ class SoundWaveViewModel(
                 )
             }
             loadFavorites(user?.profileId(), accountEpoch)
-            refreshCatalog(force = true)
+            refreshCatalog(force = true, manual = false)
         }
     }
 
@@ -1395,7 +1425,7 @@ class SoundWaveViewModel(
             }
             _uiState.update { it.copy(snackbarMessage = UiMessage(R.string.notice_signed_out)) }
             loadFavorites(GUEST, accountEpoch)
-            refreshCatalog(force = true)
+            refreshCatalog(force = true, manual = false)
         }
     }
 
@@ -2415,7 +2445,7 @@ class SoundWaveViewModel(
                     state.copy(
                         selectedArtist = state.selectedArtist?.let(::update),
                         artists = artists,
-                        likedByTrack = if (target) state.likedByTrack else state.likedByTrack.filterValues { it.id != artist.id },
+                        likedByTrack = if (target) state.likedByTrack else emptyMap(),
                         remoteSearchArtists = state.remoteSearchArtists.map(::update),
                         snackbarMessage = if (target) UiMessage(R.string.notice_followed, artist.name)
                             else UiMessage(R.string.notice_unfollowed, artist.name),

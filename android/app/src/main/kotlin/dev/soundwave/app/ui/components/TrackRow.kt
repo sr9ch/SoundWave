@@ -68,7 +68,7 @@ fun TrackRow(
     onToggleLike: () -> Unit,
     onTrackInfo: () -> Unit,
     modifier: Modifier = Modifier,
-    likedBy: LikedByUser? = null,
+    likedBy: List<LikedByUser> = emptyList(),
 ) {
     Row(
         modifier = modifier
@@ -136,7 +136,6 @@ fun TrackRow(
                         modifier = Modifier.size(12.dp),
                     )
                 }
-                if (likedBy != null) LikerBadge(likedBy)
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -151,15 +150,24 @@ fun TrackRow(
                     )
                 }
                 val label = if (track.isPreview) stringResource(R.string.preview) else "▶ ${displayCount(track.playsCount)}"
-                val telemetryText = remember(label, track.durationMs) {
-                    "$label · ${formatDuration(track.durationMs)}"
-                }
+                val restriction = track.restriction?.takeUnless { track.isAvailable }
                 Text(
-                    text = track.restriction?.takeUnless { track.isAvailable }?.let { stringResource(it.labelRes) } ?: telemetryText,
+                    text = restriction?.let { stringResource(it.labelRes) } ?: label,
+                    modifier = Modifier.weight(1f, fill = false),
                     style = MaterialTheme.typography.bodySmall,
                     color = if (track.isPreview) TextSecondary else TextMuted,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
+                if (restriction == null) {
+                    val duration = remember(track.durationMs) { "· ${formatDuration(track.durationMs)}" }
+                    Text(duration, style = MaterialTheme.typography.bodySmall,
+                        color = if (track.isPreview) TextSecondary else TextMuted, maxLines = 1)
+                }
+                if (likedBy.isNotEmpty()) {
+                    Text("·", style = MaterialTheme.typography.bodySmall, color = TextMuted, maxLines = 1)
+                    LikersAvatarStack(likedBy)
+                }
             }
         }
 

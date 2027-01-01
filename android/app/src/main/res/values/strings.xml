@@ -303,7 +303,9 @@
     <string name="offline">Доступно офлайн</string>
     <string name="about_track">О треке</string>
     <string name="add_playlist">Добавить в плейлист</string>
-    <string name="track_liked_by">Понравилось:</string>
+    <string name="track_liked_by">Понравилось: %1$s</string>
+    <string name="track_liked_by_two">Понравилось: %1$s и %2$s</string>
+    <string name="track_liked_by_others">Понравилось: %1$s, %2$s и другим</string>
     <string name="send_to">ОТПРАВИТЬ</string>
     <string name="choose_recipient">Выбрать</string>
     <string name="share_label">ПОДЕЛИТЬСЯ</string>

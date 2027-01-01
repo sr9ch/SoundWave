@@ -159,6 +159,7 @@ dependencies {
     }
   }
   implementation(libs.kotlinx.coroutines.android)
+  implementation(libs.kotlinx.collections.immutable)
 
   // Media3: real playback (HLS + progressive audio)
   implementation(libs.androidx.media3.exoplayer)

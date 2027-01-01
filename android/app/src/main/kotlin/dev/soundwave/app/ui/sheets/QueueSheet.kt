@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import dev.soundwave.app.R
+import dev.soundwave.app.domain.LikedByUser
 import dev.soundwave.app.domain.RepeatMode
 import dev.soundwave.app.domain.Track
 import dev.soundwave.app.ui.components.*
@@ -78,11 +79,12 @@ internal fun QueueSheet(
             }
         }
     }) {
-        QueueList(tracks, onPlayFromQueue, onMoveItem, onRemoveItem, header = {
+        QueueList(tracks, onPlayFromQueue, onMoveItem, onRemoveItem, state::likedBy, header = {
             Text(stringResource(R.string.my_queue), Modifier.padding(vertical = 14.dp),
                 style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             state.currentTrack?.let { track ->
-                CompactTrack(track, state.startedTrack != null, state.isPlaying, onTogglePlayback) {
+                CompactTrack(track, state.startedTrack != null, state.isPlaying, onTogglePlayback,
+                    likedBy = state.likedBy(track.id)) {
                     TrackOptions { onTrackInfo(track.id) }
                 }
             }
@@ -122,6 +124,7 @@ private fun QueueList(
     play: (String) -> Unit,
     move: (String, String) -> Unit,
     remove: (String) -> Unit,
+    likedBy: (String) -> List<LikedByUser>,
     header: @Composable () -> Unit,
     footer: @Composable () -> Unit,
 ) {
@@ -200,7 +203,7 @@ private fun QueueList(
                 CompactTrack(track, false, false, { play(track.id) }, Modifier.graphicsLayer {
                     alpha = if (track.id == active?.id) 0f else 1f
                     translationY = shift * size.height
-                }) {
+                }, likedBy(track.id)) {
                     QueueGrip(track, ids, index, move, remove)
                 }
             }
@@ -209,7 +212,7 @@ private fun QueueList(
         if (active != null && from >= 0) {
             CompactTrack(tracks[from], false, false, {}, Modifier
                 .offset { IntOffset(0, (active.center - active.height / 2f).roundToInt()) }
-                .background(SurfaceElevated).clearAndSetSemantics {}) { GripDots() }
+                .background(SurfaceElevated).clearAndSetSemantics {}, likedBy(tracks[from].id)) { GripDots() }
         }
     }
 }

@@ -15,6 +15,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.soundwave.app.data.DemoCatalogRepository
 import dev.soundwave.app.domain.LikedByUser
 import dev.soundwave.app.ui.components.CompactTrack
+import dev.soundwave.app.ui.components.TrackRow
 import dev.soundwave.app.ui.sheets.TrackInfoSheet
 import dev.soundwave.app.ui.state.AppLanguage
 import dev.soundwave.app.ui.state.AppTheme
@@ -34,7 +35,7 @@ class TrackMenuDeviceTest {
 
     private val friend = LikedByUser("42", "Friend", null)
 
-    private fun render(english: Boolean = false, downloaded: Boolean = true, liker: LikedByUser? = friend) {
+    private fun render(english: Boolean = false, downloaded: Boolean = true, likers: List<LikedByUser> = listOf(friend)) {
         val song = runBlocking { DemoCatalogRepository().getAllTracks().first() }.copy(
             id = "15", artistId = "84", title = "Pulse", artist = "Studio",
             permalinkUrl = "https://soundcloud.com/studio/pulse", isLiked = true,
@@ -46,7 +47,7 @@ class TrackMenuDeviceTest {
             var track by remember { mutableStateOf(song) }
             SoundWaveTheme(appearance) {
                 TrackInfoSheet(
-                    track = track, signedIn = true, likedBy = liker,
+                    track = track, signedIn = true, likedBy = likers,
                     isDownloading = false, filter = null, onFilter = {}, playlists = emptyList(),
                     onDismiss = { callbacks += "dismiss" }, onDownload = { callbacks += "download" },
                     onDeleteDownload = { callbacks += "delete" }, onAddToPlaylist = {}, onSaveTrack = {},
@@ -60,9 +61,39 @@ class TrackMenuDeviceTest {
     }
 
     @Test fun ownLikeAloneHasNoSocialLine() {
-        render(liker = null)
+        render(likers = emptyList())
         compose.onNodeWithText("Понравилось:", substring = true).assertDoesNotExist()
         compose.onNodeWithContentDescription("Понравилось:", substring = true).assertDoesNotExist()
+    }
+
+    @Test fun threeAvatarsHaveALocalizedSummary() {
+        render(english = true, likers = listOf(friend, friend.copy(id = "43", name = "DM 90"),
+            friend.copy(id = "44", name = "Third")))
+        compose.onNodeWithText("liked by Friend, DM 90 and others").assertIsDisplayed()
+    }
+
+    @Test fun twoFriendsHaveARussianSummary() {
+        render(likers = listOf(friend, friend.copy(id = "43", name = "DM 90")))
+        compose.onNodeWithText("Понравилось: Friend и DM 90").assertIsDisplayed()
+    }
+
+    @Test fun threeOverlappingAvatarsFollowDurationBelowArtist() {
+        val song = runBlocking { DemoCatalogRepository().getAllTracks().first() }.copy(
+            artist = "Studio", durationMs = 157_000, isPreview = false, restriction = null,
+        )
+        val users = listOf(friend, friend.copy(id = "43", name = "Second"), friend.copy(id = "44", name = "Third"))
+        compose.setContent {
+            SoundWaveTheme(AppearanceSettings()) {
+                TrackRow(song, false, false, {}, {}, {}, Modifier.width(340.dp), users)
+            }
+        }
+        val artist = compose.onNodeWithText("Studio", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val duration = compose.onNodeWithText("· 2:37", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val stack = compose.onNodeWithContentDescription("Понравилось: Friend, Second, Third", useUnmergedTree = true)
+            .assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue(stack.top >= artist.bottom && stack.left >= duration.right)
+        val width = stack.right - stack.left
+        assertTrue(width > 36.dp && width < 54.dp)
     }
 
     @Test fun longArtistEllipsizesBeforeTheLikerBadge() {
@@ -71,7 +102,7 @@ class TrackMenuDeviceTest {
         )
         compose.setContent {
             SoundWaveTheme(AppearanceSettings()) {
-                CompactTrack(song, false, false, {}, Modifier.width(220.dp), friend) {}
+                CompactTrack(song, false, false, {}, Modifier.width(220.dp), listOf(friend)) {}
             }
         }
         val artist = compose.onNodeWithText(song.artist, useUnmergedTree = true)

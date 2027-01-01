@@ -25,6 +25,7 @@ import dev.soundwave.app.domain.ProfileChange
 import dev.soundwave.app.domain.ProfileConnections
 import dev.soundwave.app.domain.ProfilePosts
 import dev.soundwave.app.domain.SearchResults
+import dev.soundwave.app.domain.SocialCursor
 import dev.soundwave.app.domain.TimedComment
 import dev.soundwave.app.domain.Track
 import dev.soundwave.app.domain.TrackRestriction
@@ -772,6 +773,10 @@ class RustCatalogRepository(
     }
 
     // Discover and public artist profiles need no account headers or cookies.
+    private val publicHttp by lazy {
+        WebMutationClient.sharedHttpClient().newBuilder().followRedirects(false).build()
+    }
+
     private suspend fun publicCatalog(path: String, vararg query: Pair<String, String>): Any {
         currentCoroutineContext().ensureActive()
         val url = "https://api-v2.soundcloud.com/".toHttpUrl().newBuilder().addPathSegments(path)
@@ -782,7 +787,7 @@ class RustCatalogRepository(
             .header("Origin", "https://soundcloud.com")
             .header("Referer", "https://soundcloud.com/")
             .build()
-        return WebMutationClient.sharedHttpClient().newCall(request).execute().use { response ->
+        return publicHttp.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw SoundCloudStatusException(response.code)
             JSONTokener(response.body?.string().orEmpty()).nextValue()
         }
@@ -790,12 +795,12 @@ class RustCatalogRepository(
 
     private val publicLikes = PublicLikes(::publicCatalog)
 
-    override suspend fun getTrackLikers(trackId: Long, offset: String?) = withContext(Dispatchers.IO) {
-        publicLikes.likers(trackId, offset)
+    override suspend fun getTrackLikers(trackId: Long, cursor: SocialCursor?) = withContext(Dispatchers.IO) {
+        publicLikes.likers(trackId, cursor)
     }
 
-    override suspend fun getRecentLikedTrackIds(userId: Long) = withContext(Dispatchers.IO) {
-        publicLikes.recent(userId)
+    override suspend fun getTrackLikes(userId: Long, cursor: SocialCursor?) = withContext(Dispatchers.IO) {
+        publicLikes.trackLikes(userId, cursor)
     }
 
     override suspend fun getFollowingFeed(): List<FeedItem> = withContext(Dispatchers.IO) {
@@ -962,13 +967,9 @@ class RustCatalogRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            // Older sessions can still display the public profile if the account read fails.
+            // A partial public page cannot establish who is (no longer) followed.
             android.util.Log.w("SoundWave", "followings read failed: ${e.javaClass.simpleName}")
-            val uid = if (WebMutationClient.hasOfficialSession()) officialUserId()?.toULong() else myUserId
-            if (uid == null) return fromCatalog
-            ensureClientIdSeeded()
-            runCatching { client.followings(uid, 50u).map { it.toUiArtist(isFollowing = true) } }
-                .getOrDefault(emptyList())
+            throw e
         }
         return (following + fromCatalog).distinctBy { it.id }.sortedBy { it.name.lowercase() }
     }
@@ -1793,7 +1794,7 @@ private fun paletteFor(seed: Long, title: String): ArtworkPalette {
     )
 }
 
-private fun accentFor(seed: Long): Color {
+internal fun accentFor(seed: Long): Color {
     val hue = ((seed * 53L) % 360L + 360L) % 360L
     return Color.hsv(hue.toFloat(), 0.62f, 0.90f)
 }

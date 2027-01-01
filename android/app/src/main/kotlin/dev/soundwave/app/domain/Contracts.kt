@@ -33,9 +33,8 @@ interface CatalogRepository {
     suspend fun getHomeFeed(): HomeFeedData
     suspend fun getTrending(genre: ChartGenre): List<Track> = emptyList()
     suspend fun getFollowingFeed(): List<FeedItem>
-    /** Anonymous, paginated public likers. The offset is opaque, not a row number. */
-    suspend fun getTrackLikers(trackId: Long, offset: String?): TrackLikersPage = TrackLikersPage(emptySet())
-    suspend fun getRecentLikedTrackIds(userId: Long): Set<String> = emptySet()
+    suspend fun getTrackLikers(trackId: Long, cursor: SocialCursor?): SocialPage = SocialPage(emptySet())
+    suspend fun getTrackLikes(userId: Long, cursor: SocialCursor?): SocialPage = SocialPage(emptySet())
     /** Null leaves the existing state intact if no authenticated snapshot is available. */
     suspend fun getRepostedTrackIds(): Set<String>? = null
     suspend fun getPlaylists(): List<Playlist>

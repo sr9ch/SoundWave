@@ -69,7 +69,7 @@ fun ArtistScreen(
     onToggleLike: (String) -> Unit,
     onTrackInfo: (String) -> Unit,
     modifier: Modifier = Modifier,
-    likedBy: (String) -> LikedByUser? = { null },
+    likedBy: (String) -> List<LikedByUser> = { emptyList() },
     onOpenPlaylist: (String) -> Unit = {},
 ) {
     val trackIds = remember(tracks) { tracks.map { it.id } }

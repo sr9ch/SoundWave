@@ -300,7 +300,9 @@
     <string name="offline">Available offline</string>
     <string name="about_track">Behind this track</string>
     <string name="add_playlist">Add to playlist</string>
-    <string name="track_liked_by">liked by</string>
+    <string name="track_liked_by">liked by %1$s</string>
+    <string name="track_liked_by_two">liked by %1$s and %2$s</string>
+    <string name="track_liked_by_others">liked by %1$s, %2$s and others</string>
     <string name="send_to">SEND TO</string>
     <string name="choose_recipient">Choose</string>
     <string name="share_label">SHARE</string>

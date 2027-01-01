@@ -111,7 +111,19 @@ data class Playlist(
     val reportedTrackCount: Int? = null,
 )
 
-data class TrackLikersPage(val ids: Set<String>, val nextOffset: String? = null)
+/** Only these opaque continuation values may cross the public API boundary. */
+data class SocialCursor(val key: String, val value: String) {
+    init {
+        require(key == "offset" || key == "cursor")
+        require(value.isNotBlank() && value.length <= 2048)
+    }
+}
+
+data class SocialPage(
+    val ids: Set<String>,
+    val next: SocialCursor? = null,
+    val invalidContinuation: Boolean = false,
+)
 
 @Immutable
 data class LikedByUser(val id: String, val name: String, val avatarUrl: String?)

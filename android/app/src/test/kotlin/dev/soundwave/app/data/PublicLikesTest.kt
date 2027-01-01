@@ -1,5 +1,6 @@
 package dev.soundwave.app.data
 
+import dev.soundwave.app.domain.SocialCursor
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -21,7 +22,7 @@ class PublicLikesTest {
                 {"kind":"like","track":null}
             ],"next_href":"?offset=other"}""")
         }
-        assertEquals(setOf("12345678901", "5"), api.recent(42))
+        assertEquals(setOf("12345678901", "5"), api.trackLikes(42, null).ids)
     }
 
     @Test fun directUserRowsAndOnlyTheOpaqueOffsetFromNextHref() = runBlocking {
@@ -42,16 +43,47 @@ class PublicLikesTest {
         }
         val first = api.likers(10, null)
         assertEquals(setOf("8"), first.ids)
-        assertEquals("a+b=", first.nextOffset)
-        val last = api.likers(10, first.nextOffset)
+        assertEquals(SocialCursor("offset", "a+b="), first.next)
+        val last = api.likers(10, first.next)
         assertEquals(setOf("9"), last.ids)
-        assertNull(last.nextOffset)
+        assertNull(last.next)
     }
 
     @Test fun stopsOnForeignOrMissingContinuation() = runBlocking {
         for (next in listOf("https://other.invalid/tracks/10/likers?offset=x", "/tracks/11/likers?offset=x", "?offset=", "")) {
             val api = PublicLikes { _, _ -> JSONObject("""{"collection":[],"next_href":"$next"}""") }
-            assertNull(api.likers(10, null).nextOffset)
+            assertNull(api.likers(10, null).next)
+        }
+    }
+
+    @Test fun trackLikesOnlyReplaysOpaquePaginationOnTheOriginalPath() = runBlocking {
+        val path = "users/42/track_likes"
+        for (key in listOf("cursor", "offset")) {
+            val api = PublicLikes { actual, query ->
+                assertEquals(path, actual)
+                if (query.size == 2) {
+                    JSONObject("""{"collection":[],"next_href":"https://api-v2.soundcloud.com:443/$path?$key=ab%2B%2F%3D&limit=2&extra=x&client_id=bad"}""")
+                } else {
+                    assertEquals(mapOf("limit" to "200", "linked_partitioning" to "1", key to "ab+/="), query.toMap())
+                    JSONObject("""{"collection":[{"track":{"kind":"track","id":123}}]}""")
+                }
+            }
+            val next = api.trackLikes(42, null).next
+            assertEquals(SocialCursor(key, "ab+/="), next)
+            assertEquals(setOf("123"), api.trackLikes(42, next).ids)
+        }
+    }
+
+    @Test fun trackLikesRejectsForeignOrAmbiguousContinuation() = runBlocking {
+        val host = "api-v2.soundcloud.com"
+        val path = "/users/42/track_likes?offset=x"
+        for (href in listOf("https://$host.evil$path", "http://$host$path", "https://$host:444$path",
+            "https://other@$host$path", "/users/43/track_likes?cursor=x", "/a/..$path", "?offset=x&cursor=y",
+            "?offset=x&offset=y", "?cursor=", "?other=x", "?offset=x#fragment")) {
+            val api = PublicLikes { _, _ -> JSONObject("""{"collection":[],"next_href":"$href"}""") }
+            val result = api.trackLikes(42, null)
+            assertNull(href, result.next)
+            assertEquals(href, true, result.invalidContinuation)
         }
     }
 }

@@ -147,6 +147,20 @@ class SoundCloudAccountTest {
         assertEquals(setOf("42"), account.repostIds())
     }
 
+    @Test fun followingsReadBeyondFiftyAndTheFirstFullPage() = runBlocking {
+        val first = (1..200).joinToString { """{"id":$it}""" }
+        val account = SoundCloudAccount { req ->
+            assertEquals("/me/followings", req.url.encodedPath)
+            assertEquals("200", req.url.queryParameter("limit"))
+            when (req.url.queryParameter("offset")) {
+                "0" -> """{"collection":[$first],"next_href":"?offset=200"}"""
+                "200" -> """{"collection":[{"id":201}],"next_href":null}"""
+                else -> error("unexpected offset")
+            }
+        }
+        assertEquals((1..201).toList(), account.followings().map { it.getInt("id") })
+    }
+
     @Test fun followingsRejectsARepeatedFirstOffsetBeforeRequestingItAgain() = runBlocking {
         var reads = 0
         val account = SoundCloudAccount {
