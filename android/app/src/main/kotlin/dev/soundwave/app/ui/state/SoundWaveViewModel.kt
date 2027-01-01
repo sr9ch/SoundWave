@@ -388,6 +388,7 @@ class SoundWaveViewModel(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val cloudCache: CloudLikesCache? = appContext?.let { FileCloudLikesCache(it.noBackupFilesDir) },
     private val playExcerpt: suspend (String) -> Unit = { playFeedExcerpt(requireNotNull(appContext), it) },
+    private val socialRequestIntervalMs: Long = SOCIAL_REQUEST_INTERVAL_MS,
     private val nowMs: () -> Long = System::currentTimeMillis,
 ) : ViewModel() {
 
@@ -1342,7 +1343,7 @@ class SoundWaveViewModel(
         val owner = socialOwner() ?: return
         val session = socialLikes ?: SocialLikesSession(
             viewModelScope, repository, ioDispatcher, _uiState, isCurrent = { owner == socialOwner() },
-            cache = socialCache, now = nowMs,
+            cache = socialCache, now = nowMs, requestIntervalMs = socialRequestIntervalMs,
         ).also { socialLikes = it }
         val sync = _uiState.value.accountName != null && (followingsLoaded || followEdits.isNotEmpty())
         session.refresh(force = force, sync = sync)

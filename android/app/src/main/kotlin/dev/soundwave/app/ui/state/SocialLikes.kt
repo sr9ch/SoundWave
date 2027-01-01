@@ -7,8 +7,11 @@ import dev.soundwave.app.domain.ArtistSummary
 import dev.soundwave.app.domain.CatalogRepository
 import dev.soundwave.app.domain.LikedByUser
 import dev.soundwave.app.domain.SocialCursor
+import dev.soundwave.app.domain.SocialPage
 import kotlinx.collections.immutable.PersistentMap
 import kotlinx.collections.immutable.persistentHashMapOf
+import kotlinx.collections.immutable.persistentSetOf
+import kotlinx.collections.immutable.toPersistentSet
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -20,12 +23,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
@@ -47,8 +49,10 @@ internal fun ArtistSummary.asLiker(): LikedByUser {
 }
 
 private const val FRESH_MS = 30 * 60_000L
-private const val PAGE_LIMIT = 25
-private const val WORKERS = 4
+private const val PAGE_LIMIT = 50
+private const val WORKERS = 2
+internal const val SOCIAL_REQUEST_INTERVAL_MS = 150L
+private val BACKOFF_MS = listOf(5_000L, 15_000L, 30_000L)
 
 private typealias IndexBuilder = PersistentMap.Builder<String, List<LikedByUser>>
 
@@ -64,6 +68,47 @@ private fun IndexBuilder.removeLiker(track: String, id: String) {
     if (rest.isEmpty()) remove(track) else put(track, rest)
 }
 
+/** One cursor per profile. Only successful pages advance the round or consume the page budget. */
+private class ProfileScan(val id: String, private val old: ProfileLikes?, start: SocialCursor? = null) {
+    private val known = old?.trackIds.orEmpty()
+    private var resumed = start != null
+    private var fresh = if (resumed) known.toPersistentSet() else persistentSetOf<String>()
+    private val visited = mutableSetOf<SocialCursor?>()
+    private var headTime = old?.syncedAtMs ?: -1L
+    var cursor = start
+        private set
+    var round = if (resumed) 1 else 0
+        private set
+    var running = false
+    val hasMore get() = cursor != null && visited.size < PAGE_LIMIT
+
+    fun accept(page: SocialPage, now: Long): ProfileLikes {
+        if (cursor == null) headTime = now
+        visited.add(cursor)
+        round++
+        fresh = fresh.addAll(page.ids)
+        var next = page.next
+        // The last item can overlap even when the first few likes are new. Never apply this
+        // shortcut to the saved tail itself: it has to run to the actual end of the history.
+        val last = page.ids.lastOrNull()
+        if (!resumed && !page.invalidContinuation && next != null && last != null && last in known) {
+            if (old?.headComplete == true) {
+                fresh = fresh.addAll(known.dropWhile { it != last })
+                next = null
+            } else if (old?.resume != null) {
+                fresh = fresh.addAll(known)
+                next = old.resume
+                resumed = true
+            }
+        }
+        val complete = !page.invalidContinuation && next == null
+        cursor = next?.takeUnless { page.invalidContinuation || it in visited }
+        // Until the refreshed head catches up, keep old evidence without mixing it into fresh.
+        val ids = if (complete || resumed) fresh else fresh.addAll(known)
+        return ProfileLikes(ids, complete, headTime, cursor)
+    }
+}
+
 /** Main-confined, scoped to one login. Only the current roster can supply names and avatars. */
 internal class SocialLikesSession(
     parent: CoroutineScope,
@@ -74,21 +119,22 @@ internal class SocialLikesSession(
     private val warn: (String) -> Unit = { android.util.Log.w("SoundWave", it) },
     private val cache: SocialLikesCache? = null,
     private val now: () -> Long = System::currentTimeMillis,
+    private val requestIntervalMs: Long = SOCIAL_REQUEST_INTERVAL_MS,
 ) {
     private val owner = requireNotNull(state.value.accountId)
     private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext.job))
-    private val slots = Semaphore(WORKERS)
     private val disk = Mutex()
     private var cooldown: Job? = null
-    private var blockedUntil = 0L
+    private var cooldownUntil = 0L
+    private var consecutive429 = 0
+    private var inFlight = 0
     private var loadingCache = false
     private var restored = false
     private var forcePending = false
     private var syncPending = false
     private val profiles = mutableMapOf<String, ProfileLikes>()
     private var users = emptyMap<String, LikedByUser>()
-    private val pending = linkedSetOf<String>()
-    private val running = mutableMapOf<String, Set<String>>()
+    private val pending = linkedMapOf<String, ProfileScan>()
     private var feedLikes = emptyList<Pair<String, String>>()
     private val menus = mutableMapOf<String, MenuLookup>()
     // Structural sharing keeps publication proportional to a page, not the entire history.
@@ -98,6 +144,7 @@ internal class SocialLikesSession(
         val visited = mutableSetOf<SocialCursor?>()
         var cursor: SocialCursor? = null
         var loading = false
+        var failed = false
         val matches = linkedSetOf<String>()
     }
 
@@ -119,7 +166,7 @@ internal class SocialLikesSession(
         for ((id, previous) in users) {
             val current = roster[id]
             if (previous == current) continue
-            for (track in profiles[id]?.trackIds.orEmpty().asSequence() + running[id].orEmpty()) {
+            for (track in profiles[id]?.trackIds.orEmpty()) {
                 builder.removeLiker(track, id)
                 if (current != null) builder.addLiker(track, current)
             }
@@ -130,9 +177,9 @@ internal class SocialLikesSession(
         }
         users = roster
         profiles.keys.retainAll(users.keys)
-        pending.retainAll(users.keys)
+        pending.keys.retainAll(users.keys)
         for ((track, id) in feedLikes) {
-            if (track !in profiles[id]?.trackIds.orEmpty() && track !in running[id].orEmpty()) {
+            if (track !in profiles[id]?.trackIds.orEmpty()) {
                 builder.removeLiker(track, id)
             }
         }
@@ -159,7 +206,7 @@ internal class SocialLikesSession(
                     likes.trackIds.forEach { builder.addLiker(it, user) }
                 }
                 entries to builder.build()
-            }
+            }.getOrNull()
             if (!isCurrent()) return@launch
             restored = true
             loadingCache = false
@@ -190,152 +237,160 @@ internal class SocialLikesSession(
             val following = state.value.followedUsers().toList()
             scope.launch { disk.withLock { read("cache") { cache.retain(owner, following) } } }
         }
-        if (now() < blockedUntil) return
         val active = state.value.feedItems.asSequence().flatMap {
             sequenceOf(it.likerId, it.reposterId, it.track?.artistId).filterNotNull()
         }
-        for (id in active + users.keys) {
-            if (id !in users || id in running) continue
-            val cached = profiles[id]
-            if (!force && cached != null && cached.syncedAtMs >= 0 && now() - cached.syncedAtMs in 0 until FRESH_MS) continue
-            pending.add(id)
+        val uncached = users.keys.asSequence().filterNot(profiles::containsKey)
+        val time = now()
+        for (id in active + uncached + users.keys) {
+            if (id !in users || id in pending) continue
+            val old = profiles[id]
+            val recent = !force && old != null && old.syncedAtMs >= 0 && time - old.syncedAtMs in 0 until FRESH_MS
+            if (recent && old.headComplete) continue
+            pending[id] = ProfileScan(id, old, if (recent) old.resume else null)
         }
-        repeat(minOf(WORKERS - running.size, pending.size)) {
+        dispatch(newWave = true)
+    }
+
+    /** Select work only when a slot actually opens, so a newly opened menu always gets first pick. */
+    private fun dispatch(newWave: Boolean = false) {
+        // After a sustained block, only a new sync or explicit menu request can restart the queue.
+        if (newWave && consecutive429 > BACKOFF_MS.size) consecutive429 = 0
+        while (scope.isActive && isCurrent() && inFlight < WORKERS &&
+            cooldown == null && consecutive429 <= BACKOFF_MS.size) {
+            val request = nextRequest() ?: return
+            inFlight++
+            if (requestIntervalMs > 0) pause(requestIntervalMs)
             scope.launch {
-                while (pending.isNotEmpty() && isCurrent()) {
-                    val id = pending.first()
-                    pending.remove(id)
-                    try {
-                        syncProfile(id)
-                    } finally {
-                        running.remove(id)
-                    }
+                try {
+                    request()
+                } finally {
+                    inFlight--
+                    dispatch()
                 }
             }
         }
     }
 
-    private suspend fun syncProfile(id: String) {
-        val old = profiles[id]
-        val known = old?.trackIds.orEmpty()
-        val fresh = linkedSetOf<String>()
-        running[id] = fresh
-        val visited = mutableSetOf<SocialCursor?>()
-        var cursor: SocialCursor? = null
-        var resumed = false
-        var complete = false
-        while (visited.size < PAGE_LIMIT && cursor !in visited) {
-            val page = slots.withPermit {
-                cooldown?.join()
-                if (!isCurrent() || id !in users) return
-                if (now() < blockedUntil) return@withPermit null
-                read("track_likes") { repository.getTrackLikes(id.toLong(), cursor) }
-            } ?: break
-            if (!isCurrent()) return
-            val user = users[id] ?: return
-            visited.add(cursor)
-            fresh.addAll(page.ids)
-            val builder = index.builder()
-            page.ids.forEach { builder.addLiker(it, user) }
+    private fun nextRequest(): (suspend () -> Unit)? {
+        val track = state.value.trackInfoId
+        val menu = menus[track]
+        if (track != null && menu != null && !menu.loading && !menu.failed && users.isNotEmpty() &&
+            menu.visited.size < 5 && menu.cursor !in menu.visited && state.value.likedBy(track).size < 3) {
+            menu.loading = true
+            return {
+                try {
+                    fetchPage("likers", { repository.getTrackLikers(track.toLong(), menu.cursor) }) { page ->
+                        if (page == null) menu.failed = true else publishMenu(track, menu, page)
+                    }
+                } finally {
+                    menu.loading = false
+                }
+            }
+        }
+        // Include in-flight reads in the barrier: not even a fast worker can start page two
+        // before every head (including retries) has finished. Resumed tails start in round one.
+        val round = pending.values.minOfOrNull { it.round } ?: return null
+        val scan = pending.values.firstOrNull { it.round == round && !it.running } ?: return null
+        scan.running = true
+        return {
+            try {
+                fetchPage("track_likes", { repository.getTrackLikes(scan.id.toLong(), scan.cursor) }) { page ->
+                    if (pending[scan.id] !== scan) return@fetchPage // Unfollowed during the read.
+                    if (page != null) checkpoint(scan, page)
+                    if (page == null || !scan.hasMore) pending.remove(scan.id, scan)
+                }
+            } finally {
+                scan.running = false
+            }
+        }
+    }
+
+    private suspend fun checkpoint(scan: ProfileScan, page: SocialPage) {
+        val id = scan.id
+        val user = users[id] ?: return
+        val result = scan.accept(page, now())
+        val previous = profiles.put(id, result)
+        val builder = index.builder()
+        page.ids.forEach { builder.addLiker(it, user) }
+        if (result.headComplete && previous != null) {
+            // A complete refresh can remove likes too. Keep independent feed/menu evidence.
+            previous.trackIds.forEach { if (it !in result.trackIds) builder.removeLiker(it, id) }
+            publishExtras(builder)
+        } else {
             index = builder.build()
             state.update { it.copy(likedByTrack = index) }
-            cursor = page.next
-            if (page.invalidContinuation) break
-            if (cursor == null) {
-                complete = true
-                break
-            }
-            // Refresh the head even for interrupted scans. Once caught up, jump to the saved tail.
-            if (!resumed && page.ids.isNotEmpty() && known.containsAll(page.ids)) {
-                if (old?.headComplete == true) {
-                    complete = true
-                    fresh.addAll(known.dropWhile { it != page.ids.last() })
-                    break
-                }
-                if (old?.resume != null) {
-                    cursor = old.resume
-                    resumed = true
-                    fresh.addAll(known)
-                }
-            }
-        }
-        if (fresh.isEmpty() && !complete) return
-        if (!complete) fresh.addAll(known)
-        val resume = cursor?.takeUnless { complete || it in visited }
-        // An interrupted page is a checkpoint, not a successful sync for the freshness window.
-        val syncedAt = if (complete || visited.size == PAGE_LIMIT) now() else -1L
-        val result = ProfileLikes(fresh, complete, syncedAt, resume)
-        profiles[id] = result
-        // A complete refresh can remove likes too. Keep independent feed/menu evidence.
-        val removed = known - fresh
-        if (removed.isNotEmpty()) {
-            val builder = index.builder()
-            removed.forEach { builder.removeLiker(it, id) }
-            publishExtras(builder)
         }
         if (cache != null) disk.withLock {
-            if (isCurrent() && id in users) read("cache") { cache.write(owner, id, result) }
+            if (isCurrent() && pending[id] === scan) read("cache") { cache.write(owner, id, result) }
         }
     }
 
     fun resolveMenuLiker() {
         val id = state.value.trackInfoId ?: return
-        val track = id.toLongOrNull()?.takeIf { it > 0 } ?: return
+        if (id.toLongOrNull()?.takeIf { it > 0 } == null) return
         if (!isCurrent() || loadingCache || users.isEmpty() || state.value.accountName == null ||
             state.value.likedBy(id).size >= 3) return
-        val menu = menus.getOrPut(id) { MenuLookup() }
-        if (menu.loading) return
-        menu.loading = true
-        scope.launch {
-            try {
-                while (menu.visited.size < 5 && menu.cursor !in menu.visited) {
-                    val page = slots.withPermit {
-                        cooldown?.join()
-                        val current = state.value
-                        if (!isCurrent() || now() < blockedUntil || current.trackInfoId != id || current.likedBy(id).size >= 3 ||
-                            users.isEmpty()) return@launch
-                        // Finish only the current page on dismissal; reopening resumes at its next cursor.
-                        read("likers") { repository.getTrackLikers(track, menu.cursor) }
-                    } ?: return@launch
-                    if (!isCurrent()) return@launch
-                    menu.visited.add(menu.cursor)
-                    menu.cursor = page.next
-                    val builder = index.builder()
-                    for (match in page.ids) {
-                        val user = users[match] ?: continue
-                        menu.matches.add(match)
-                        builder.addLiker(id, user)
-                        if (builder.getValue(id).size >= 3) break
-                    }
-                    index = builder.build()
-                    state.update { it.copy(likedByTrack = index) }
-                }
-            } finally {
-                menu.loading = false
-            }
+        menus.getOrPut(id) { MenuLookup() }.failed = false
+        dispatch(newWave = true)
+    }
+
+    private fun publishMenu(id: String, menu: MenuLookup, page: SocialPage) {
+        // Finish only the current page on dismissal; reopening resumes at its next cursor.
+        menu.visited.add(menu.cursor)
+        menu.cursor = page.next
+        val builder = index.builder()
+        for (match in page.ids) {
+            val user = users[match] ?: continue
+            menu.matches.add(match)
+            builder.addLiker(id, user)
+            if (builder.getValue(id).size >= 3) break
+        }
+        index = builder.build()
+        state.update { it.copy(likedByTrack = index) }
+    }
+
+    private fun pause(ms: Long) {
+        // A second in-flight 429 must not shorten a longer Retry-After from the first one.
+        val until = now() + ms
+        if (cooldown != null && until <= cooldownUntil) return
+        cooldownUntil = until
+        cooldown?.cancel()
+        cooldown = scope.launch {
+            delay(ms)
+            cooldown = null
+            dispatch()
         }
     }
 
-    private suspend fun <T> read(source: String, request: suspend () -> T): T? {
+    private suspend fun fetchPage(
+        source: String,
+        request: suspend () -> SocialPage,
+        consume: suspend (SocialPage?) -> Unit,
+    ) {
+        val result = read(source, request)
+        if (!isCurrent()) return
+        val error = result.exceptionOrNull() as? SoundCloudStatusException
+        if (error?.status == 429) {
+            // Do not consume the task: the same cursor becomes eligible after the shared pause.
+            val backoff = BACKOFF_MS.getOrNull(consecutive429++) ?: return
+            pause(maxOf(backoff, error.retryAfterMs ?: 0L))
+            return
+        }
+        if (result.isSuccess) consecutive429 = 0
+        consume(result.getOrNull())
+    }
+
+    private suspend fun <T> read(source: String, request: suspend () -> T): Result<T> {
         val result = try {
-            withContext(io) { request() }
+            Result.success(withContext(io) { request() })
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
-            if (e is SoundCloudStatusException && e.status == 429 && now() >= blockedUntil && cooldown?.isActive != true) {
-                // Share one pause across workers. A second burst ends this batch, not a retry loop.
-                if (cooldown == null) {
-                    cooldown = scope.launch { delay(2_000) }
-                } else {
-                    pending.clear()
-                    blockedUntil = now() + 30_000
-                    cooldown = null
-                }
-            }
             val reason = if (e is SoundCloudStatusException) "HTTP ${e.status}" else e.javaClass.simpleName
             warn("social $source failed: $reason")
-            null
+            Result.failure(e)
         }
         currentCoroutineContext().ensureActive()
         return result

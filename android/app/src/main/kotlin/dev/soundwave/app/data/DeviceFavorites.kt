@@ -12,6 +12,7 @@ import java.io.IOException
 internal class SoundCloudStatusException(
     val status: Int,
     val captcha: Boolean = false,
+    val retryAfterMs: Long? = null,
 ) : Exception("SoundCloud HTTP $status")
 
 /** Metadata only. Audio files remain in the downloads manifest. */

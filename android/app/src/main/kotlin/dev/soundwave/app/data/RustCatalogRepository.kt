@@ -788,7 +788,10 @@ class RustCatalogRepository(
             .header("Referer", "https://soundcloud.com/")
             .build()
         return publicHttp.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw SoundCloudStatusException(response.code)
+            if (!response.isSuccessful) {
+                val retryAfter = response.header("Retry-After")?.trim()?.toLongOrNull()?.coerceIn(1L, 60L)
+                throw SoundCloudStatusException(response.code, retryAfterMs = retryAfter?.times(1_000L))
+            }
             JSONTokener(response.body?.string().orEmpty()).nextValue()
         }
     }
