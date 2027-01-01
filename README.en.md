@@ -22,10 +22,10 @@ SoundWave brings a SoundCloud feed, an equalizer and an offline library to Andro
 | Feature | What you can do |
 | --- | --- |
 | Discovery | Browse Following and Discover, search by title, artist or genre, or paste a public track link. |
-| Player | Reorder the queue, tune the equalizer in Audio Lab and jump to a timestamp in a comment. |
-| Library | Sign in to manage playlists and follow artists. Listen offline to tracks you have permission to save. |
+| Player & track menu | Reorder the queue with drag and drop, tune the equalizer in Audio Lab, jump to a comment timestamp, and share tracks (including an offline QR code). |
+| Library & followed likes | Sign in to manage playlists and follow artists, and see which followed users liked a track across lists and the track menu. Listen offline to tracks you have permission to save. |
 | Data usage | Choose Data Saver for streaming or restrict new downloads to Wi-Fi. |
-| Appearance | Select a light, dark or system theme and choose an accent color. |
+| Appearance | Pick *Dark / Light / System* mode across 6 universal paired themes (Classic, Vanta, Gruvbox, Catppuccin, Tokyo Night, Nord), 17 accent presets (+ system & custom HEX), and 14 adaptive launcher icons. |
 
 [How to contribute screenshots](docs/screenshots/README.md)
 
