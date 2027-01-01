@@ -8,7 +8,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.scale
 import dev.soundwave.app.ui.theme.readableAccent
 
-internal fun genreColor(slug: String?, accent: Color, dark: Boolean): Color {
+internal fun genreColor(slug: String?, accent: Color, dark: Boolean, elevatedSurface: Color): Color {
     val key = slug.orEmpty().lowercase().filter { it.isLetterOrDigit() }
     val color = when (key) {
         "", "all", "allgenres", "allmusic" -> accent
@@ -25,7 +25,7 @@ internal fun genreColor(slug: String?, accent: Color, dark: Boolean): Color {
         "drumbass", "dnb" -> Color(0xFF60BEFF)
         else -> Color.hsv(Math.floorMod(key.hashCode(), 360).toFloat(), .58f, .98f)
     }
-    return color.readableAccent(dark)
+    return color.readableAccent(dark, elevatedSurface)
 }
 
 internal fun Modifier.genreGlow(color: Color, dark: Boolean) = drawWithCache {

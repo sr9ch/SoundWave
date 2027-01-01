@@ -8,23 +8,156 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import dev.soundwave.app.ui.state.AccentColor
+import dev.soundwave.app.ui.state.AppTheme
 
 // White text must stay legible even when the cover beneath it is entirely white.
 internal val ArtworkScrim = Color.Black.copy(alpha = .60f)
 internal val ArtworkSecondary = Color.White.copy(alpha = .90f)
 
-private val DarkSurface = Color(0xFF121212)
-private val LightSurface = Color(0xFFFAFAFA)
-private val DarkElevated = Color(0xFF202020)
-private val LightElevated = Color(0xFFEFEFF1)
+// Preserve the original swatches for previews. Contrast correction only happens at use time.
+@Immutable
+internal class ThemePalette(
+    val dark: Boolean,
+    val bgCanvas: Color,
+    val surfaceBase: Color,
+    val surfaceElevated: Color,
+    val surfaceHigh: Color,
+    val borderSubtle: Color,
+    val textPrimary: Color,
+    val textSecondary: Color,
+    val textMuted: Color,
+    val defaultAccent: Color,
+    val statusOffline: Color,
+    val statusError: Color,
+)
 
-// Accents also color small text. Only adjust a chosen shade when it would be hard to read.
-internal fun Color.readableAccent(dark: Boolean): Color {
-    // Elevated menus are lighter in dark mode and darker in light mode. The stricter
-    // threshold covers both surfaces without changing the saved color or the default orange.
-    val surface = if (dark) DarkElevated else LightElevated
-    val limit = if (dark) (surface.luminance() + 0.05f) * 4.5f else (surface.luminance() + 0.05f) / 4.5f
-    fun readable(color: Color) = if (dark) color.luminance() + 0.05f >= limit else color.luminance() + 0.05f <= limit
+private val Black = ThemePalette(
+    dark = true,
+    bgCanvas = Color(0xFF000000), surfaceBase = Color(0xFF121212),
+    surfaceElevated = Color(0xFF202020), surfaceHigh = Color(0xFF2A2A2A),
+    borderSubtle = Color(0xFF333333), textPrimary = Color(0xFFFFFFFF),
+    textSecondary = Color(0xFFB5B5B5), textMuted = Color(0xFF939393),
+    defaultAccent = Color(0xFFFF5500), statusOffline = Color(0xFF34D399),
+    statusError = Color(0xFFF87171),
+)
+
+private val White = ThemePalette(
+    dark = false,
+    bgCanvas = Color(0xFFFFFFFF), surfaceBase = Color(0xFFFAFAFA),
+    surfaceElevated = Color(0xFFEFEFF1), surfaceHigh = Color(0xFFE3E3E6),
+    borderSubtle = Color(0xFFD1D1D4), textPrimary = Color(0xFF111113),
+    textSecondary = Color(0xFF505056), textMuted = Color(0xFF64646B),
+    defaultAccent = Color(0xFFFF5500), statusOffline = Color(0xFF087453),
+    statusError = Color(0xFFB32332),
+)
+
+private val Vantablack = ThemePalette(
+    dark = true,
+    bgCanvas = Color(0xFF000000), surfaceBase = Color(0xFF060606),
+    surfaceElevated = Color(0xFF0F0F10), surfaceHigh = Color(0xFF19191B),
+    borderSubtle = Color(0xFF222225), textPrimary = Color(0xFFF5F5F7),
+    textSecondary = Color(0xFFA8A8AE), textMuted = Color(0xFF7E7E86),
+    defaultAccent = Color(0xFFE4E4E7), statusOffline = Color(0xFF34D399),
+    statusError = Color(0xFFF87171),
+)
+
+private val Gruvbox = ThemePalette(
+    dark = true,
+    bgCanvas = Color(0xFF282828), surfaceBase = Color(0xFF1D2021),
+    surfaceElevated = Color(0xFF3C3836), surfaceHigh = Color(0xFF504945),
+    borderSubtle = Color(0xFF665C54), textPrimary = Color(0xFFEBDBB2),
+    textSecondary = Color(0xFFD5C4A1), textMuted = Color(0xFFA89984),
+    defaultAccent = Color(0xFFFE8019), statusOffline = Color(0xFFB8BB26),
+    statusError = Color(0xFFFB4934),
+)
+
+private val CatppuccinMocha = ThemePalette(
+    dark = true,
+    bgCanvas = Color(0xFF1E1E2E), surfaceBase = Color(0xFF181825),
+    surfaceElevated = Color(0xFF313244), surfaceHigh = Color(0xFF45475A),
+    borderSubtle = Color(0xFF585B70), textPrimary = Color(0xFFCDD6F4),
+    textSecondary = Color(0xFFBAC2DE), textMuted = Color(0xFFA6ADC8),
+    defaultAccent = Color(0xFFCBA6F7), statusOffline = Color(0xFFA6E3A1),
+    statusError = Color(0xFFF38BA8),
+)
+
+private val CatppuccinLatte = ThemePalette(
+    dark = false,
+    bgCanvas = Color(0xFFEFF1F5), surfaceBase = Color(0xFFE6E9EF),
+    surfaceElevated = Color(0xFFCCD0DA), surfaceHigh = Color(0xFFBCC0CC),
+    borderSubtle = Color(0xFFACB0BE), textPrimary = Color(0xFF4C4F69),
+    textSecondary = Color(0xFF5C5F77), textMuted = Color(0xFF6C6F85),
+    defaultAccent = Color(0xFF8839EF), statusOffline = Color(0xFF40A02B),
+    statusError = Color(0xFFD20F39),
+)
+
+private val TokyoNight = ThemePalette(
+    dark = true,
+    bgCanvas = Color(0xFF1A1B26), surfaceBase = Color(0xFF16161E),
+    surfaceElevated = Color(0xFF24283B), surfaceHigh = Color(0xFF2F3549),
+    borderSubtle = Color(0xFF3B4261), textPrimary = Color(0xFFC0CAF5),
+    textSecondary = Color(0xFFA9B1D6), textMuted = Color(0xFF7E84A4),
+    defaultAccent = Color(0xFF7AA2F7), statusOffline = Color(0xFF9ECE6A),
+    statusError = Color(0xFFF7768E),
+)
+
+private val Nord = ThemePalette(
+    dark = true,
+    bgCanvas = Color(0xFF2E3440), surfaceBase = Color(0xFF272C36),
+    surfaceElevated = Color(0xFF3B4252), surfaceHigh = Color(0xFF434C5E),
+    borderSubtle = Color(0xFF4C566A), textPrimary = Color(0xFFECEFF4),
+    textSecondary = Color(0xFFD8DEE9), textMuted = Color(0xFFA8B2C5),
+    defaultAccent = Color(0xFF88C0D0), statusOffline = Color(0xFFA3BE8C),
+    statusError = Color(0xFFBF616A),
+)
+
+private val Dracula = ThemePalette(
+    dark = true,
+    bgCanvas = Color(0xFF282A36), surfaceBase = Color(0xFF21222C),
+    surfaceElevated = Color(0xFF343746), surfaceHigh = Color(0xFF44475A),
+    borderSubtle = Color(0xFF6272A4), textPrimary = Color(0xFFF8F8F2),
+    textSecondary = Color(0xFFC7C9D6), textMuted = Color(0xFF9AA0BA),
+    defaultAccent = Color(0xFFBD93F9), statusOffline = Color(0xFF50FA7B),
+    statusError = Color(0xFFFF5555),
+)
+
+private val RosePine = ThemePalette(
+    dark = true,
+    bgCanvas = Color(0xFF191724), surfaceBase = Color(0xFF1F1D2E),
+    surfaceElevated = Color(0xFF26233A), surfaceHigh = Color(0xFF403D52),
+    borderSubtle = Color(0xFF524F67), textPrimary = Color(0xFFE0DEF4),
+    textSecondary = Color(0xFFB8B4CF), textMuted = Color(0xFF908CAA),
+    defaultAccent = Color(0xFFEBBCBA), statusOffline = Color(0xFF9CCFD8),
+    statusError = Color(0xFFEB6F92),
+)
+
+internal fun AppTheme.palette(systemDark: Boolean): ThemePalette = when (this) {
+    AppTheme.SYSTEM -> if (systemDark) Black else White
+    AppTheme.BLACK -> Black
+    AppTheme.WHITE -> White
+    AppTheme.VANTABLACK -> Vantablack
+    AppTheme.GRUVBOX -> Gruvbox
+    AppTheme.CATPPUCCIN_MOCHA -> CatppuccinMocha
+    AppTheme.CATPPUCCIN_LATTE -> CatppuccinLatte
+    AppTheme.TOKYO_NIGHT -> TokyoNight
+    AppTheme.NORD -> Nord
+    AppTheme.DRACULA -> Dracula
+    AppTheme.ROSE_PINE -> RosePine
+}
+
+// Pick the ink with the larger WCAG contrast ratio on an opaque fill.
+internal fun Color.contrastingInk(): Color {
+    val value = luminance() + 0.05f
+    return if (value / 0.05f >= 1.05f / value) Color.Black else Color.White
+}
+
+// Elevated menus are the strictest of canvas, base and elevated for each palette.
+internal fun Color.readableAccent(dark: Boolean, elevatedSurface: Color): Color {
+    val background = elevatedSurface.luminance() + 0.05f
+    fun readable(color: Color): Boolean {
+        val foreground = color.luminance() + 0.05f
+        return (if (dark) foreground / background else background / foreground) >= 4.5f
+    }
     if (readable(this)) return this
     val ink = if (dark) Color.White else Color.Black
     var low = 0f
@@ -37,52 +170,67 @@ internal fun Color.readableAccent(dark: Boolean): Color {
 }
 
 @Immutable
-internal class AccentTones(dark: Color, light: Color = dark) {
-    val onDark = dark.readableAccent(true)
-    val onLight = light.readableAccent(false)
-}
+internal class AccentTones(val onDark: Color, val onLight: Color = onDark)
 
 private val Orange = AccentTones(Color(0xFFFF5500), Color(0xFFC54100))
 
 @Immutable
 internal class SoundWaveColors(
-    val dark: Boolean,
+    private val palette: ThemePalette,
     choice: AccentColor,
     private val system: AccentTones = Orange,
     private val custom: AccentTones = Orange,
 ) {
+    val dark = palette.dark
+    val bgCanvas = palette.bgCanvas
+    val surfaceBase = palette.surfaceBase
+    val surfaceElevated = palette.surfaceElevated
+    val surfaceHigh = palette.surfaceHigh
+    val borderSubtle = palette.borderSubtle
+    val textPrimary = palette.textPrimary.readableAccent(dark, surfaceElevated)
+    val textSecondary = palette.textSecondary.readableAccent(dark, surfaceElevated)
+    val textMuted = palette.textMuted.readableAccent(dark, surfaceElevated)
+    val statusOffline = palette.statusOffline
+    val statusError = palette.statusError
+
     private fun tones(choice: AccentColor): AccentTones = when (choice) {
+        AccentColor.THEME -> if (palette == Black || palette == White) Orange else AccentTones(palette.defaultAccent)
         AccentColor.ORANGE -> Orange
         AccentColor.BLUE -> AccentTones(Color(0xFF86A9C9), Color(0xFF3D6689))
         AccentColor.SAGE -> AccentTones(Color(0xFF8EB6A0), Color(0xFF406E57))
         AccentColor.LAVENDER -> AccentTones(Color(0xFFB4A0CE), Color(0xFF705791))
         AccentColor.ROSE -> AccentTones(Color(0xFFD19BA6), Color(0xFF934D60))
+        AccentColor.MONO -> AccentTones(Color.White, Color(0xFF27272A))
+        AccentColor.CRIMSON -> AccentTones(Color(0xFFFF5476), Color(0xFFB71040))
+        AccentColor.CORAL -> AccentTones(Color(0xFFFF806C), Color(0xFFB83D32))
+        AccentColor.AMBER -> AccentTones(Color(0xFFFFAB36), Color(0xFF985300))
+        AccentColor.GOLD -> AccentTones(Color(0xFFFFD75C), Color(0xFF826400))
+        AccentColor.PEACH -> AccentTones(Color(0xFFFFBA94), Color(0xFFA15336))
+        AccentColor.EMERALD -> AccentTones(Color(0xFF43D68F), Color(0xFF087345))
+        AccentColor.TEAL -> AccentTones(Color(0xFF39C8B8), Color(0xFF006F69))
+        AccentColor.CYAN -> AccentTones(Color(0xFF55D8F3), Color(0xFF006C89))
+        AccentColor.INDIGO -> AccentTones(Color(0xFF929CFF), Color(0xFF4749B8))
+        AccentColor.VIOLET -> AccentTones(Color(0xFFB785FF), Color(0xFF7434C7))
+        AccentColor.MAGENTA -> AccentTones(Color(0xFFF579DB), Color(0xFFA12185))
         AccentColor.SYSTEM -> system
         AccentColor.CUSTOM -> custom
     }
 
-    fun swatch(choice: AccentColor): Color = if (dark) tones(choice).onDark else tones(choice).onLight
+    fun swatch(choice: AccentColor): Color {
+        val tones = tones(choice)
+        return (if (dark) tones.onDark else tones.onLight).readableAccent(dark, surfaceElevated)
+    }
 
-    val bgCanvas = if (dark) Color.Black else Color.White
-    val surfaceBase = if (dark) DarkSurface else LightSurface
-    val surfaceElevated = if (dark) DarkElevated else LightElevated
-    val surfaceHigh = if (dark) Color(0xFF2A2A2A) else Color(0xFFE3E3E6)
-    val borderSubtle = if (dark) Color(0xFF333333) else Color(0xFFD1D1D4)
-    val textPrimary = if (dark) Color.White else Color(0xFF111113)
-    val textSecondary = if (dark) Color(0xFFB5B5B5) else Color(0xFF505056)
-    val textMuted = if (dark) Color(0xFF939393) else Color(0xFF64646B)
-    private val selected = tones(choice)
-    val accent = if (dark) selected.onDark else selected.onLight
-    val inverseAccent = if (dark) selected.onLight else selected.onDark
-    val accentOnArtwork = selected.onDark
-    val accentStrong = if (dark && choice == AccentColor.ORANGE) Color(0xFFFF7722)
+    val accent = swatch(choice)
+    val inverseAccent = if (dark) tones(choice).onLight.readableAccent(false, White.surfaceElevated)
+        else tones(choice).onDark.readableAccent(true, Black.surfaceElevated)
+    val accentOnArtwork = if (dark) accent else inverseAccent
+    val accentStrong = if (dark && choice == AccentColor.ORANGE) Color(0xFFFF7722).readableAccent(dark, surfaceElevated)
         else lerp(accent, textPrimary, 0.18f)
     val accentSoft = accent.copy(alpha = if (dark) 0.16f else 0.10f)
-    val statusOffline = if (dark) Color(0xFF34D399) else Color(0xFF087453)
-    val statusError = if (dark) Color(0xFFF87171) else Color(0xFFB32332)
 }
 
-internal val LocalSoundWaveColors = staticCompositionLocalOf { SoundWaveColors(true, AccentColor.ORANGE) }
+internal val LocalSoundWaveColors = staticCompositionLocalOf { SoundWaveColors(Black, AccentColor.ORANGE) }
 
 val BgCanvas @Composable @ReadOnlyComposable get() = LocalSoundWaveColors.current.bgCanvas
 val SurfaceBase @Composable @ReadOnlyComposable get() = LocalSoundWaveColors.current.surfaceBase

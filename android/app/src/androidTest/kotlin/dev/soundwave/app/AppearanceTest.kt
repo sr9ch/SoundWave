@@ -1,6 +1,9 @@
 package dev.soundwave.app
 
+import android.content.ComponentName
+import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.drawable.AdaptiveIconDrawable
 import android.os.Build
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
@@ -22,6 +25,7 @@ import dev.soundwave.app.ui.displayTitle
 import dev.soundwave.app.ui.gainLabel
 import dev.soundwave.app.ui.speedLabel
 import dev.soundwave.app.ui.state.AccentColor
+import dev.soundwave.app.ui.state.AppIcon
 import dev.soundwave.app.ui.state.AppLanguage
 import dev.soundwave.app.ui.state.AppTheme
 import dev.soundwave.app.ui.state.AppearanceSettings
@@ -33,6 +37,7 @@ import dev.soundwave.app.ui.theme.BgCanvas
 import dev.soundwave.app.ui.theme.SoundWaveColors
 import dev.soundwave.app.ui.theme.SoundWaveTheme
 import dev.soundwave.app.ui.theme.TextPrimary
+import dev.soundwave.app.ui.theme.palette
 import dev.soundwave.app.ui.timeAgo
 import org.json.JSONArray
 import org.json.JSONObject
@@ -46,6 +51,20 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class AppearanceTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun everyLauncherAliasTargetsMainAndLoadsItsAdaptiveLayers() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        for (icon in AppIcon.entries) {
+            val name = MainActivity::class.java.name + icon.aliasSuffix
+            val info = context.packageManager.getActivityInfo(ComponentName(context, name), PackageManager.MATCH_DISABLED_COMPONENTS)
+            assertEquals(MainActivity::class.java.name, info.targetActivity)
+            assertEquals(icon.drawable, info.icon)
+            val adaptive = context.getDrawable(info.icon) as AdaptiveIconDrawable
+            checkNotNull(adaptive.background)
+            checkNotNull(adaptive.foreground)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) checkNotNull(adaptive.monochrome)
+        }
+    }
 
     @Test fun systemThemeFollowsNightModeAndExplicitThemesOverrideIt() {
         val night = mutableStateOf(false)
@@ -90,7 +109,7 @@ class AppearanceTest {
                 colors.add(tint)
             }
         }
-        assertEquals(5, colors.size)
+        assertEquals(AccentColor.presets.size, colors.size)
     }
 
     @Test fun customAndSystemAccentsRespectTheSelectedBackground() {
@@ -128,7 +147,7 @@ class AppearanceTest {
             for (rgb in listOf(0x000000, 0xFFFFFF, 0x737373, 0x7D7D7D, 0x018FE5, 0xFFDDEE, 0x148128)) {
                 val tones = AccentTones(Color(rgb or 0xFF000000.toInt()))
                 for (choice in AccentColor.entries) {
-                    val colors = SoundWaveColors(dark, choice, system = tones, custom = tones)
+                    val colors = SoundWaveColors(AppTheme.SYSTEM.palette(dark), choice, system = tones, custom = tones)
                     for (surface in listOf(colors.surfaceBase, colors.surfaceElevated)) {
                         val a = colors.accent.luminance() + 0.05f
                         val b = surface.luminance() + 0.05f
@@ -188,7 +207,8 @@ class AppearanceTest {
     @Test fun preferencesRoundTripAndMessagesUseTheSelectedLanguage() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val before = AppearanceSettings.load(context)
-        val chosen = AppearanceSettings(AppLanguage.ENGLISH, AppTheme.SYSTEM, AccentColor.CUSTOM, 0x018FE5)
+        val chosen = AppearanceSettings(AppLanguage.ENGLISH, AppTheme.SYSTEM, AccentColor.CUSTOM, 0x018FE5,
+            appIcon = AppIcon.SAGE, matchIconToTheme = true)
         try {
             chosen.save(context)
             assertEquals(chosen, AppearanceSettings.load(context))

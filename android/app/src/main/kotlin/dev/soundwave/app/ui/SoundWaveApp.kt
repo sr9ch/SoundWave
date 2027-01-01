@@ -2,7 +2,6 @@ package dev.soundwave.app.ui
 
 import android.content.Context
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -79,7 +78,6 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
-import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.soundwave.app.R
@@ -119,7 +117,6 @@ import dev.soundwave.app.ui.state.UI_PREFS
 import dev.soundwave.app.ui.theme.AccentStrong
 import dev.soundwave.app.ui.theme.BgCanvas
 import dev.soundwave.app.ui.theme.BorderSubtle
-import dev.soundwave.app.ui.theme.LocalSoundWaveColors
 import dev.soundwave.app.ui.theme.MotionTokens
 import dev.soundwave.app.ui.theme.SoundWaveTheme
 import dev.soundwave.app.ui.theme.SurfaceBase
@@ -156,16 +153,6 @@ fun SoundWaveApp(
     }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     SoundWaveTheme(state.appearance) {
-        val window = LocalActivity.current?.window
-        val dark = LocalSoundWaveColors.current.dark
-        DisposableEffect(window, dark) {
-            window?.let {
-                val controller = WindowCompat.getInsetsController(it, it.decorView)
-                controller.isAppearanceLightStatusBars = !dark
-                controller.isAppearanceLightNavigationBars = !dark
-            }
-            onDispose { }
-        }
         SoundWaveHost(state, viewModel, updates, startWithLogin, openNowPlayingSignal, onPlaybackStarted)
     }
 }

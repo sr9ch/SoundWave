@@ -37,7 +37,7 @@ class ParityUiTest {
 
     @Test fun chartNamesAndFallbackMatchAcrossLoads() {
         val accent = Color(0xFFFF8800)
-        fun color(key: String?) = genreColor(key, accent, true)
+        fun color(key: String?) = genreColor(key, accent, true, Color.Black)
         assertEquals(color("HIP HOP"), color("hip-hop"))
         assertEquals(color(null), color("all-genres"))
         assertEquals(color("Jazz Fusion"), color("jazz-fusion"))
@@ -49,7 +49,7 @@ class ParityUiTest {
     @Test fun genreTextContrastsWithBothCanvases() {
         for (genre in listOf("hip-hop", "house", "dance", "r&b", "all-genres", "future-garage")) {
             for (dark in listOf(false, true)) {
-                val lum = genreColor(genre, Color.Yellow, dark).luminance()
+                val lum = genreColor(genre, Color.Yellow, dark, if (dark) Color.Black else Color.White).luminance()
                 val contrast = if (dark) (lum + .05f) / .05f else 1.05f / (lum + .05f)
                 assertTrue("$genre $dark", contrast >= 4.5f)
             }

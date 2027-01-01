@@ -3029,9 +3029,33 @@ class SoundWaveViewModel(
         }
     }
 
+    // Serialize launcher writes off the UI thread, including rapid theme changes and reset.
+    private val iconDispatcher = ioDispatcher.limitedParallelism(1)
+
     fun updateAppearance(settings: AppearanceSettings) {
+        val previous = _uiState.value.appearance
         _uiState.update { it.copy(appearance = settings) }
-        appContext?.let(settings::save)
+        val context = appContext ?: return
+        settings.save(context)
+        if (previous.effectiveIcon != settings.effectiveIcon) {
+            viewModelScope.launch {
+                try {
+                    withContext(iconDispatcher) { AppIconManager.apply(context, settings.effectiveIcon) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (failure: RuntimeException) {
+                    android.util.Log.w("SoundWave", "Launcher icon change failed", failure)
+                    // Keep unrelated edits and allow retrying the failed selection.
+                    val current = _uiState.value.appearance
+                    if (current.effectiveIcon != settings.effectiveIcon) return@launch
+                    val restored = current.copy(appIcon = previous.effectiveIcon, matchIconToTheme = false)
+                    restored.save(context)
+                    _uiState.update {
+                        it.copy(appearance = restored, snackbarMessage = UiMessage(R.string.icon_change_failed))
+                    }
+                }
+            }
+        }
     }
 
     fun updatePlayerSettings(settings: PlayerSettings) {

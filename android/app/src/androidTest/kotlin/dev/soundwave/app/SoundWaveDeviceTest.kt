@@ -58,6 +58,7 @@ import dev.soundwave.app.domain.TrackRestriction
 import dev.soundwave.app.ui.SoundWaveContent
 import dev.soundwave.app.ui.state.AccentColor
 import dev.soundwave.app.ui.state.ActiveModalSheet
+import dev.soundwave.app.ui.state.AppIcon
 import dev.soundwave.app.ui.state.AppLanguage
 import dev.soundwave.app.ui.state.AppTheme
 import dev.soundwave.app.ui.state.AppearanceSettings
@@ -655,8 +656,30 @@ class SoundWaveDeviceTest {
         tapText("Русский")
         tapIcon("Назад")
         tapText("Оформление")
-        compose.onNodeWithText("Системная").assertIsSelected()
+        compose.onNodeWithText("Система").assertIsSelected()
         compose.onNodeWithContentDescription("Шалфейный").assertIsSelected()
+    }
+
+    @Test
+    fun themeSelectionAppliesSignatureAndManualIconOverridesMatching() {
+        tapText("Библиотека")
+        tapIcon("Настройки")
+        tapText("Оформление")
+        compose.onNodeWithText("Catppuccin Latte").performScrollTo().performClick()
+        compose.onNodeWithText("По теме").assertIsSelected()
+        tapIcon("Коралловый")
+        compose.onNodeWithText("Подбирать под тему").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("Иконка: Catppuccin").assertIsSelected()
+        compose.onNodeWithText("Белая").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("Коралловый").assertIsSelected()
+        compose.onNodeWithContentDescription("Иконка: Белая").assertIsSelected()
+        tapIcon("Иконка: Nord")
+        compose.onNodeWithText("Подбирать под тему").assertIsOff()
+        compose.runOnIdle {
+            assertEquals(AppIcon.NORD, state.appearance.effectiveIcon)
+            model.resetPreferences()
+            assertEquals(AppearanceSettings(), state.appearance)
+        }
     }
 
     @Test
@@ -664,7 +687,7 @@ class SoundWaveDeviceTest {
         tapText("Библиотека")
         tapIcon("Настройки")
         tapText("Оформление")
-        tapText("Свой цвет")
+        compose.onNodeWithText("Свой цвет").performScrollTo().performClick()
         compose.onNodeWithContentDescription("Яркость").performSemanticsAction(SemanticsActions.SetProgress) { it(0f) }
         compose.onNodeWithText("000000").assertExists()
         compose.onNode(hasSetTextAction()).performTextReplacement("ZZZZZZ")
@@ -678,9 +701,9 @@ class SoundWaveDeviceTest {
             assertEquals(AccentColor.CUSTOM, state.appearance.accent)
             assertEquals(0x018FE5, state.appearance.customAccentRgb)
         }
-        tapText("Цвет системы")
+        compose.onNodeWithText("Цвет системы").performScrollTo().performClick()
         compose.onNodeWithText("Цвет системы").assertIsSelected()
-        tapText("Свой цвет")
+        compose.onNodeWithText("Свой цвет").performScrollTo().performClick()
         compose.onNodeWithText("018FE5").assertExists()
         compose.onNode(hasSetTextAction()).performTextReplacement("CC5500")
         tapText("Отмена")

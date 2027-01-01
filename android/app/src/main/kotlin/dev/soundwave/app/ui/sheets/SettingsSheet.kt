@@ -3,9 +3,7 @@ package dev.soundwave.app.ui.sheets
 import androidx.activity.compose.BackHandler
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -26,8 +24,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Cast
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -50,7 +46,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -62,18 +57,12 @@ import dev.soundwave.app.domain.StreamQuality
 import dev.soundwave.app.ui.components.AccountAvatar
 import dev.soundwave.app.ui.components.PrimaryButton
 import dev.soundwave.app.ui.screens.chooseAudioOutput
-import dev.soundwave.app.ui.state.AccentColor
 import dev.soundwave.app.ui.state.ActiveModalSheet
 import dev.soundwave.app.ui.state.AppLanguage
 import dev.soundwave.app.ui.state.AppTheme
 import dev.soundwave.app.ui.state.AppearanceSettings
 import dev.soundwave.app.ui.state.PlayerSettings
 import dev.soundwave.app.ui.state.SoundWaveUiState
-import dev.soundwave.app.ui.theme.Accent
-import dev.soundwave.app.ui.theme.AccentSoft
-import dev.soundwave.app.ui.theme.BgCanvas
-import dev.soundwave.app.ui.theme.BorderSubtle
-import dev.soundwave.app.ui.theme.LocalSoundWaveColors
 import dev.soundwave.app.ui.theme.SurfaceElevated
 import dev.soundwave.app.ui.theme.TextPrimary
 import dev.soundwave.app.ui.theme.TextSecondary
@@ -167,13 +156,12 @@ internal fun SettingsScreen(
                         SettingsPage.APPEARANCE -> {
                             SectionTitle(stringResource(R.string.theme))
                             ChoiceRow(
-                                options = listOf(
-                                    AppTheme.BLACK to stringResource(R.string.theme_black),
-                                    AppTheme.WHITE to stringResource(R.string.theme_white),
-                                    AppTheme.SYSTEM to stringResource(R.string.theme_system),
-                                ), selected = appearance.theme,
-                            ) { onAppearanceChange(appearance.copy(theme = it)) }
+                                options = AppTheme.basic.map { it to stringResource(it.label) },
+                                selected = appearance.theme,
+                            ) { onAppearanceChange(appearance.selectTheme(it)) }
+                            ThemePicker(appearance, onAppearanceChange)
                             AccentPicker(appearance, onAppearanceChange)
+                            AppIconPicker(appearance, onAppearanceChange)
                         }
                         SettingsPage.LANGUAGE -> ChoiceRow(
                             options = listOf(AppLanguage.RUSSIAN to "Русский", AppLanguage.ENGLISH to "English"),
@@ -293,93 +281,14 @@ private fun <T> ChoiceRow(options: List<Pair<T, String>>, selected: T, onSelect:
             val checked = value == selected
             Box(
                 Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
-                    .background(if (checked) TextPrimary else SurfaceElevated)
+                    .background(if (checked) MaterialTheme.colorScheme.primary else SurfaceElevated)
                     .selectable(checked, role = Role.RadioButton) { onSelect(value) }
                     .heightIn(min = 48.dp).padding(horizontal = 4.dp, vertical = 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(label, color = if (checked) BgCanvas else TextSecondary,
+                Text(label, color = if (checked) MaterialTheme.colorScheme.onPrimary else TextSecondary,
                     style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
             }
         }
     }
-}
-
-@Composable
-private fun AccentPicker(appearance: AppearanceSettings, onChange: (AppearanceSettings) -> Unit) {
-    val colors = LocalSoundWaveColors.current
-    val selected = appearance.accent
-    var editing by rememberSaveable { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().padding(top = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(stringResource(R.string.accent_color), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-        val name = when (selected) {
-            AccentColor.CUSTOM -> "#${appearance.customAccentRgb.hexRgb()}"
-            AccentColor.SYSTEM -> "Android"
-            else -> stringResource(selected.label)
-        }
-        Text(name, color = TextSecondary, style = MaterialTheme.typography.bodySmall)
-    }
-    Column(Modifier.fillMaxWidth().selectableGroup().padding(top = 8.dp, bottom = 16.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            AccentColor.presets.forEach { choice ->
-                val checked = choice == selected
-                val label = stringResource(choice.label)
-                Box(
-                    Modifier.size(48.dp).clip(CircleShape)
-                        .selectable(checked, role = Role.RadioButton) { onChange(appearance.copy(accent = choice)) }
-                        .semantics { contentDescription = label },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (checked) Box(Modifier.size(42.dp).border(2.dp, Accent, CircleShape))
-                    Box(Modifier.size(32.dp).background(colors.swatch(choice), CircleShape), contentAlignment = Alignment.Center) {
-                        if (checked) Icon(Icons.Rounded.Check, null, Modifier.size(20.dp), tint = BgCanvas)
-                    }
-                }
-            }
-        }
-        Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (choice in listOf(AccentColor.SYSTEM, AccentColor.CUSTOM)) {
-                val checked = selected == choice
-                val shape = RoundedCornerShape(12.dp)
-                Row(
-                    Modifier.weight(1f).clip(shape)
-                        .background(if (checked) AccentSoft else SurfaceElevated)
-                        .border(1.dp, if (checked) Accent else BorderSubtle, shape)
-                        .selectable(checked, role = Role.RadioButton) {
-                            if (choice == AccentColor.CUSTOM) editing = true
-                            else onChange(appearance.copy(accent = choice))
-                        }
-                        .heightIn(min = 50.dp).padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Box(Modifier.size(24.dp).background(colors.swatch(choice), CircleShape), contentAlignment = Alignment.Center) {
-                        if (checked) Icon(Icons.Rounded.Check, null, Modifier.size(18.dp), tint = BgCanvas)
-                        else if (choice == AccentColor.CUSTOM) Icon(Icons.Rounded.Edit, null, Modifier.size(14.dp), tint = BgCanvas)
-                    }
-                    Text(stringResource(choice.label), style = MaterialTheme.typography.labelLarge, color = TextPrimary)
-                }
-            }
-        }
-    }
-    if (editing) {
-        CustomAccentDialog(
-            initialRgb = appearance.customAccentRgb,
-            onDismiss = { editing = false },
-            onSave = { rgb ->
-                onChange(appearance.copy(accent = AccentColor.CUSTOM, customAccentRgb = rgb))
-                editing = false
-            },
-        )
-    }
-}
-
-private val AccentColor.label: Int get() = when (this) {
-    AccentColor.ORANGE -> R.string.orange
-    AccentColor.BLUE -> R.string.blue
-    AccentColor.SAGE -> R.string.sage
-    AccentColor.LAVENDER -> R.string.lavender
-    AccentColor.ROSE -> R.string.rose
-    AccentColor.SYSTEM -> R.string.accent_system
-    AccentColor.CUSTOM -> R.string.accent_custom
 }

@@ -165,7 +165,7 @@ fun HomeScreen(
                     ) {
                         items(chartFilters) { genre ->
                             val selected = selectedGenre == genre
-                            val tint = if (selected) genreColor(genre?.slug, AccentStrong, dark) else TextSecondary
+                            val tint = if (selected) genreColor(genre?.slug, AccentStrong, dark, SurfaceElevated) else TextSecondary
                             Box(
                                 Modifier.heightIn(min = 48.dp).selectable(selected) {
                                     if (!selected) onChartGenre(genre.takeUnless { it == home.selectedGenre })
@@ -182,7 +182,7 @@ fun HomeScreen(
                         }
                     }
                     val glow by animateColorAsState(
-                        genreColor(selectedGenre?.slug, AccentStrong, dark), tween(360), label = "chart glow",
+                        genreColor(selectedGenre?.slug, AccentStrong, dark, SurfaceElevated), tween(360), label = "chart glow",
                     )
                     Box(Modifier.fillMaxWidth().genreGlow(glow, dark)) {
                         when {

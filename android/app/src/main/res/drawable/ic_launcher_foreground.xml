@@ -4,6 +4,6 @@
     <group >
         <path android:strokeColor="#FFFFFF" android:strokeWidth="6.4"
             android:strokeLineCap="round" android:strokeLineJoin="round"
-            android:pathData="M 28,55 L 33,55 C 35,55 36,54 37,51 L 40,41 C 41,38 43,38 43.5,41 L 47,69 C 47.5,72 49.5,72 50.5,69 L 58,35 C 58.5,32 60.5,32 61,35 L 64.5,63 C 65,66 67,66 68,63 L 71,53 C 72,50 73,49 75,49 L 80,49" />
+            android:pathData="@string/launcher_wave_path" />
     </group>
 </vector>
