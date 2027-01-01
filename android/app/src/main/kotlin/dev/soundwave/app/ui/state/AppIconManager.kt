@@ -10,8 +10,10 @@ import dev.soundwave.app.R
 enum class AppIcon(val aliasSuffix: String, val drawable: Int, @get:StringRes val label: Int) {
     DEFAULT("Default", R.mipmap.ic_launcher, R.string.app_name),
     VANTABLACK("Vantablack", R.mipmap.ic_launcher_vantablack, R.string.theme_vantablack),
+    VANTAWHITE("Vantawhite", R.mipmap.ic_launcher_vantawhite, R.string.theme_vantawhite),
     WHITE("White", R.mipmap.ic_launcher_white, R.string.theme_white),
-    GRUVBOX("Gruvbox", R.mipmap.ic_launcher_gruvbox, R.string.theme_gruvbox),
+    GRUVBOX("Gruvbox", R.mipmap.ic_launcher_gruvbox, R.string.theme_gruvbox_dark),
+    GRUVBOX_LIGHT("GruvboxLight", R.mipmap.ic_launcher_gruvbox_light, R.string.theme_gruvbox_light),
     CATPPUCCIN("Catppuccin", R.mipmap.ic_launcher_catppuccin, R.string.icon_catppuccin),
     TOKYO_NIGHT("TokyoNight", R.mipmap.ic_launcher_tokyo_night, R.string.theme_tokyo_night),
     NORD("Nord", R.mipmap.ic_launcher_nord, R.string.theme_nord),

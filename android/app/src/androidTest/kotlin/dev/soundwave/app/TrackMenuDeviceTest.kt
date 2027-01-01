@@ -18,7 +18,7 @@ import dev.soundwave.app.ui.components.CompactTrack
 import dev.soundwave.app.ui.components.TrackRow
 import dev.soundwave.app.ui.sheets.TrackInfoSheet
 import dev.soundwave.app.ui.state.AppLanguage
-import dev.soundwave.app.ui.state.AppTheme
+import dev.soundwave.app.ui.state.ThemeMode
 import dev.soundwave.app.ui.state.AppearanceSettings
 import dev.soundwave.app.ui.theme.SoundWaveTheme
 import kotlinx.coroutines.runBlocking
@@ -41,7 +41,7 @@ class TrackMenuDeviceTest {
             permalinkUrl = "https://soundcloud.com/studio/pulse", isLiked = true,
             localPath = if (downloaded) "offline" else null,
         )
-        val appearance = if (english) AppearanceSettings(language = AppLanguage.ENGLISH, theme = AppTheme.WHITE)
+        val appearance = if (english) AppearanceSettings(language = AppLanguage.ENGLISH, themeMode = ThemeMode.LIGHT)
             else AppearanceSettings()
         compose.setContent {
             var track by remember { mutableStateOf(song) }

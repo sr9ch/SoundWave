@@ -19,23 +19,32 @@ enum class AppLanguage(val tag: String) {
     }
 }
 
-enum class AppTheme(@get:StringRes val label: Int, val icon: AppIcon) {
-    BLACK(R.string.theme_black, AppIcon.DEFAULT),
-    WHITE(R.string.theme_white, AppIcon.WHITE),
-    SYSTEM(R.string.theme_system, AppIcon.DEFAULT),
+enum class ThemeMode(@get:StringRes val label: Int) {
+    DARK(R.string.mode_dark),
+    LIGHT(R.string.mode_light),
+    SYSTEM(R.string.theme_system),
+}
+
+enum class DarkPalette(@get:StringRes val label: Int, val icon: AppIcon) {
+    CLASSIC(R.string.palette_classic_dark, AppIcon.DEFAULT),
     VANTABLACK(R.string.theme_vantablack, AppIcon.VANTABLACK),
-    GRUVBOX(R.string.theme_gruvbox, AppIcon.GRUVBOX),
+    GRUVBOX_DARK(R.string.theme_gruvbox_dark, AppIcon.GRUVBOX),
     CATPPUCCIN_MOCHA(R.string.theme_catppuccin_mocha, AppIcon.CATPPUCCIN),
-    CATPPUCCIN_LATTE(R.string.theme_catppuccin_latte, AppIcon.CATPPUCCIN),
     TOKYO_NIGHT(R.string.theme_tokyo_night, AppIcon.TOKYO_NIGHT),
     NORD(R.string.theme_nord, AppIcon.NORD),
     DRACULA(R.string.theme_dracula, AppIcon.DRACULA),
-    ROSE_PINE(R.string.theme_rose_pine, AppIcon.ROSE_PINE);
+    ROSE_PINE(R.string.theme_rose_pine, AppIcon.ROSE_PINE),
+}
 
-    companion object {
-        val basic = listOf(BLACK, WHITE, SYSTEM)
-        val collection = entries - basic.toSet()
-    }
+enum class LightPalette(@get:StringRes val label: Int, val icon: AppIcon) {
+    CLASSIC(R.string.palette_classic_light, AppIcon.WHITE),
+    VANTAWHITE(R.string.theme_vantawhite, AppIcon.VANTAWHITE),
+    GRUVBOX_LIGHT(R.string.theme_gruvbox_light, AppIcon.GRUVBOX_LIGHT),
+    CATPPUCCIN_LATTE(R.string.theme_catppuccin_latte, AppIcon.CATPPUCCIN),
+    ROSE_PINE_DAWN(R.string.theme_rose_pine_dawn, AppIcon.ROSE_PINE),
+    TOKYO_NIGHT_DAY(R.string.theme_tokyo_night_day, AppIcon.TOKYO_NIGHT),
+    NORD_LIGHT(R.string.theme_nord_light, AppIcon.NORD),
+    SOLARIZED_LIGHT(R.string.theme_solarized_light, AppIcon.DEFAULT),
 }
 
 enum class AccentGroup(@get:StringRes val label: Int) {
@@ -69,19 +78,39 @@ enum class AccentColor(@get:StringRes val label: Int, val group: AccentGroup? = 
 
 data class AppearanceSettings(
     val language: AppLanguage = AppLanguage.RUSSIAN,
-    val theme: AppTheme = AppTheme.BLACK,
+    val themeMode: ThemeMode = ThemeMode.DARK,
+    val darkPalette: DarkPalette = DarkPalette.CLASSIC,
+    val lightPalette: LightPalette = LightPalette.CLASSIC,
     val accent: AccentColor = AccentColor.ORANGE,
     // Keep the original RGB, not the shade adjusted for a particular background.
     val customAccentRgb: Int = DEFAULT_CUSTOM_RGB,
     val appIcon: AppIcon = AppIcon.DEFAULT,
     val matchIconToTheme: Boolean = false,
 ) {
-    // Keep the manual choice so turning off theme matching restores it.
-    val effectiveIcon: AppIcon get() = if (matchIconToTheme) theme.icon else appIcon
+    fun isDark(systemDark: Boolean): Boolean = when (themeMode) {
+        ThemeMode.DARK -> true
+        ThemeMode.LIGHT -> false
+        ThemeMode.SYSTEM -> systemDark
+    }
 
-    fun selectTheme(theme: AppTheme) = copy(
-        theme = theme,
-        accent = if (theme in AppTheme.basic) accent else AccentColor.THEME,
+    fun activeIcon(systemDark: Boolean): AppIcon {
+        if (!matchIconToTheme) return appIcon
+        return if (isDark(systemDark)) darkPalette.icon else lightPalette.icon
+    }
+
+    // Keep the manual choice so turning off theme matching restores it.
+    val effectiveIcon: AppIcon get() = activeIcon(systemDark = themeMode != ThemeMode.LIGHT)
+
+    fun selectMode(mode: ThemeMode) = copy(themeMode = mode)
+
+    fun selectDarkPalette(palette: DarkPalette) = copy(
+        darkPalette = palette,
+        accent = if (palette == DarkPalette.CLASSIC) accent else AccentColor.THEME,
+    )
+
+    fun selectLightPalette(palette: LightPalette) = copy(
+        lightPalette = palette,
+        accent = if (palette == LightPalette.CLASSIC) accent else AccentColor.THEME,
     )
 
     fun save(context: Context) {
@@ -93,7 +122,9 @@ data class AppearanceSettings(
     internal fun writeTo(editor: SharedPreferences.Editor) {
         with(editor) {
             putString(LANGUAGE, language.tag)
-            putString(THEME, theme.name)
+            putString(THEME_MODE, themeMode.name)
+            putString(DARK_PALETTE, darkPalette.name)
+            putString(LIGHT_PALETTE, lightPalette.name)
             putString(ACCENT, accent.name)
             putInt(CUSTOM_RGB, customAccentRgb)
             putString(ICON, appIcon.name)
@@ -103,7 +134,10 @@ data class AppearanceSettings(
 
     companion object {
         internal const val LANGUAGE = "app_language"
-        private const val THEME = "app_theme"
+        private const val LEGACY_THEME = "app_theme"
+        private const val THEME_MODE = "app_theme_mode"
+        private const val DARK_PALETTE = "app_dark_palette"
+        private const val LIGHT_PALETTE = "app_light_palette"
         private const val ACCENT = "app_accent"
         private const val CUSTOM_RGB = "app_custom_accent_rgb"
         private const val ICON = "app_icon"
@@ -116,16 +150,44 @@ data class AppearanceSettings(
         internal fun fromPreferences(values: Map<String, *>): AppearanceSettings {
             // A stale or malformed preference must not prevent either the UI or playback service starting.
             val language = values[LANGUAGE] as? String
-            val theme = values[THEME] as? String
             val accent = values[ACCENT] as? String
+            val rawMode = values[THEME_MODE] as? String
+            val rawDark = values[DARK_PALETTE] as? String
+            val rawLight = values[LIGHT_PALETTE] as? String
+            val hasNewTheme = rawMode != null || rawDark != null || rawLight != null
+            val (mode, dark, light) = if (hasNewTheme) {
+                Triple(
+                    ThemeMode.entries.find { it.name == rawMode } ?: ThemeMode.DARK,
+                    DarkPalette.entries.find { it.name == rawDark } ?: DarkPalette.CLASSIC,
+                    LightPalette.entries.find { it.name == rawLight } ?: LightPalette.CLASSIC,
+                )
+            } else {
+                migrateLegacyTheme(values[LEGACY_THEME] as? String)
+            }
             return AppearanceSettings(
                 language = AppLanguage.entries.find { it.tag == language } ?: AppLanguage.RUSSIAN,
-                theme = AppTheme.entries.find { it.name == theme } ?: AppTheme.BLACK,
+                themeMode = mode,
+                darkPalette = dark,
+                lightPalette = light,
                 accent = AccentColor.entries.find { it.name == accent } ?: AccentColor.ORANGE,
                 appIcon = AppIcon.entries.find { it.name == values[ICON] } ?: AppIcon.DEFAULT,
                 matchIconToTheme = values[MATCH_ICON] as? Boolean ?: false,
                 customAccentRgb = (values[CUSTOM_RGB] as? Int)?.takeIf { it in 0..0xFFFFFF } ?: DEFAULT_CUSTOM_RGB,
             )
+        }
+
+        private fun migrateLegacyTheme(legacy: String?): Triple<ThemeMode, DarkPalette, LightPalette> = when (legacy) {
+            "WHITE" -> Triple(ThemeMode.LIGHT, DarkPalette.CLASSIC, LightPalette.CLASSIC)
+            "SYSTEM" -> Triple(ThemeMode.SYSTEM, DarkPalette.CLASSIC, LightPalette.CLASSIC)
+            "VANTABLACK" -> Triple(ThemeMode.DARK, DarkPalette.VANTABLACK, LightPalette.CLASSIC)
+            "GRUVBOX" -> Triple(ThemeMode.DARK, DarkPalette.GRUVBOX_DARK, LightPalette.CLASSIC)
+            "CATPPUCCIN_MOCHA" -> Triple(ThemeMode.DARK, DarkPalette.CATPPUCCIN_MOCHA, LightPalette.CLASSIC)
+            "CATPPUCCIN_LATTE" -> Triple(ThemeMode.LIGHT, DarkPalette.CLASSIC, LightPalette.CATPPUCCIN_LATTE)
+            "TOKYO_NIGHT" -> Triple(ThemeMode.DARK, DarkPalette.TOKYO_NIGHT, LightPalette.CLASSIC)
+            "NORD" -> Triple(ThemeMode.DARK, DarkPalette.NORD, LightPalette.CLASSIC)
+            "DRACULA" -> Triple(ThemeMode.DARK, DarkPalette.DRACULA, LightPalette.CLASSIC)
+            "ROSE_PINE" -> Triple(ThemeMode.DARK, DarkPalette.ROSE_PINE, LightPalette.CLASSIC)
+            else -> Triple(ThemeMode.DARK, DarkPalette.CLASSIC, LightPalette.CLASSIC)
         }
     }
 }

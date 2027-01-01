@@ -27,8 +27,10 @@ import dev.soundwave.app.ui.speedLabel
 import dev.soundwave.app.ui.state.AccentColor
 import dev.soundwave.app.ui.state.AppIcon
 import dev.soundwave.app.ui.state.AppLanguage
-import dev.soundwave.app.ui.state.AppTheme
 import dev.soundwave.app.ui.state.AppearanceSettings
+import dev.soundwave.app.ui.state.DarkPalette
+import dev.soundwave.app.ui.state.LightPalette
+import dev.soundwave.app.ui.state.ThemeMode
 import dev.soundwave.app.ui.state.UI_PREFS
 import dev.soundwave.app.ui.state.UiMessage
 import dev.soundwave.app.ui.theme.Accent
@@ -37,7 +39,7 @@ import dev.soundwave.app.ui.theme.BgCanvas
 import dev.soundwave.app.ui.theme.SoundWaveColors
 import dev.soundwave.app.ui.theme.SoundWaveTheme
 import dev.soundwave.app.ui.theme.TextPrimary
-import dev.soundwave.app.ui.theme.palette
+import dev.soundwave.app.ui.theme.effectivePalette
 import dev.soundwave.app.ui.timeAgo
 import org.json.JSONArray
 import org.json.JSONObject
@@ -68,7 +70,7 @@ class AppearanceTest {
 
     @Test fun systemThemeFollowsNightModeAndExplicitThemesOverrideIt() {
         val night = mutableStateOf(false)
-        val theme = mutableStateOf(AppTheme.SYSTEM)
+        val theme = mutableStateOf(ThemeMode.SYSTEM)
         val accent = mutableStateOf(AccentColor.ORANGE)
         var background = Color.Unspecified
         var ink = Color.Unspecified
@@ -78,7 +80,7 @@ class AppearanceTest {
             val mode = if (night.value) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
             config.uiMode = (config.uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or mode
             CompositionLocalProvider(LocalConfiguration provides config) {
-                SoundWaveTheme(AppearanceSettings(theme = theme.value, accent = accent.value)) {
+                SoundWaveTheme(AppearanceSettings(themeMode = theme.value, accent = accent.value)) {
                     background = BgCanvas
                     ink = TextPrimary
                     tint = Accent
@@ -93,11 +95,11 @@ class AppearanceTest {
         compose.runOnIdle {
             assertEquals(Color.Black, background)
             assertEquals(Color(0xFFFF5500), tint)
-            theme.value = AppTheme.WHITE
+            theme.value = ThemeMode.LIGHT
         }
         compose.runOnIdle {
             assertEquals(Color.White, background)
-            theme.value = AppTheme.BLACK
+            theme.value = ThemeMode.DARK
             night.value = false
         }
         val colors = mutableSetOf<Color>()
@@ -125,7 +127,7 @@ class AppearanceTest {
         }
         compose.runOnIdle {
             assertTrue(tint.luminance() > 0.18f)
-            appearance.value = appearance.value.copy(theme = AppTheme.WHITE, customAccentRgb = 0xFFFFFF)
+            appearance.value = appearance.value.copy(themeMode = ThemeMode.LIGHT, customAccentRgb = 0xFFFFFF)
         }
         compose.runOnIdle {
             assertTrue(tint.luminance() < 0.18f)
@@ -134,7 +136,7 @@ class AppearanceTest {
         compose.runOnIdle {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) assertEquals(dynamicLightColorScheme(context).primary, tint)
             else assertTrue(tint.luminance() < 0.18f)
-            appearance.value = appearance.value.copy(theme = AppTheme.BLACK)
+            appearance.value = appearance.value.copy(themeMode = ThemeMode.DARK)
         }
         compose.runOnIdle {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) assertEquals(dynamicDarkColorScheme(context).primary, tint)
@@ -147,7 +149,7 @@ class AppearanceTest {
             for (rgb in listOf(0x000000, 0xFFFFFF, 0x737373, 0x7D7D7D, 0x018FE5, 0xFFDDEE, 0x148128)) {
                 val tones = AccentTones(Color(rgb or 0xFF000000.toInt()))
                 for (choice in AccentColor.entries) {
-                    val colors = SoundWaveColors(AppTheme.SYSTEM.palette(dark), choice, system = tones, custom = tones)
+                    val colors = SoundWaveColors(AppearanceSettings(themeMode = ThemeMode.SYSTEM).effectivePalette(dark), choice, system = tones, custom = tones)
                     for (surface in listOf(colors.surfaceBase, colors.surfaceElevated)) {
                         val a = colors.accent.luminance() + 0.05f
                         val b = surface.luminance() + 0.05f
@@ -191,12 +193,12 @@ class AppearanceTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val before = AppearanceSettings.load(context)
         val prefs = context.getSharedPreferences(UI_PREFS, 0)
-        val chosen = AppearanceSettings(AppLanguage.ENGLISH, AppTheme.WHITE, AccentColor.CUSTOM)
+        val chosen = AppearanceSettings(AppLanguage.ENGLISH, ThemeMode.LIGHT, accent = AccentColor.CUSTOM)
         try {
             chosen.save(context)
             prefs.edit().putString("app_custom_accent_rgb", "bad").apply()
             assertEquals(chosen, AppearanceSettings.load(context))
-            prefs.edit().putInt("app_language", 0).putBoolean("app_theme", false)
+            prefs.edit().putInt("app_language", 0).putBoolean("app_theme_mode", false)
                 .putInt("app_accent", 42).putInt("app_custom_accent_rgb", 0x238989).apply()
             assertEquals(AppearanceSettings(customAccentRgb = 0x238989), AppearanceSettings.load(context))
         } finally {
@@ -207,8 +209,8 @@ class AppearanceTest {
     @Test fun preferencesRoundTripAndMessagesUseTheSelectedLanguage() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val before = AppearanceSettings.load(context)
-        val chosen = AppearanceSettings(AppLanguage.ENGLISH, AppTheme.SYSTEM, AccentColor.CUSTOM, 0x018FE5,
-            appIcon = AppIcon.SAGE, matchIconToTheme = true)
+        val chosen = AppearanceSettings(AppLanguage.ENGLISH, ThemeMode.SYSTEM, DarkPalette.GRUVBOX_DARK,
+            LightPalette.GRUVBOX_LIGHT, AccentColor.CUSTOM, 0x018FE5, appIcon = AppIcon.SAGE, matchIconToTheme = true)
         try {
             chosen.save(context)
             assertEquals(chosen, AppearanceSettings.load(context))

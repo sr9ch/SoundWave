@@ -8,7 +8,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import dev.soundwave.app.ui.state.AccentColor
-import dev.soundwave.app.ui.state.AppTheme
+import dev.soundwave.app.ui.state.AppearanceSettings
+import dev.soundwave.app.ui.state.DarkPalette
+import dev.soundwave.app.ui.state.LightPalette
 
 // White text must stay legible even when the cover beneath it is entirely white.
 internal val ArtworkScrim = Color.Black.copy(alpha = .60f)
@@ -131,19 +133,90 @@ private val RosePine = ThemePalette(
     statusError = Color(0xFFEB6F92),
 )
 
-internal fun AppTheme.palette(systemDark: Boolean): ThemePalette = when (this) {
-    AppTheme.SYSTEM -> if (systemDark) Black else White
-    AppTheme.BLACK -> Black
-    AppTheme.WHITE -> White
-    AppTheme.VANTABLACK -> Vantablack
-    AppTheme.GRUVBOX -> Gruvbox
-    AppTheme.CATPPUCCIN_MOCHA -> CatppuccinMocha
-    AppTheme.CATPPUCCIN_LATTE -> CatppuccinLatte
-    AppTheme.TOKYO_NIGHT -> TokyoNight
-    AppTheme.NORD -> Nord
-    AppTheme.DRACULA -> Dracula
-    AppTheme.ROSE_PINE -> RosePine
+private val Vantawhite = ThemePalette(
+    dark = false,
+    bgCanvas = Color(0xFFFFFFFF), surfaceBase = Color(0xFFFAFAFA),
+    surfaceElevated = Color(0xFFF1F1F4), surfaceHigh = Color(0xFFE4E4E7),
+    borderSubtle = Color(0xFFD4D4D8), textPrimary = Color(0xFF09090B),
+    textSecondary = Color(0xFF3F3F46), textMuted = Color(0xFF52525B),
+    defaultAccent = Color(0xFF18181B), statusOffline = Color(0xFF087453),
+    statusError = Color(0xFFB32332),
+)
+
+private val GruvboxLight = ThemePalette(
+    dark = false,
+    bgCanvas = Color(0xFFFBF1C7), surfaceBase = Color(0xFFF2E5BC),
+    surfaceElevated = Color(0xFFEBDBB2), surfaceHigh = Color(0xFFD5C4A1),
+    borderSubtle = Color(0xFFBDAE93), textPrimary = Color(0xFF3C3836),
+    textSecondary = Color(0xFF504945), textMuted = Color(0xFF665C54),
+    defaultAccent = Color(0xFFAF3A03), statusOffline = Color(0xFF5D6B09),
+    statusError = Color(0xFF9D0006),
+)
+
+private val RosePineDawn = ThemePalette(
+    dark = false,
+    bgCanvas = Color(0xFFFAF4ED), surfaceBase = Color(0xFFFFFAF3),
+    surfaceElevated = Color(0xFFF2E9E1), surfaceHigh = Color(0xFFDFDAD9),
+    borderSubtle = Color(0xFFCECACD), textPrimary = Color(0xFF464261),
+    textSecondary = Color(0xFF575279), textMuted = Color(0xFF6E6A86),
+    defaultAccent = Color(0xFFB44B68), statusOffline = Color(0xFF286983),
+    statusError = Color(0xFFA93B5C),
+)
+
+private val TokyoNightDay = ThemePalette(
+    dark = false,
+    bgCanvas = Color(0xFFE1E2E7), surfaceBase = Color(0xFFD5D6DB),
+    surfaceElevated = Color(0xFFC8C9D1), surfaceHigh = Color(0xFFB7B8C4),
+    borderSubtle = Color(0xFFA8AECB), textPrimary = Color(0xFF24283B),
+    textSecondary = Color(0xFF374162), textMuted = Color(0xFF4C5675),
+    defaultAccent = Color(0xFF2158B5), statusOffline = Color(0xFF3D6421),
+    statusError = Color(0xFFB51B4B),
+)
+
+private val NordLight = ThemePalette(
+    dark = false,
+    bgCanvas = Color(0xFFECEFF4), surfaceBase = Color(0xFFE5E9F0),
+    surfaceElevated = Color(0xFFD8DEE9), surfaceHigh = Color(0xFFC8D0DF),
+    borderSubtle = Color(0xFFB6C0D2), textPrimary = Color(0xFF2E3440),
+    textSecondary = Color(0xFF3B4252), textMuted = Color(0xFF4C566A),
+    defaultAccent = Color(0xFF3A6190), statusOffline = Color(0xFF3D6538),
+    statusError = Color(0xFF9E2F3A),
+)
+
+private val SolarizedLight = ThemePalette(
+    dark = false,
+    bgCanvas = Color(0xFFFDF6E3), surfaceBase = Color(0xFFEEE8D5),
+    surfaceElevated = Color(0xFFE5DEC9), surfaceHigh = Color(0xFFD6CEB8),
+    borderSubtle = Color(0xFFC6BFA9), textPrimary = Color(0xFF073642),
+    textSecondary = Color(0xFF2E4A52), textMuted = Color(0xFF4F6268),
+    defaultAccent = Color(0xFF1A6FA8), statusOffline = Color(0xFF516B00),
+    statusError = Color(0xFFB22820),
+)
+
+internal fun DarkPalette.palette(): ThemePalette = when (this) {
+    DarkPalette.CLASSIC -> Black
+    DarkPalette.VANTABLACK -> Vantablack
+    DarkPalette.GRUVBOX_DARK -> Gruvbox
+    DarkPalette.CATPPUCCIN_MOCHA -> CatppuccinMocha
+    DarkPalette.TOKYO_NIGHT -> TokyoNight
+    DarkPalette.NORD -> Nord
+    DarkPalette.DRACULA -> Dracula
+    DarkPalette.ROSE_PINE -> RosePine
 }
+
+internal fun LightPalette.palette(): ThemePalette = when (this) {
+    LightPalette.CLASSIC -> White
+    LightPalette.VANTAWHITE -> Vantawhite
+    LightPalette.GRUVBOX_LIGHT -> GruvboxLight
+    LightPalette.CATPPUCCIN_LATTE -> CatppuccinLatte
+    LightPalette.ROSE_PINE_DAWN -> RosePineDawn
+    LightPalette.TOKYO_NIGHT_DAY -> TokyoNightDay
+    LightPalette.NORD_LIGHT -> NordLight
+    LightPalette.SOLARIZED_LIGHT -> SolarizedLight
+}
+
+internal fun AppearanceSettings.effectivePalette(systemDark: Boolean): ThemePalette =
+    if (isDark(systemDark)) darkPalette.palette() else lightPalette.palette()
 
 // Pick the ink with the larger WCAG contrast ratio on an opaque fill.
 internal fun Color.contrastingInk(): Color {

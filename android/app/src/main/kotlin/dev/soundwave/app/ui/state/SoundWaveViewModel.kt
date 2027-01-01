@@ -3037,18 +3037,22 @@ class SoundWaveViewModel(
         _uiState.update { it.copy(appearance = settings) }
         val context = appContext ?: return
         settings.save(context)
-        if (previous.effectiveIcon != settings.effectiveIcon) {
+        val systemDark = (context.resources.configuration.uiMode and
+            android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
+        val previousIcon = previous.activeIcon(systemDark)
+        val targetIcon = settings.activeIcon(systemDark)
+        if (previousIcon != targetIcon) {
             viewModelScope.launch {
                 try {
-                    withContext(iconDispatcher) { AppIconManager.apply(context, settings.effectiveIcon) }
+                    withContext(iconDispatcher) { AppIconManager.apply(context, targetIcon) }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (failure: RuntimeException) {
                     android.util.Log.w("SoundWave", "Launcher icon change failed", failure)
                     // Keep unrelated edits and allow retrying the failed selection.
                     val current = _uiState.value.appearance
-                    if (current.effectiveIcon != settings.effectiveIcon) return@launch
-                    val restored = current.copy(appIcon = previous.effectiveIcon, matchIconToTheme = false)
+                    if (current.activeIcon(systemDark) != targetIcon) return@launch
+                    val restored = current.copy(appIcon = previousIcon, matchIconToTheme = false)
                     restored.save(context)
                     _uiState.update {
                         it.copy(appearance = restored, snackbarMessage = UiMessage(R.string.icon_change_failed))

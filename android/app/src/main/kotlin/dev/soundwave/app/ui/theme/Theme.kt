@@ -65,7 +65,7 @@ fun SoundWaveTheme(
     appearance: AppearanceSettings = AppearanceSettings(),
     content: @Composable () -> Unit,
 ) {
-    val palette = appearance.theme.palette(isSystemInDarkTheme())
+    val palette = appearance.effectivePalette(isSystemInDarkTheme())
     val context = LocalContext.current
     // Android updates color resources when the wallpaper or the system palette changes.
     val system = remember(context, LocalConfiguration.current) { systemAccent(context) }

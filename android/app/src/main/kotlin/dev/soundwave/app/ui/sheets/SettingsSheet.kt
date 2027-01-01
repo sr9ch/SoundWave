@@ -59,7 +59,6 @@ import dev.soundwave.app.ui.components.PrimaryButton
 import dev.soundwave.app.ui.screens.chooseAudioOutput
 import dev.soundwave.app.ui.state.ActiveModalSheet
 import dev.soundwave.app.ui.state.AppLanguage
-import dev.soundwave.app.ui.state.AppTheme
 import dev.soundwave.app.ui.state.AppearanceSettings
 import dev.soundwave.app.ui.state.PlayerSettings
 import dev.soundwave.app.ui.state.SoundWaveUiState
@@ -153,16 +152,7 @@ internal fun SettingsScreen(
                                 SignOut(onLogout)
                             } else PrimaryButton(stringResource(R.string.sign_in_soundcloud), onLogin, Modifier.fillMaxWidth())
                         }
-                        SettingsPage.APPEARANCE -> {
-                            SectionTitle(stringResource(R.string.theme))
-                            ChoiceRow(
-                                options = AppTheme.basic.map { it to stringResource(it.label) },
-                                selected = appearance.theme,
-                            ) { onAppearanceChange(appearance.selectTheme(it)) }
-                            ThemePicker(appearance, onAppearanceChange)
-                            AccentPicker(appearance, onAppearanceChange)
-                            AppIconPicker(appearance, onAppearanceChange)
-                        }
+                        SettingsPage.APPEARANCE -> AppearanceSections(appearance, onAppearanceChange)
                         SettingsPage.LANGUAGE -> ChoiceRow(
                             options = listOf(AppLanguage.RUSSIAN to "Русский", AppLanguage.ENGLISH to "English"),
                             selected = appearance.language,

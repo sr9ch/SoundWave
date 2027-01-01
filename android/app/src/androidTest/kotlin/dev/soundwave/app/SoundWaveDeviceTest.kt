@@ -60,7 +60,9 @@ import dev.soundwave.app.ui.state.AccentColor
 import dev.soundwave.app.ui.state.ActiveModalSheet
 import dev.soundwave.app.ui.state.AppIcon
 import dev.soundwave.app.ui.state.AppLanguage
-import dev.soundwave.app.ui.state.AppTheme
+import dev.soundwave.app.ui.state.ThemeMode
+import dev.soundwave.app.ui.state.DarkPalette
+import dev.soundwave.app.ui.state.LightPalette
 import dev.soundwave.app.ui.state.AppearanceSettings
 import dev.soundwave.app.ui.state.SoundWaveViewModel
 import dev.soundwave.app.ui.state.UiMessage
@@ -615,16 +617,16 @@ class SoundWaveDeviceTest {
         tapText("Библиотека")
         tapIcon("Настройки")
         tapText("Оформление")
-        compose.onNodeWithText("Чёрная").assertIsSelected()
-        compose.onNodeWithContentDescription("Оранжевый").assertIsSelected()
-        tapText("Белая")
+        compose.onNodeWithText("Тёмная").assertIsSelected()
+        compose.onNodeWithContentDescription("Оранжевый").performScrollTo().assertIsSelected()
+        compose.onNodeWithText("Светлая").performScrollTo().performClick()
         tapIcon("Шалфейный")
         tapIcon("Назад")
         tapText("Язык")
         tapText("English")
         tapIcon("Back")
         tapText("Appearance")
-        compose.onNodeWithText("White").assertIsSelected()
+        compose.onNodeWithText("Light").assertIsSelected()
         compose.onNodeWithContentDescription("Sage").assertIsSelected()
         compose.onNodeWithText("Appearance").assertExists()
         tapIcon("Back")
@@ -637,7 +639,7 @@ class SoundWaveDeviceTest {
         tapIcon("Back")
         compose.onNodeWithText("Listening history").assertExists()
         compose.runOnIdle {
-            assertEquals(AppearanceSettings(AppLanguage.ENGLISH, AppTheme.WHITE, AccentColor.SAGE), state.appearance)
+            assertEquals(AppearanceSettings(AppLanguage.ENGLISH, ThemeMode.LIGHT, accent = AccentColor.SAGE), state.appearance)
             assertEquals("t1", state.currentTrackId)
             assertEquals(queue, state.queueTrackIds)
             assertTrue(state.isPlaying)
@@ -665,17 +667,23 @@ class SoundWaveDeviceTest {
         tapText("Библиотека")
         tapIcon("Настройки")
         tapText("Оформление")
-        compose.onNodeWithText("Catppuccin Latte").performScrollTo().performClick()
+        compose.onNodeWithText("Светлая").performScrollTo().performClick()
+        compose.onNodeWithText("Gruvbox Light").performScrollTo().performClick()
         compose.onNodeWithText("По теме").assertIsSelected()
         tapIcon("Коралловый")
         compose.onNodeWithText("Подбирать под тему").performScrollTo().performClick()
-        compose.onNodeWithContentDescription("Иконка: Catppuccin").assertIsSelected()
-        compose.onNodeWithText("Белая").performScrollTo().performClick()
-        compose.onNodeWithContentDescription("Коралловый").assertIsSelected()
-        compose.onNodeWithContentDescription("Иконка: Белая").assertIsSelected()
+        compose.onNodeWithContentDescription("Иконка: Gruvbox Light").assertIsSelected()
+        compose.onNodeWithText("Тёмная").performScrollTo().performClick()
+        compose.onNodeWithText("Vantablack").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("Иконка: Vantablack").assertIsSelected()
+        compose.onNodeWithText("Система").performScrollTo().performClick()
+        compose.onNodeWithText("Тёмные палитры").assertExists()
+        compose.onNodeWithText("Светлые палитры").assertExists()
         tapIcon("Иконка: Nord")
         compose.onNodeWithText("Подбирать под тему").assertIsOff()
         compose.runOnIdle {
+            assertEquals(DarkPalette.VANTABLACK, state.appearance.darkPalette)
+            assertEquals(LightPalette.GRUVBOX_LIGHT, state.appearance.lightPalette)
             assertEquals(AppIcon.NORD, state.appearance.effectiveIcon)
             model.resetPreferences()
             assertEquals(AppearanceSettings(), state.appearance)
