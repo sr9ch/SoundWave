@@ -1,13 +1,20 @@
 package dev.soundwave.app
 
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.soundwave.app.data.DemoCatalogRepository
+import dev.soundwave.app.domain.LikedByUser
+import dev.soundwave.app.ui.components.CompactTrack
 import dev.soundwave.app.ui.sheets.TrackInfoSheet
 import dev.soundwave.app.ui.state.AppLanguage
 import dev.soundwave.app.ui.state.AppTheme
@@ -25,7 +32,9 @@ class TrackMenuDeviceTest {
     @get:Rule val compose = createComposeRule()
     private val callbacks = mutableListOf<String>()
 
-    private fun render(english: Boolean = false, downloaded: Boolean = true) {
+    private val friend = LikedByUser("42", "Friend", null)
+
+    private fun render(english: Boolean = false, downloaded: Boolean = true, liker: LikedByUser? = friend) {
         val song = runBlocking { DemoCatalogRepository().getAllTracks().first() }.copy(
             id = "15", artistId = "84", title = "Pulse", artist = "Studio",
             permalinkUrl = "https://soundcloud.com/studio/pulse", isLiked = true,
@@ -37,7 +46,7 @@ class TrackMenuDeviceTest {
             var track by remember { mutableStateOf(song) }
             SoundWaveTheme(appearance) {
                 TrackInfoSheet(
-                    track = track, signedIn = true, accountName = "Listener", avatarUrl = null,
+                    track = track, signedIn = true, likedBy = liker,
                     isDownloading = false, filter = null, onFilter = {}, playlists = emptyList(),
                     onDismiss = { callbacks += "dismiss" }, onDownload = { callbacks += "download" },
                     onDeleteDownload = { callbacks += "delete" }, onAddToPlaylist = {}, onSaveTrack = {},
@@ -50,9 +59,33 @@ class TrackMenuDeviceTest {
         compose.onNodeWithTag("vinyl_header").assertIsDisplayed()
     }
 
+    @Test fun ownLikeAloneHasNoSocialLine() {
+        render(liker = null)
+        compose.onNodeWithText("Понравилось:", substring = true).assertDoesNotExist()
+        compose.onNodeWithContentDescription("Понравилось:", substring = true).assertDoesNotExist()
+    }
+
+    @Test fun longArtistEllipsizesBeforeTheLikerBadge() {
+        val song = runBlocking { DemoCatalogRepository().getAllTracks().first() }.copy(
+            artist = "Studio".repeat(60), isPreview = false,
+        )
+        compose.setContent {
+            SoundWaveTheme(AppearanceSettings()) {
+                CompactTrack(song, false, false, {}, Modifier.width(220.dp), friend) {}
+            }
+        }
+        val artist = compose.onNodeWithText(song.artist, useUnmergedTree = true)
+        val layout = mutableListOf<TextLayoutResult>()
+        artist.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layout) }
+        assertTrue(layout.single().isLineEllipsized(0))
+        val badge = compose.onNodeWithContentDescription("Понравилось: Friend", useUnmergedTree = true)
+        badge.assertIsDisplayed().assertWidthIsAtLeast(18.dp)
+        assertTrue(artist.getUnclippedBoundsInRoot().right <= badge.getUnclippedBoundsInRoot().left)
+    }
+
     @Test fun downloadedSongUsesOneRowAndMatchesTheActionOrder() {
         render()
-        compose.onNodeWithText("Понравилось: Listener").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Понравилось: Friend").assertIsDisplayed()
         val menu = compose.onNodeWithTag("track_menu").fetchSemanticsNode().boundsInRoot
         val header = compose.onNodeWithTag("vinyl_header").fetchSemanticsNode().boundsInRoot
         assertEquals(menu.width, header.width, 1f)
@@ -68,14 +101,14 @@ class TrackMenuDeviceTest {
         compose.onNodeWithText("Обновить офлайн-файл").performClick()
         compose.onNodeWithText("В избранном").performScrollTo().performClick()
         compose.onNodeWithText("Нравится").assertExists()
-        compose.onNodeWithText("Понравилось: Listener").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Понравилось: Friend").assertExists()
         compose.onNodeWithText("В конец очереди").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(listOf("download", "last", "dismiss"), callbacks) }
     }
 
     @Test fun lightThemeEnglishMenuScrollsToStationAndReport() {
         render(english = true, downloaded = false)
-        compose.onNodeWithText("liked by Listener").assertIsDisplayed()
+        compose.onNodeWithContentDescription("liked by Friend").assertIsDisplayed()
         compose.onNodeWithText("Download").assertExists()
         compose.onNodeWithText("Report").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Behind this track").assertIsDisplayed()

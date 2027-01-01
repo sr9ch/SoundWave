@@ -45,6 +45,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.soundwave.app.R
+import dev.soundwave.app.domain.LikedByUser
 import dev.soundwave.app.domain.Playlist
 import dev.soundwave.app.domain.formatDuration
 import dev.soundwave.app.ui.components.ArtworkTile
@@ -66,6 +67,7 @@ fun PlaylistScreen(
     onToggleLike: (String) -> Unit,
     onTrackInfo: (String) -> Unit,
     modifier: Modifier = Modifier,
+    likedBy: (String) -> LikedByUser? = { null },
     isLoading: Boolean = false,
     onTogglePlaylistPlayback: (() -> Unit)? = null,
 ) {
@@ -196,6 +198,7 @@ fun PlaylistScreen(
             ) { index, track ->
                 TrackRow(
                     track = track,
+                    likedBy = likedBy(track.id),
                     isCurrentTrack = track.id == currentTrackId,
                     isPlaying = isPlaying && track.id == currentTrackId,
                     onClick = {

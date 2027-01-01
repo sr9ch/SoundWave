@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import dev.soundwave.app.R
 import dev.soundwave.app.domain.ArtistSummary
+import dev.soundwave.app.domain.LikedByUser
 import dev.soundwave.app.domain.Playlist
 import dev.soundwave.app.domain.Track
 import dev.soundwave.app.ui.components.AvatarImage
@@ -68,6 +69,7 @@ fun ArtistScreen(
     onToggleLike: (String) -> Unit,
     onTrackInfo: (String) -> Unit,
     modifier: Modifier = Modifier,
+    likedBy: (String) -> LikedByUser? = { null },
     onOpenPlaylist: (String) -> Unit = {},
 ) {
     val trackIds = remember(tracks) { tracks.map { it.id } }
@@ -165,6 +167,7 @@ fun ArtistScreen(
             ) { track ->
                 TrackRow(
                     track = track,
+                    likedBy = likedBy(track.id),
                     isCurrentTrack = track.id == currentTrackId,
                     isPlaying = isPlaying && track.id == currentTrackId,
                     onClick = { onPlayTrack(track.id, trackIds) },

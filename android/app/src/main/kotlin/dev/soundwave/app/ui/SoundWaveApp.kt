@@ -737,6 +737,7 @@ fun SoundWaveContent(
                     (startedTrack.artistId == artist.id || state.artistTracks.any { it.id == startedTrack.id })
                 Column(Modifier.fillMaxSize().background(BgCanvas).navigationBarsPadding()) {
                     ArtistScreen(
+                        likedBy = state::likedBy,
                         modifier = Modifier.weight(1f),
                         artist = artist,
                         tracks = state.artistTracks.map { state.tracksById[it.id] ?: it },
@@ -772,6 +773,7 @@ fun SoundWaveContent(
                 val controlsCurrent = startedTrack != null && playlist.tracks.any { it.id == startedTrack.id }
                 Column(Modifier.fillMaxSize().background(BgCanvas).navigationBarsPadding()) {
                     PlaylistScreen(
+                        likedBy = state::likedBy,
                         modifier = Modifier.weight(1f),
                         playlist = playlist.copy(tracks = playlist.tracks.map { state.tracksById[it.id] ?: it }),
                         currentTrackId = state.currentTrackId,
@@ -887,8 +889,7 @@ fun SoundWaveContent(
                                 track = track,
                                 previewQueue = state.currentTrack?.isPreview == true,
                                 signedIn = state.accountId != null || state.accountName != null,
-                                accountName = state.accountName,
-                                avatarUrl = state.accountAvatarUrl,
+                                likedBy = state.likedBy(track.id),
                                 filter = state.feedFilter.takeIf { state.showFeedFilters },
                                 onFilter = onSelectFeedFilter,
                                 onArtist = { id ->

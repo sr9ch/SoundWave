@@ -401,6 +401,7 @@ fun SearchScreen(
                     ) { track ->
                         TrackRow(
                             track = track,
+                            likedBy = state.likedBy(track.id),
                             isCurrentTrack = state.currentTrackId == track.id,
                             isPlaying = state.isPlaying && state.currentTrackId == track.id,
                             onClick = {

@@ -241,6 +241,7 @@ private fun TrackWall(
             Column(Modifier.fillParentMaxWidth(if (tracks.size <= 3) 1f else .81f)) {
                 for (track in column) CompactTrack(
                     track, state.startedTrack?.id == track.id, state.isPlaying, { play(track.id, queue) },
+                    likedBy = state.likedBy(track.id),
                 ) { TrackOptions { info(track.id) } }
             }
         }

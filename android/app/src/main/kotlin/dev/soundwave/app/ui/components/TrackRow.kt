@@ -39,6 +39,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.soundwave.app.R
+import dev.soundwave.app.domain.LikedByUser
 import dev.soundwave.app.domain.Track
 import dev.soundwave.app.domain.formatDuration
 import dev.soundwave.app.ui.displayArtist
@@ -67,6 +68,7 @@ fun TrackRow(
     onToggleLike: () -> Unit,
     onTrackInfo: () -> Unit,
     modifier: Modifier = Modifier,
+    likedBy: LikedByUser? = null,
 ) {
     Row(
         modifier = modifier
@@ -134,6 +136,7 @@ fun TrackRow(
                         modifier = Modifier.size(12.dp),
                     )
                 }
+                if (likedBy != null) LikerBadge(likedBy)
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,

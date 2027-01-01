@@ -18,6 +18,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.dismiss
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
@@ -28,6 +30,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.soundwave.app.R
+import dev.soundwave.app.domain.LikedByUser
 import dev.soundwave.app.domain.Track
 import dev.soundwave.app.ui.components.ArtworkTile
 import dev.soundwave.app.ui.components.AvatarImage
@@ -35,9 +38,10 @@ import dev.soundwave.app.ui.displayArtist
 import dev.soundwave.app.ui.displayTitle
 import dev.soundwave.app.ui.theme.ArtworkScrim
 import dev.soundwave.app.ui.theme.ArtworkSecondary
+import dev.soundwave.app.ui.theme.SurfaceBase
 
 @Composable
-internal fun VinylHeader(track: Track, likedBy: String?, avatarUrl: String?, onDismiss: () -> Unit) {
+internal fun VinylHeader(track: Track, likedBy: LikedByUser?, onDismiss: () -> Unit) {
     Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).testTag("vinyl_header")
         .semantics { dismiss { onDismiss(); true } }) {
         // Below Android 12 blur is a no-op. Use the artwork palette instead of sharp text behind the title.
@@ -83,12 +87,16 @@ internal fun VinylHeader(track: Track, likedBy: String?, avatarUrl: String?, onD
                 }
             }
             if (likedBy != null) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AvatarImage(likedBy, avatarUrl, track.artworkPalette.accent, Modifier.size(26.dp))
-                    val prefix = stringResource(R.string.track_liked_by)
+                val prefix = stringResource(R.string.track_liked_by)
+                Row(
+                    Modifier.semantics(mergeDescendants = true) { contentDescription = "$prefix ${likedBy.name}" },
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    AvatarImage(likedBy.name, likedBy.avatarUrl, track.artworkPalette.accent,
+                        Modifier.size(26.dp).background(SurfaceBase, CircleShape).clearAndSetSemantics {})
                     Text(buildAnnotatedString {
                         append("$prefix ")
-                        withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(likedBy) }
+                        withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(likedBy.name) }
                     }, color = Color.White, style = MaterialTheme.typography.bodyMedium,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }

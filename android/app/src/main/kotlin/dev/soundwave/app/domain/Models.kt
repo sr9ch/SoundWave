@@ -111,6 +111,10 @@ data class Playlist(
     val reportedTrackCount: Int? = null,
 )
 
+@Immutable
+data class LikedByUser(val id: String, val name: String, val avatarUrl: String?)
+
+@Immutable
 data class FeedItem(
     val id: String,
     val trackId: String,
@@ -121,6 +125,7 @@ data class FeedItem(
     val track: Track? = null,
     val reposterId: String? = null,
     val reposterAvatarUrl: String? = null,
+    val likerId: String? = null,
 )
 
 @Immutable

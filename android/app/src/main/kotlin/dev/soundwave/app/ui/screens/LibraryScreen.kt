@@ -205,6 +205,7 @@ fun LibraryScreen(
                 items(history.take(6), key = { "recent_${it.id}" }) { track ->
                     TrackRow(
                         track = track,
+                        likedBy = state.likedBy(track.id),
                         isCurrentTrack = state.currentTrackId == track.id,
                         isPlaying = state.isPlaying && state.currentTrackId == track.id,
                         onClick = { onPlayTrack(track.id, history.map { it.id }) },
@@ -430,6 +431,7 @@ fun LibraryScreen(
                             ) { track ->
                                 TrackRow(
                                     track = track,
+                                    likedBy = state.likedBy(track.id),
                                     isCurrentTrack = state.currentTrackId == track.id,
                                     isPlaying = state.isPlaying && state.currentTrackId == track.id,
                                     onClick = { onPlayTrack(track.id, trackIds) },

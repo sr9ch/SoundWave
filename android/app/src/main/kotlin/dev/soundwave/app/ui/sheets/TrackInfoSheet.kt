@@ -72,8 +72,7 @@ internal fun TrackInfoSheet(
     track: Track,
     previewQueue: Boolean = false,
     signedIn: Boolean,
-    accountName: String?,
-    avatarUrl: String?,
+    likedBy: LikedByUser?,
     filter: FeedFilter?,
     onFilter: (FeedFilter) -> Unit,
     isDownloading: Boolean,
@@ -107,7 +106,7 @@ internal fun TrackInfoSheet(
     ) {
         Box(Modifier.fillMaxWidth().navigationBarsPadding().semantics { paneTitle = title }) {
             Column(Modifier.fillMaxWidth().testTag("track_menu").verticalScroll(scroll).padding(bottom = 16.dp)) {
-                VinylHeader(track, accountName?.takeIf { track.isLiked && it.isNotBlank() }, avatarUrl, onDismiss)
+                VinylHeader(track, likedBy.takeIf { signedIn }, onDismiss)
                 actions.link?.let { ShareTargets(it) }
                 ActionDivider()
                 MenuAction(

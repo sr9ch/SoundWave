@@ -3,6 +3,7 @@ package dev.soundwave.app
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.soundwave.app.data.SoundCloudAccount
 import dev.soundwave.app.data.parseAccountFeed
+import dev.soundwave.app.data.parseSocialIds
 import dev.soundwave.app.data.parseJsonArtist
 import dev.soundwave.app.data.parseJsonComment
 import dev.soundwave.app.data.sessionValue
@@ -82,6 +83,24 @@ class SoundCloudAccountTest {
         }
         assertEquals(listOf(3, 4), account.followers().map { it.getInt("id") })
         assertEquals(listOf(null, "x"), calls)
+    }
+
+    @Test fun onlyTypedLikeEntitiesAndExplicitFeedActorsCount() {
+        val rows = JSONObject("""{"collection":[
+            {"kind":"user","id":8}, {"kind":"user","id":4,"urn":"soundcloud:users:5"},
+            {"kind":"track","id":6}, {"id":9,"track":{"kind":"track","id":7}},
+            {"kind":"playlist","id":10}, {"id":11,"track":null}
+        ]}""")
+        assertEquals(setOf("8"), parseSocialIds(rows, "users"))
+        assertEquals(setOf("6", "7"), parseSocialIds(rows, "tracks"))
+        val track = """{"kind":"track","id":7,"title":"Track","user":{"id":4,"username":"Artist"}}"""
+        val feed = parseAccountFeed(JSONObject("""{"collection":[
+            {"type":"track-like","liker":"soundcloud:users:8","track":$track},
+            {"type":"track-like","track":$track},
+            {"type":"track-repost","user":{"id":8},"track":$track},
+            {"type":"track","track":$track}
+        ]}"""))
+        assertEquals(listOf("8", null, null, null), feed.map { it.likerId })
     }
 
     @Test fun feedSeparatesRepostsWithUrnsAndSkipsPlaylists() {

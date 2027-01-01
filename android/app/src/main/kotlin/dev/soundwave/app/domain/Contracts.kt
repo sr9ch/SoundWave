@@ -33,6 +33,9 @@ interface CatalogRepository {
     suspend fun getHomeFeed(): HomeFeedData
     suspend fun getTrending(genre: ChartGenre): List<Track> = emptyList()
     suspend fun getFollowingFeed(): List<FeedItem>
+    /** One public page, never a guess based on the track's user_favorite flag. */
+    suspend fun getTrackLikerIds(trackId: Long): Set<String> = emptySet()
+    suspend fun getRecentLikedTrackIds(userId: Long): Set<String> = emptySet()
     /** Null leaves the existing state intact if no authenticated snapshot is available. */
     suspend fun getRepostedTrackIds(): Set<String>? = null
     suspend fun getPlaylists(): List<Playlist>

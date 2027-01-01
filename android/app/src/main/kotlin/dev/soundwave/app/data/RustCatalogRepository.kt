@@ -788,6 +788,21 @@ class RustCatalogRepository(
         }
     }
 
+    override suspend fun getTrackLikerIds(trackId: Long) = withContext(Dispatchers.IO) {
+        require(trackId > 0)
+        socialIds("tracks/$trackId/likers", "users", 200)
+    }
+
+    override suspend fun getRecentLikedTrackIds(userId: Long) = withContext(Dispatchers.IO) {
+        require(userId > 0)
+        socialIds("users/$userId/likes/tracks", "tracks", 50)
+    }
+
+    private suspend fun socialIds(path: String, kind: String, limit: Int): Set<String> {
+        val page = publicCatalog(path, "limit" to limit.toString(), "linked_partitioning" to "1")
+        return parseSocialIds(page, kind)
+    }
+
     override suspend fun getFollowingFeed(): List<FeedItem> = withContext(Dispatchers.IO) {
         if (loggedIn) {
             ensureSession()
@@ -1305,6 +1320,19 @@ class RustCatalogRepository(
 
 private const val LONG_SET_MS = 20 * 60_000L
 
+internal fun parseSocialIds(page: Any, kind: String): Set<String> {
+    val rows = (page as? JSONObject)?.getJSONArray("collection") ?: page as JSONArray
+    return buildSet {
+        for (i in 0 until rows.length()) {
+            val row = rows.optJSONObject(i) ?: continue
+            // Likes can wrap a track. The wrapper's ID is not a track ID.
+            val entity = if (kind == "tracks" && row.has("track")) row.optJSONObject("track") ?: continue else row
+            if (entity.text("kind") != kind.dropLast(1)) continue
+            entity.entityId(kind)?.let { add(it.toString()) }
+        }
+    }
+}
+
 internal fun parseAccountFeed(page: JSONObject): List<FeedItem> {
     val collection = page.getJSONArray("collection")
     return buildList {
@@ -1318,6 +1346,15 @@ internal fun parseAccountFeed(page: JSONObject): List<FeedItem> {
                 ?: if (entry.optString("kind") == "track") entry else null
             if (trackObj == null) continue
             val uiTrack = parseJsonTrack(trackObj) ?: continue
+            // Only explicit like events identify a liker. Never use track.user (the uploader).
+            val likerId = if (type == "track-like" || type == "track-favorite") {
+                when {
+                    entry.has("liker") -> entry.text("liker")?.userUrnId()
+                        ?: entry.optJSONObject("liker")?.entityId("users")?.toString()
+                    trackObj !== entry -> entry.optJSONObject("user")?.entityId("users")?.toString()
+                    else -> null
+                }
+            } else null
             // /me/feed returns reposter as a user URN, not a nested user. Keep
             // the repost even if the corresponding following hasn't loaded yet.
             val isRepost = type.contains("repost")
@@ -1333,6 +1370,7 @@ internal fun parseAccountFeed(page: JSONObject): List<FeedItem> {
                     trackId = uiTrack.id,
                     repostedBy = reposter,
                     reposterId = reposterId,
+                    likerId = likerId,
                     reposterAvatarUrl = actor?.imageUrl("avatar_url"),
                     postedAt = parseInstant(createdAt),
                     caption = caption,
