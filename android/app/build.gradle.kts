@@ -143,6 +143,7 @@ dependencies {
 
   // Local tests: jUnit, coroutines
   testImplementation(libs.junit)
+  testImplementation(libs.android.json)
   testImplementation(libs.kotlinx.coroutines.test)
 
   // Instrumented tests: jUnit rules and runners

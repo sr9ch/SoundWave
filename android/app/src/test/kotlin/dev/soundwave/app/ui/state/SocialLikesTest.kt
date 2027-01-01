@@ -2,18 +2,22 @@ package dev.soundwave.app.ui.state
 
 import androidx.compose.ui.graphics.Color
 import dev.soundwave.app.data.DemoCatalogRepository
+import dev.soundwave.app.data.SoundCloudStatusException
 import dev.soundwave.app.domain.ArtistSummary
 import dev.soundwave.app.domain.CatalogRepository
 import dev.soundwave.app.domain.ChartGenre
 import dev.soundwave.app.domain.FeedItem
 import dev.soundwave.app.domain.HomeFeedData
 import dev.soundwave.app.domain.LikedByUser
+import dev.soundwave.app.domain.TrackLikersPage
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
@@ -39,7 +43,7 @@ class SocialLikesTest {
         events: List<FeedItem> = emptyList(),
         following: List<ArtistSummary> = listOf(friend),
         recent: suspend (Long) -> Set<String> = { emptySet() },
-        likers: suspend () -> Set<String> = { emptySet() },
+        likers: suspend (String?) -> TrackLikersPage = { TrackLikersPage(emptySet()) },
     ) = SoundWaveViewModel(
         repository = object : CatalogRepository by demo {
             override var accountId: String? = "1"
@@ -59,9 +63,9 @@ class SocialLikesTest {
                 pages += userId
                 return recent(userId)
             }
-            override suspend fun getTrackLikerIds(trackId: Long): Set<String> {
+            override suspend fun getTrackLikers(trackId: Long, offset: String?): TrackLikersPage {
                 requests += trackId
-                return likers()
+                return likers(offset)
             }
         },
         ioDispatcher = dispatcher,
@@ -72,7 +76,7 @@ class SocialLikesTest {
             FeedItem("a", "10", postedAt = null, likerId = "1"),
             FeedItem("b", "10", postedAt = null, likerId = "3"),
             FeedItem("c", "10", postedAt = null, reposterId = "2"),
-        )) { setOf("1", "3") }
+        )) { TrackLikersPage(setOf("1", "3")) }
         vm.openTrackInfo("10")
         val state = vm.uiState.value
         assertTrue(state.tracksById.getValue("10").isLiked)
@@ -99,7 +103,7 @@ class SocialLikesTest {
     }
 
     @Test fun menuIntersectsRealIdsCachesMatchAndUnfollowEvictsIt() {
-        val vm = model { linkedSetOf("1", "3", "2") }
+        val vm = model { TrackLikersPage(linkedSetOf("1", "3", "2")) }
         assertNull(vm.uiState.value.likedBy("11"))
         repeat(2) { vm.openTrackInfo("11"); vm.dismissSheet() }
         assertEquals(listOf(11L), requests)
@@ -113,7 +117,7 @@ class SocialLikesTest {
 
     @Test fun newOwnerAndGuestCannotInheritCachedOrLateResults() {
         val late = CompletableDeferred<Set<String>>()
-        val vm = model { withContext(NonCancellable) { late.await() } }
+        val vm = model { TrackLikersPage(withContext(NonCancellable) { late.await() }) }
         vm.openTrackInfo("10")
         assertEquals(listOf(10L), requests)
         vm.login("4")
@@ -146,16 +150,104 @@ class SocialLikesTest {
     @Test fun networkFailuresStayHiddenAndHomeWorkIsBounded() {
         val vm = model(following = (10..100).map { friend.copy(id = it.toString()) },
             recent = { throw IOException() }) { throw IOException() }
-        assertEquals(3, pages.size)
+        assertEquals(30, pages.size)
         assertTrue(requests.isEmpty())
         vm.openTrackInfo("10")
         assertNull(vm.uiState.value.likedBy("10"))
     }
 
     @Test fun missingOrUntrustedAvatarKeepsOnlyTheRealNameForInitials() {
+        val root = "https://sndcdn.com/avatar.jpg"
+        assertEquals(root, friend.copy(avatarUrl = root).asLiker().avatarUrl)
         for (url in listOf(null, "   ", "http://i1.sndcdn.com/a", "https://i1.sndcdn.com.evil/a",
             "file:///a", "https://user:pass@i1.sndcdn.com/a")) {
             assertEquals(LikedByUser("2", "Friend", null), friend.copy(avatarUrl = url).asLiker())
         }
+    }
+
+    @Test fun fourthFollowingIsFoundFromCachedLikesEvenOutsideFirst200Likers() {
+        val late = CompletableDeferred<Set<String>>()
+        val vm = model(
+            following = (4..7).map { friend.copy(id = it.toString()) },
+            recent = { if (it == 7L) late.await() else emptySet() },
+        ) { TrackLikersPage((100..299).mapTo(mutableSetOf(), Int::toString)) }
+        vm.openTrackInfo("10")
+        assertNull(vm.uiState.value.likedBy("10"))
+        late.complete(setOf("10", "11"))
+        assertEquals("7", vm.uiState.value.likedBy("10")?.id)
+        vm.dismissSheet()
+        vm.refreshCatalog()
+        for (id in listOf("11", "10")) {
+            assertEquals("7", vm.uiState.value.likedBy(id)?.id)
+            vm.openTrackInfo(id)
+            assertEquals("7", vm.uiState.value.likedBy(vm.uiState.value.trackInfoId!!)?.id)
+            vm.dismissSheet()
+        }
+        assertEquals(listOf(4L, 5L, 6L, 7L), pages)
+        assertEquals(listOf(10L), requests)
+    }
+
+    @Test fun fivePageMenuFallbackFindsFollowedUserOutsideHomeBudgetAndCachesMisses() {
+        val offsets = mutableListOf<String?>()
+        val vm = model(following = (10..40).map { friend.copy(id = it.toString()) }) { offset ->
+            offsets += offset
+            val page = offset?.toInt() ?: 1
+            TrackLikersPage(if (offsets.size == 5) setOf("40") else emptySet(), (page + 1).toString())
+        }
+        repeat(2) { vm.openTrackInfo("10"); vm.dismissSheet() }
+        assertEquals("40", vm.uiState.value.likedBy("10")?.id)
+        assertEquals(listOf(null, "2", "3", "4", "5"), offsets)
+        repeat(2) { vm.openTrackInfo("11"); vm.dismissSheet() }
+        assertNull(vm.uiState.value.likedBy("11"))
+        assertEquals(10, offsets.size)
+        assertEquals(30, pages.size)
+        assertFalse(40L in pages)
+    }
+
+    @Test fun dismissalPausesPaginationAndReopeningNeverRepeatsAnOffset() {
+        val first = CompletableDeferred<TrackLikersPage>()
+        val vm = model { offset ->
+            if (offset == null) first.await() else TrackLikersPage(setOf("1", "3"), "same")
+        }
+        vm.openTrackInfo("10")
+        vm.dismissSheet()
+        first.complete(TrackLikersPage(emptySet(), "same"))
+        assertEquals(1, requests.size)
+        repeat(2) { vm.openTrackInfo("10"); vm.dismissSheet() }
+        assertEquals(2, requests.size)
+        assertNull(vm.uiState.value.likedBy("10"))
+    }
+
+    @Test fun atMostFourOutstandingReadsEvenDuringRefreshAndMenuReopen() {
+        val gate = CompletableDeferred<Unit>()
+        val vm = model(following = (10..50).map { friend.copy(id = it.toString()) },
+            recent = { gate.await(); emptySet() })
+        assertEquals(4, pages.size)
+        vm.refreshCatalog()
+        repeat(2) { vm.openTrackInfo("10"); vm.dismissSheet() }
+        vm.openTrackInfo("10")
+        assertEquals(4, pages.size + requests.size)
+        gate.complete(Unit)
+        assertEquals(30, pages.size)
+        assertEquals(30, pages.distinct().size)
+        assertEquals(listOf(10L), requests)
+    }
+
+    @Test fun failedReadsLogOnlyOperationAndStatusOrExceptionType() = runTest(dispatcher) {
+        val warnings = mutableListOf<String>()
+        val state = MutableStateFlow(SoundWaveUiState(
+            accountId = "1", accountName = "Owner", artists = listOf(friend), trackInfoId = "10",
+        ))
+        val repo = object : CatalogRepository by demo {
+            override suspend fun getTrackLikers(trackId: Long, offset: String?): TrackLikersPage =
+                throw SoundCloudStatusException(404)
+            override suspend fun getRecentLikedTrackIds(userId: Long): Set<String> =
+                throw IOException("private name and sensitive URL")
+        }
+        val session = SocialLikesSession(this, repo, dispatcher, state, { true }, warnings::add)
+        session.refresh()
+        session.close()
+        assertEquals(listOf("social likers failed: HTTP 404", "social track_likes failed: IOException"), warnings)
+        assertTrue(state.value.likedByTrack.isEmpty())
     }
 }

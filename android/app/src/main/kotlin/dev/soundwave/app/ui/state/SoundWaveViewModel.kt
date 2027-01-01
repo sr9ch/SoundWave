@@ -435,8 +435,7 @@ class SoundWaveViewModel(
     private var searchJob: Job? = null
     private var debounceSearchJob: Job? = null
     private var accountSectionsJob: Job? = null
-    private var socialJob: Job? = null
-    private var menuLikerJob: Job? = null
+    private var socialLikes: SocialLikesSession? = null
     private var artistLoadJob: Job? = null
     private var profileEditorJob: Job? = null
     private var profileRevision = 0L
@@ -723,8 +722,8 @@ class SoundWaveViewModel(
         followEdits.clear()
         catalogJob?.cancel()
         accountSectionsJob?.cancel()
-        socialJob?.cancel()
-        menuLikerJob?.cancel()
+        socialLikes?.close()
+        socialLikes = null
         searchJob?.cancel()
         debounceSearchJob?.cancel()
         playlistLoadJob?.cancel()
@@ -982,8 +981,8 @@ class SoundWaveViewModel(
         searchJob?.cancel()
         debounceSearchJob?.cancel()
         accountSectionsJob?.cancel()
-        socialJob?.cancel()
-        menuLikerJob?.cancel()
+        socialLikes?.close()
+        socialLikes = null
         artistLoadJob?.cancel()
         playlistLoadJob?.cancel()
         player.release()
@@ -1312,67 +1311,11 @@ class SoundWaveViewModel(
     }
 
     private fun refreshSocialLikes() {
-        socialJob?.cancel()
         val owner = socialOwner() ?: return
-        val epoch = accountEpoch
-        val state = _uiState.value
-        val followed = state.followedUsers().associateBy { it.id }
-        if (followed.isEmpty()) return
-        val fromFeed = buildMap {
-            for (item in state.feedItems) {
-                val actor = followed[item.likerId] ?: continue
-                putIfAbsent(item.trackId, actor.asLiker())
-            }
-        }
-        _uiState.update { it.copy(likedByTrack = fromFeed) }
-        resolveMenuLiker()
-
-        // Home cards carry track URNs, not liker identities. Sample a fixed number of
-        // active followings' public likes, never one request per chart row or genre.
-        val chart = state.homeFeed.trendingTrackIds
-        if (chart.all { it in fromFeed }) return
-        val active = state.feedItems.asSequence().mapNotNull { it.reposterId ?: it.track?.artistId }
-        val candidates = (active + followed.keys).filter { it in followed }.distinct().take(3)
-        socialJob = viewModelScope.launch {
-            for (id in candidates) {
-                val ids = readSocialIds { repository.getRecentLikedTrackIds(id.toLong()) }
-                if (epoch != accountEpoch || owner != socialOwner()) return@launch
-                val liker = _uiState.value.followedUsers().firstOrNull { it.id == id }?.asLiker() ?: continue
-                if (ids.isNotEmpty()) _uiState.update { current ->
-                    current.copy(likedByTrack = ids.associateWith { liker } + current.likedByTrack)
-                }
-                if (chart.all { it in _uiState.value.likedByTrack }) break
-            }
-        }
-    }
-
-    private fun resolveMenuLiker() {
-        menuLikerJob?.cancel()
-        val state = _uiState.value
-        val id = state.trackInfoId ?: return
-        val track = id.toLongOrNull()?.takeIf { it > 0 } ?: return
-        val owner = socialOwner() ?: return
-        if (state.likedBy(id) != null || state.followedUsers().none()) return
-        val epoch = accountEpoch
-        menuLikerJob = viewModelScope.launch {
-            val ids = readSocialIds { repository.getTrackLikerIds(track) }
-            val current = _uiState.value
-            if (epoch != accountEpoch || owner != socialOwner() || current.trackInfoId != id) return@launch
-            val liker = current.followedUsers().firstOrNull { it.id in ids }?.asLiker() ?: return@launch
-            _uiState.update { it.copy(likedByTrack = it.likedByTrack + (id to liker)) }
-        }
-    }
-
-    private suspend fun readSocialIds(read: suspend () -> Set<String>): Set<String> {
-        val ids = try {
-            withContext(ioDispatcher) { read() }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            emptySet()
-        }
-        currentCoroutineContext().ensureActive()
-        return ids
+        val session = socialLikes ?: SocialLikesSession(
+            viewModelScope, repository, ioDispatcher, _uiState, isCurrent = { owner == socialOwner() },
+        ).also { socialLikes = it }
+        session.refresh()
     }
 
     fun login(token: String, refreshToken: String? = null) {
@@ -2260,6 +2203,7 @@ class SoundWaveViewModel(
             }
             if (_uiState.value.accountId?.let { it != artist.id } == true) return@launch
             _uiState.update { it.copy(accountId = artist.id, accountProfile = artist) }
+            refreshSocialLikes()
             openArtistProfile(artist, own = true)
         }
     }
@@ -2477,6 +2421,7 @@ class SoundWaveViewModel(
                             else UiMessage(R.string.notice_unfollowed, artist.name),
                     )
                 }
+                refreshSocialLikes()
             } finally {
                 pendingFollows.remove(key)
             }
@@ -3241,7 +3186,7 @@ class SoundWaveViewModel(
                 showFeedFilters = fromFollowing, feedCommentsId = null,
             )
         }
-        resolveMenuLiker()
+        socialLikes?.resolveMenuLiker()
     }
 
     fun openTrackInfo(id: String) = openTrackInfo(id, fromFollowing = false)
@@ -3255,7 +3200,7 @@ class SoundWaveViewModel(
                 trackInfoId = it.currentTrackId.takeIf { sheet == ActiveModalSheet.TRACK_INFO },
             )
         }
-        resolveMenuLiker()
+        socialLikes?.resolveMenuLiker()
         if (sheet == ActiveModalSheet.COMMENTS) {
             loadComments(_uiState.value.currentTrackId)
         }
@@ -3273,7 +3218,6 @@ class SoundWaveViewModel(
     )
 
     fun dismissSheet() {
-        menuLikerJob?.cancel()
         _uiState.update { it.withoutSheet() }
     }
 
