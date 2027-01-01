@@ -34,15 +34,24 @@ class SoundWaveApplication : Application(), SingletonImageLoader.Factory, ViewMo
     override val viewModelStore = ViewModelStore()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var cleanup: Job? = null
+    private var lastModel: SoundWaveViewModel? = null
     private var clients = 0
 
-    fun attachClient() {
+    fun attachClient(model: SoundWaveViewModel) {
+        lastModel = model
         clients++
         cleanup?.cancel()
         cleanup = null
     }
 
+    fun applyPendingIconIfIdle() {
+        val model = lastModel ?: return
+        if (!model.uiState.value.pendingIconRestart || model.uiState.value.isPlaying) return
+        scope.launch { model.applyPendingIconIfNeeded() }
+    }
+
     fun detachClient(model: SoundWaveViewModel) {
+        lastModel = model
         if (--clients != 0) return
         cleanup = scope.launch {
             // Allow recreation, track changes and temporary interruptions to settle.
@@ -50,7 +59,9 @@ class SoundWaveApplication : Application(), SingletonImageLoader.Factory, ViewMo
                 model.uiState.first { !it.isPlaying }
                 delay(30_000L)
             } while (model.uiState.value.isPlaying)
+            model.applyPendingIconIfNeeded()
             viewModelStore.clear()
+            lastModel = null
             cleanup = null
         }
     }

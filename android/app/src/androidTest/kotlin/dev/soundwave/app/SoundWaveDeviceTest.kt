@@ -61,8 +61,7 @@ import dev.soundwave.app.ui.state.ActiveModalSheet
 import dev.soundwave.app.ui.state.AppIcon
 import dev.soundwave.app.ui.state.AppLanguage
 import dev.soundwave.app.ui.state.ThemeMode
-import dev.soundwave.app.ui.state.DarkPalette
-import dev.soundwave.app.ui.state.LightPalette
+import dev.soundwave.app.ui.state.AppThemeFamily
 import dev.soundwave.app.ui.state.AppearanceSettings
 import dev.soundwave.app.ui.state.SoundWaveViewModel
 import dev.soundwave.app.ui.state.UiMessage
@@ -663,27 +662,31 @@ class SoundWaveDeviceTest {
     }
 
     @Test
-    fun themeSelectionAppliesSignatureAndManualIconOverridesMatching() {
+    fun themeSelectionPreservesFamilyAcrossModesAndDefersIconSwitch() {
         tapText("Библиотека")
         tapIcon("Настройки")
         tapText("Оформление")
-        compose.onNodeWithText("Светлая").performScrollTo().performClick()
-        compose.onNodeWithText("Gruvbox Light").performScrollTo().performClick()
+        compose.onNodeWithText("Тёмная").performScrollTo().performClick()
+        compose.onNodeWithText("Gruvbox Dark").performScrollTo().performClick()
         compose.onNodeWithText("По теме").assertIsSelected()
+        compose.onNodeWithText("Светлая").performScrollTo().performClick()
+        compose.onNodeWithText("Gruvbox Light").assertIsSelected()
+        compose.onNodeWithText("Dracula").assertDoesNotExist()
+        compose.onNodeWithText("Solarized Light").assertDoesNotExist()
         tapIcon("Коралловый")
         compose.onNodeWithText("Подбирать под тему").performScrollTo().performClick()
         compose.onNodeWithContentDescription("Иконка: Gruvbox Light").assertIsSelected()
         compose.onNodeWithText("Тёмная").performScrollTo().performClick()
-        compose.onNodeWithText("Vantablack").performScrollTo().performClick()
-        compose.onNodeWithContentDescription("Иконка: Vantablack").assertIsSelected()
+        compose.onNodeWithText("Gruvbox Dark").assertIsSelected()
+        compose.onNodeWithContentDescription("Иконка: Gruvbox Dark").assertIsSelected()
         compose.onNodeWithText("Система").performScrollTo().performClick()
-        compose.onNodeWithText("Тёмные палитры").assertExists()
-        compose.onNodeWithText("Светлые палитры").assertExists()
+        compose.onNodeWithText("Gruvbox").assertIsSelected()
+        compose.onNodeWithText("Тёмные палитры").assertDoesNotExist()
+        compose.onNodeWithText("Светлые палитры").assertDoesNotExist()
         tapIcon("Иконка: Nord")
         compose.onNodeWithText("Подбирать под тему").assertIsOff()
         compose.runOnIdle {
-            assertEquals(DarkPalette.VANTABLACK, state.appearance.darkPalette)
-            assertEquals(LightPalette.GRUVBOX_LIGHT, state.appearance.lightPalette)
+            assertEquals(AppThemeFamily.GRUVBOX, state.appearance.themeFamily)
             assertEquals(AppIcon.NORD, state.appearance.effectiveIcon)
             model.resetPreferences()
             assertEquals(AppearanceSettings(), state.appearance)

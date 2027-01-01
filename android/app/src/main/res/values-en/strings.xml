@@ -13,9 +13,11 @@
     <string name="palette_dark_section">Dark palettes</string>
     <string name="palette_light_section">Light palettes</string>
     <string name="palette_active_now">Active</string>
+    <string name="palette_classic">Classic</string>
     <string name="palette_classic_dark">Classic</string>
     <string name="palette_classic_light">Classic</string>
     <string name="theme_collection">Color themes</string>
+    <string name="theme_vanta">Vanta</string>
     <string name="theme_vantablack">Vantablack</string>
     <string name="theme_vantawhite">Vantawhite</string>
     <string name="theme_gruvbox">Gruvbox</string>
@@ -52,6 +54,8 @@
     <string name="icon_catppuccin">Catppuccin</string>
     <string name="icon_match_theme">Match theme</string>
     <string name="icon_delay_hint">Some launchers may take a moment to update the icon.</string>
+    <string name="icon_restart_required">Icon change will apply after restart.</string>
+    <string name="restart_app">Restart</string>
     <string name="icon_change_failed">Could not change the app icon.</string>
     <string name="language">Language</string>
     <string name="accent_color">Accent color</string>

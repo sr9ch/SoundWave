@@ -25,20 +25,33 @@ enum class AppIcon(val aliasSuffix: String, val drawable: Int, @get:StringRes va
 }
 
 internal object AppIconManager {
+    // The debug application ID has a suffix, but the alias class names do not.
+    fun component(context: Context, alias: AppIcon): ComponentName =
+        ComponentName(context, MainActivity::class.java.name + alias.aliasSuffix)
+
+    fun current(context: Context): AppIcon {
+        val pm = context.packageManager
+        for (alias in AppIcon.entries) {
+            when (pm.getComponentEnabledSetting(component(context, alias))) {
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED -> return alias
+                PackageManager.COMPONENT_ENABLED_STATE_DEFAULT -> if (alias == AppIcon.DEFAULT) return alias
+            }
+        }
+        return AppIcon.DEFAULT
+    }
+
     @Synchronized
     fun apply(context: Context, icon: AppIcon) {
         val pm = context.packageManager
-        // The debug application ID has a suffix, but the alias class names do not.
-        fun component(alias: AppIcon) = ComponentName(context, MainActivity::class.java.name + alias.aliasSuffix)
         switchTo(icon, isEnabled = { alias ->
-            when (pm.getComponentEnabledSetting(component(alias))) {
+            when (pm.getComponentEnabledSetting(component(context, alias))) {
                 PackageManager.COMPONENT_ENABLED_STATE_DEFAULT -> alias == AppIcon.DEFAULT
                 PackageManager.COMPONENT_ENABLED_STATE_ENABLED -> true
                 else -> false
             }
         }) { alias, enabled ->
             pm.setComponentEnabledSetting(
-                component(alias),
+                component(context, alias),
                 if (enabled) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
                 PackageManager.DONT_KILL_APP,
             )

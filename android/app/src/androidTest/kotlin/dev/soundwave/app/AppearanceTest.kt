@@ -27,9 +27,8 @@ import dev.soundwave.app.ui.speedLabel
 import dev.soundwave.app.ui.state.AccentColor
 import dev.soundwave.app.ui.state.AppIcon
 import dev.soundwave.app.ui.state.AppLanguage
+import dev.soundwave.app.ui.state.AppThemeFamily
 import dev.soundwave.app.ui.state.AppearanceSettings
-import dev.soundwave.app.ui.state.DarkPalette
-import dev.soundwave.app.ui.state.LightPalette
 import dev.soundwave.app.ui.state.ThemeMode
 import dev.soundwave.app.ui.state.UI_PREFS
 import dev.soundwave.app.ui.state.UiMessage
@@ -209,8 +208,8 @@ class AppearanceTest {
     @Test fun preferencesRoundTripAndMessagesUseTheSelectedLanguage() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val before = AppearanceSettings.load(context)
-        val chosen = AppearanceSettings(AppLanguage.ENGLISH, ThemeMode.SYSTEM, DarkPalette.GRUVBOX_DARK,
-            LightPalette.GRUVBOX_LIGHT, AccentColor.CUSTOM, 0x018FE5, appIcon = AppIcon.SAGE, matchIconToTheme = true)
+        val chosen = AppearanceSettings(AppLanguage.ENGLISH, ThemeMode.SYSTEM, AppThemeFamily.GRUVBOX,
+            AccentColor.CUSTOM, 0x018FE5, appIcon = AppIcon.SAGE, matchIconToTheme = true)
         try {
             chosen.save(context)
             assertEquals(chosen, AppearanceSettings.load(context))

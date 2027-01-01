@@ -77,6 +77,7 @@ internal fun SettingsScreen(
     onToggleAutoplay: () -> Unit,
     onSettingsChange: (PlayerSettings) -> Unit,
     onAppearanceChange: (AppearanceSettings) -> Unit,
+    onRestartForIcon: () -> Unit = {},
     onAudioLab: () -> Unit,
     onExport: () -> Unit,
     onClearSearch: () -> Unit,
@@ -152,7 +153,12 @@ internal fun SettingsScreen(
                                 SignOut(onLogout)
                             } else PrimaryButton(stringResource(R.string.sign_in_soundcloud), onLogin, Modifier.fillMaxWidth())
                         }
-                        SettingsPage.APPEARANCE -> AppearanceSections(appearance, onAppearanceChange)
+                        SettingsPage.APPEARANCE -> AppearanceSections(
+                            appearance = appearance,
+                            pendingIconRestart = state.pendingIconRestart,
+                            onChange = onAppearanceChange,
+                            onRestartForIcon = onRestartForIcon,
+                        )
                         SettingsPage.LANGUAGE -> ChoiceRow(
                             options = listOf(AppLanguage.RUSSIAN to "Русский", AppLanguage.ENGLISH to "English"),
                             selected = appearance.language,

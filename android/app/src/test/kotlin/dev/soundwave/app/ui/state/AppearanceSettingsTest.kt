@@ -9,37 +9,75 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AppearanceSettingsTest {
-    @Test fun legacyThemesMigrateToModeAndPalettes() {
+    @Test fun legacyThemesMigrateToModeAndUniversalFamily() {
         assertEquals(AppearanceSettings(), AppearanceSettings.fromPreferences(emptyMap<String, Any>()))
         val expected = mapOf(
-            "BLACK" to Triple(ThemeMode.DARK, DarkPalette.CLASSIC, LightPalette.CLASSIC),
-            "WHITE" to Triple(ThemeMode.LIGHT, DarkPalette.CLASSIC, LightPalette.CLASSIC),
-            "SYSTEM" to Triple(ThemeMode.SYSTEM, DarkPalette.CLASSIC, LightPalette.CLASSIC),
-            "VANTABLACK" to Triple(ThemeMode.DARK, DarkPalette.VANTABLACK, LightPalette.CLASSIC),
-            "GRUVBOX" to Triple(ThemeMode.DARK, DarkPalette.GRUVBOX_DARK, LightPalette.CLASSIC),
-            "CATPPUCCIN_MOCHA" to Triple(ThemeMode.DARK, DarkPalette.CATPPUCCIN_MOCHA, LightPalette.CLASSIC),
-            "CATPPUCCIN_LATTE" to Triple(ThemeMode.LIGHT, DarkPalette.CLASSIC, LightPalette.CATPPUCCIN_LATTE),
-            "TOKYO_NIGHT" to Triple(ThemeMode.DARK, DarkPalette.TOKYO_NIGHT, LightPalette.CLASSIC),
-            "NORD" to Triple(ThemeMode.DARK, DarkPalette.NORD, LightPalette.CLASSIC),
-            "DRACULA" to Triple(ThemeMode.DARK, DarkPalette.DRACULA, LightPalette.CLASSIC),
-            "ROSE_PINE" to Triple(ThemeMode.DARK, DarkPalette.ROSE_PINE, LightPalette.CLASSIC),
+            "BLACK" to (ThemeMode.DARK to AppThemeFamily.CLASSIC),
+            "WHITE" to (ThemeMode.LIGHT to AppThemeFamily.CLASSIC),
+            "SYSTEM" to (ThemeMode.SYSTEM to AppThemeFamily.CLASSIC),
+            "VANTABLACK" to (ThemeMode.DARK to AppThemeFamily.VANTA),
+            "GRUVBOX" to (ThemeMode.DARK to AppThemeFamily.GRUVBOX),
+            "CATPPUCCIN_MOCHA" to (ThemeMode.DARK to AppThemeFamily.CATPPUCCIN),
+            "CATPPUCCIN_LATTE" to (ThemeMode.LIGHT to AppThemeFamily.CATPPUCCIN),
+            "TOKYO_NIGHT" to (ThemeMode.DARK to AppThemeFamily.TOKYO_NIGHT),
+            "NORD" to (ThemeMode.DARK to AppThemeFamily.NORD),
+            "DRACULA" to (ThemeMode.DARK to AppThemeFamily.CLASSIC),
+            "ROSE_PINE" to (ThemeMode.DARK to AppThemeFamily.CLASSIC),
         )
-        for ((legacy, triple) in expected) {
+        for ((legacy, pair) in expected) {
             val loaded = AppearanceSettings.fromPreferences(mapOf("app_theme" to legacy, "app_accent" to "SAGE"))
-            assertEquals(legacy, triple.first, loaded.themeMode)
-            assertEquals(legacy, triple.second, loaded.darkPalette)
-            assertEquals(legacy, triple.third, loaded.lightPalette)
+            assertEquals(legacy, pair.first, loaded.themeMode)
+            assertEquals(legacy, pair.second, loaded.themeFamily)
             assertEquals(AccentColor.SAGE, loaded.accent)
             assertEquals(AppIcon.DEFAULT, loaded.appIcon)
             assertFalse(loaded.matchIconToTheme)
         }
     }
 
+    @Test fun legacySplitPalettesMigrateKeepingActiveVariantFamily() {
+        val darkPref = AppearanceSettings.fromPreferences(
+            mapOf(
+                "app_theme_mode" to "DARK",
+                "app_dark_palette" to "GRUVBOX_DARK",
+                "app_light_palette" to "SOLARIZED_LIGHT",
+            ),
+        )
+        assertEquals(ThemeMode.DARK, darkPref.themeMode)
+        assertEquals(AppThemeFamily.GRUVBOX, darkPref.themeFamily)
+
+        val lightPref = AppearanceSettings.fromPreferences(
+            mapOf(
+                "app_theme_mode" to "LIGHT",
+                "app_dark_palette" to "DRACULA",
+                "app_light_palette" to "CATPPUCCIN_LATTE",
+            ),
+        )
+        assertEquals(ThemeMode.LIGHT, lightPref.themeMode)
+        assertEquals(AppThemeFamily.CATPPUCCIN, lightPref.themeFamily)
+
+        val removedLight = AppearanceSettings.fromPreferences(
+            mapOf(
+                "app_theme_mode" to "LIGHT",
+                "app_dark_palette" to "VANTABLACK",
+                "app_light_palette" to "SOLARIZED_LIGHT",
+            ),
+        )
+        assertEquals(AppThemeFamily.CLASSIC, removedLight.themeFamily)
+
+        val removedFallback = AppearanceSettings.fromPreferences(
+            mapOf(
+                "app_theme_mode" to "DARK",
+                "app_dark_palette" to "ROSE_PINE",
+                "app_light_palette" to "VANTAWHITE",
+            ),
+        )
+        assertEquals(AppThemeFamily.CLASSIC, removedFallback.themeFamily)
+    }
+
     @Test fun newKeysTakePrecedenceAndMalformedFieldsFallBackIndependently() {
         val values = mapOf(
             "app_theme_mode" to false,
-            "app_dark_palette" to "BROKEN",
-            "app_light_palette" to 123,
+            "app_theme_family" to "BROKEN",
             "app_accent" to "obsolete",
             "app_custom_accent_rgb" to 0x1000000,
             "app_icon" to "UNKNOWN",
@@ -52,31 +90,35 @@ class AppearanceSettingsTest {
             mapOf(
                 "app_theme" to "DRACULA",
                 "app_theme_mode" to "SYSTEM",
-                "app_dark_palette" to "GRUVBOX_DARK",
-                "app_light_palette" to "GRUVBOX_LIGHT",
+                "app_theme_family" to "GRUVBOX",
+                "app_dark_palette" to "VANTABLACK",
                 "app_icon_match_theme" to true,
             ),
         )
         assertEquals(ThemeMode.SYSTEM, mixed.themeMode)
-        assertEquals(DarkPalette.GRUVBOX_DARK, mixed.darkPalette)
-        assertEquals(LightPalette.GRUVBOX_LIGHT, mixed.lightPalette)
+        assertEquals(AppThemeFamily.GRUVBOX, mixed.themeFamily)
         assertEquals(AppIcon.GRUVBOX, mixed.activeIcon(systemDark = true))
         assertEquals(AppIcon.GRUVBOX_LIGHT, mixed.activeIcon(systemDark = false))
     }
 
-    @Test fun preferencesRoundTripIncludingSeparatePalettesAndIcons() {
-        val values = mutableMapOf<String, Any>()
+    @Test fun preferencesRoundTripAndCleanUpLegacySplitKeys() {
+        val values = mutableMapOf<String, Any>(
+            "app_dark_palette" to "DRACULA",
+            "app_light_palette" to "SOLARIZED_LIGHT",
+        )
         val type = SharedPreferences.Editor::class.java
         val editor = Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { proxy, method, args ->
-            check(method.name.startsWith("put"))
-            values[args[0] as String] = args[1]
+            when {
+                method.name == "remove" -> values.remove(args[0] as String)
+                method.name.startsWith("put") -> values[args[0] as String] = args[1]
+                else -> error("Unexpected editor method ${method.name}")
+            }
             proxy
         } as SharedPreferences.Editor
         val settings = AppearanceSettings(
             language = AppLanguage.ENGLISH,
             themeMode = ThemeMode.SYSTEM,
-            darkPalette = DarkPalette.VANTABLACK,
-            lightPalette = LightPalette.VANTAWHITE,
+            themeFamily = AppThemeFamily.VANTA,
             accent = AccentColor.THEME,
             customAccentRgb = 0x123456,
             appIcon = AppIcon.BLUE,
@@ -84,8 +126,9 @@ class AppearanceSettingsTest {
         )
         settings.writeTo(editor)
         assertEquals("SYSTEM", values["app_theme_mode"])
-        assertEquals("VANTABLACK", values["app_dark_palette"])
-        assertEquals("VANTAWHITE", values["app_light_palette"])
+        assertEquals("VANTA", values["app_theme_family"])
+        assertFalse(values.containsKey("app_dark_palette"))
+        assertFalse(values.containsKey("app_light_palette"))
         assertEquals("BLUE", values["app_icon"])
         assertEquals(true, values["app_icon_match_theme"])
         assertEquals(settings, AppearanceSettings.fromPreferences(values))
@@ -93,12 +136,13 @@ class AppearanceSettingsTest {
         assertEquals(AppearanceSettings(), AppearanceSettings.fromPreferences(values))
     }
 
-    @Test fun paletteSelectionUpdatesThemeAccentAndRespectsMode() {
+    @Test fun switchingModePreservesUniversalThemeFamilyAndUpdatesMatchingIcon() {
         val manual = AppearanceSettings(accent = AccentColor.CUSTOM, appIcon = AppIcon.SAGE)
-        val gruvbox = manual.selectDarkPalette(DarkPalette.GRUVBOX_DARK).selectLightPalette(LightPalette.GRUVBOX_LIGHT)
-        assertEquals(DarkPalette.GRUVBOX_DARK, gruvbox.darkPalette)
-        assertEquals(LightPalette.GRUVBOX_LIGHT, gruvbox.lightPalette)
+        val gruvbox = manual.selectTheme(AppThemeFamily.GRUVBOX)
+        assertEquals(AppThemeFamily.GRUVBOX, gruvbox.themeFamily)
         assertEquals(AccentColor.THEME, gruvbox.accent)
+        assertEquals(AppThemeFamily.GRUVBOX, gruvbox.selectMode(ThemeMode.LIGHT).themeFamily)
+        assertEquals(AppThemeFamily.GRUVBOX, gruvbox.selectMode(ThemeMode.SYSTEM).themeFamily)
         assertEquals(AppIcon.SAGE, gruvbox.activeIcon(systemDark = true))
         assertEquals(AppIcon.SAGE, gruvbox.activeIcon(systemDark = false))
 
@@ -110,8 +154,8 @@ class AppearanceSettingsTest {
         assertEquals(AppIcon.GRUVBOX, matched.selectMode(ThemeMode.DARK).activeIcon(systemDark = false))
         assertEquals(AppIcon.GRUVBOX_LIGHT, matched.selectMode(ThemeMode.LIGHT).activeIcon(systemDark = true))
 
-        assertEquals(AccentColor.CUSTOM, manual.selectDarkPalette(DarkPalette.CLASSIC).accent)
-        assertEquals(AccentColor.CUSTOM, manual.selectLightPalette(LightPalette.CLASSIC).accent)
+        assertEquals(AccentColor.CUSTOM, manual.selectTheme(AppThemeFamily.CLASSIC).accent)
+        assertEquals(6, AppThemeFamily.entries.size)
     }
 
     @Test fun presetGroupsAreCompleteAndDisjoint() {

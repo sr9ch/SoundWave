@@ -61,6 +61,13 @@ class MainActivity : ComponentActivity() {
         super.onSaveInstanceState(outState)
     }
 
+    override fun onDestroy() {
+        if (isFinishing && !isChangingConfigurations) {
+            (application as? SoundWaveApplication)?.applyPendingIconIfIdle()
+        }
+        super.onDestroy()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)

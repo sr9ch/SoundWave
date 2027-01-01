@@ -14,9 +14,11 @@
     <string name="palette_dark_section">Тёмные палитры</string>
     <string name="palette_light_section">Светлые палитры</string>
     <string name="palette_active_now">Сейчас</string>
+    <string name="palette_classic">Классическая</string>
     <string name="palette_classic_dark">Классическая</string>
     <string name="palette_classic_light">Классическая</string>
     <string name="theme_collection">Темы оформления</string>
+    <string name="theme_vanta">Vanta</string>
     <string name="theme_vantablack">Vantablack</string>
     <string name="theme_vantawhite">Vantawhite</string>
     <string name="theme_gruvbox">Gruvbox</string>
@@ -53,6 +55,8 @@
     <string name="icon_catppuccin">Catppuccin</string>
     <string name="icon_match_theme">Подбирать под тему</string>
     <string name="icon_delay_hint">Некоторые лаунчеры обновляют иконку с задержкой.</string>
+    <string name="icon_restart_required">Изменение иконки применится после перезапуска.</string>
+    <string name="restart_app">Перезапустить</string>
     <string name="icon_change_failed">Не удалось изменить иконку приложения.</string>
     <string name="language">Язык</string>
     <string name="accent_color">Акцентный цвет</string>

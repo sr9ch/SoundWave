@@ -27,11 +27,13 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,9 +60,8 @@ import dev.soundwave.app.R
 import dev.soundwave.app.ui.state.AccentColor
 import dev.soundwave.app.ui.state.AccentGroup
 import dev.soundwave.app.ui.state.AppIcon
+import dev.soundwave.app.ui.state.AppThemeFamily
 import dev.soundwave.app.ui.state.AppearanceSettings
-import dev.soundwave.app.ui.state.DarkPalette
-import dev.soundwave.app.ui.state.LightPalette
 import dev.soundwave.app.ui.state.ThemeMode
 import dev.soundwave.app.ui.theme.Accent
 import dev.soundwave.app.ui.theme.AccentSoft
@@ -79,7 +80,9 @@ import dev.soundwave.app.ui.theme.palette
 @Composable
 internal fun AppearanceSections(
     appearance: AppearanceSettings,
+    pendingIconRestart: Boolean = false,
     onChange: (AppearanceSettings) -> Unit,
+    onRestartForIcon: () -> Unit = {},
 ) {
     val systemDark = isSystemInDarkTheme()
     Column(
@@ -89,7 +92,7 @@ internal fun AppearanceSections(
         AppearancePreviewCard(appearance, systemDark)
         ThemeSectionCard(appearance, systemDark, onChange)
         AccentSectionCard(appearance, onChange)
-        AppIconSectionCard(appearance, systemDark, onChange)
+        AppIconSectionCard(appearance, systemDark, pendingIconRestart, onChange, onRestartForIcon)
         OutlinedButton(
             onClick = {
                 onChange(AppearanceSettings(language = appearance.language))
@@ -149,7 +152,7 @@ private fun SettingsSectionCard(
 @Composable
 private fun AppearancePreviewCard(appearance: AppearanceSettings, systemDark: Boolean) {
     val activeDark = appearance.isDark(systemDark)
-    val activePaletteLabel = stringResource(if (activeDark) appearance.darkPalette.label else appearance.lightPalette.label)
+    val activePaletteLabel = stringResource(appearance.themeFamily.variantLabel(activeDark))
     val modeLabel = stringResource(if (activeDark) R.string.mode_dark else R.string.mode_light)
     Column(
         Modifier.fillMaxWidth()
@@ -255,94 +258,46 @@ private fun ThemeSectionCard(
             }
         }
 
-        if (appearance.themeMode == ThemeMode.DARK || appearance.themeMode == ThemeMode.SYSTEM) {
-            PaletteGroupHeader(
-                title = stringResource(R.string.palette_dark_section),
-                activeNow = appearance.themeMode == ThemeMode.SYSTEM && systemDark,
-            )
-            PaletteGrid(
-                items = DarkPalette.entries.map { PaletteItem(it, it.label, it.palette()) },
-                selected = appearance.darkPalette,
-                onSelect = { onChange(appearance.selectDarkPalette(it)) },
-            )
-        }
-
-        if (appearance.themeMode == ThemeMode.LIGHT || appearance.themeMode == ThemeMode.SYSTEM) {
-            PaletteGroupHeader(
-                title = stringResource(R.string.palette_light_section),
-                activeNow = appearance.themeMode == ThemeMode.SYSTEM && !systemDark,
-            )
-            PaletteGrid(
-                items = LightPalette.entries.map { PaletteItem(it, it.label, it.palette()) },
-                selected = appearance.lightPalette,
-                onSelect = { onChange(appearance.selectLightPalette(it)) },
-            )
-        }
-    }
-}
-
-@Composable
-private fun PaletteGroupHeader(title: String, activeNow: Boolean) {
-    Row(
-        Modifier.fillMaxWidth().padding(top = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(
-            title,
-            Modifier.weight(1f),
-            style = MaterialTheme.typography.labelLarge,
-            color = TextSecondary,
+        val activeDark = appearance.isDark(systemDark)
+        val splitPreview = appearance.themeMode == ThemeMode.SYSTEM
+        UniversalThemeGrid(
+            selected = appearance.themeFamily,
+            activeDark = activeDark,
+            splitPreview = splitPreview,
+            onSelect = { onChange(appearance.selectTheme(it)) },
         )
-        if (activeNow) {
-            Text(
-                stringResource(R.string.palette_active_now),
-                Modifier.clip(CircleShape).background(AccentSoft).padding(horizontal = 8.dp, vertical = 2.dp),
-                style = MaterialTheme.typography.labelSmall,
-                color = Accent,
-                fontWeight = FontWeight.SemiBold,
-            )
-        }
     }
 }
 
-private data class PaletteItem<T>(val value: T, val labelRes: Int, val palette: ThemePalette)
-
 @Composable
-private fun <T> PaletteGrid(
-    items: List<PaletteItem<T>>,
-    selected: T,
-    onSelect: (T) -> Unit,
+private fun UniversalThemeGrid(
+    selected: AppThemeFamily,
+    activeDark: Boolean,
+    splitPreview: Boolean,
+    onSelect: (AppThemeFamily) -> Unit,
 ) {
     Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        items.chunked(2).forEach { row ->
+        AppThemeFamily.entries.chunked(2).forEach { row ->
             Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                row.forEach { item ->
-                    val palette = item.palette
-                    val checked = item.value == selected
+                row.forEach { family ->
+                    val palette = family.palette(activeDark)
+                    val checked = family == selected
                     val shape = RoundedCornerShape(16.dp)
+                    val labelRes = if (splitPreview) family.familyLabel else family.variantLabel(activeDark)
                     Column(
                         Modifier.weight(1f).fillMaxHeight().clip(shape).background(palette.bgCanvas)
                             .border(if (checked) 2.dp else 1.dp, if (checked) Accent else palette.borderSubtle, shape)
-                            .selectable(checked, role = Role.RadioButton) { onSelect(item.value) }
+                            .selectable(checked, role = Role.RadioButton) { onSelect(family) }
                             .padding(11.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Row(
-                            Modifier.fillMaxWidth().background(palette.surfaceBase, RoundedCornerShape(10.dp)).padding(9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                Spacer(Modifier.fillMaxWidth(.85f).height(5.dp).background(palette.textPrimary, CircleShape))
-                                Spacer(Modifier.fillMaxWidth(.55f).height(4.dp).background(palette.textMuted, CircleShape))
-                            }
-                            Box(Modifier.size(20.dp).background(palette.defaultAccent, CircleShape), Alignment.Center) {
-                                if (checked) Icon(Icons.Rounded.Check, null, Modifier.size(14.dp), palette.defaultAccent.contrastingInk())
-                            }
+                        if (splitPreview) {
+                            SplitPalettePreview(family.palette(dark = true), family.palette(dark = false), checked)
+                        } else {
+                            SinglePalettePreview(palette, checked)
                         }
                         Text(
-                            stringResource(item.labelRes),
+                            stringResource(labelRes),
                             style = MaterialTheme.typography.labelLarge,
                             color = palette.textPrimary,
                             maxLines = 1,
@@ -350,6 +305,46 @@ private fun <T> PaletteGrid(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SinglePalettePreview(palette: ThemePalette, checked: Boolean) {
+    Row(
+        Modifier.fillMaxWidth().background(palette.surfaceBase, RoundedCornerShape(10.dp)).padding(9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Spacer(Modifier.fillMaxWidth(.85f).height(5.dp).background(palette.textPrimary, CircleShape))
+            Spacer(Modifier.fillMaxWidth(.55f).height(4.dp).background(palette.textMuted, CircleShape))
+        }
+        Box(Modifier.size(20.dp).background(palette.defaultAccent, CircleShape), Alignment.Center) {
+            if (checked) Icon(Icons.Rounded.Check, null, Modifier.size(14.dp), palette.defaultAccent.contrastingInk())
+        }
+    }
+}
+
+@Composable
+private fun SplitPalettePreview(darkPalette: ThemePalette, lightPalette: ThemePalette, checked: Boolean) {
+    Row(
+        Modifier.fillMaxWidth().height(34.dp).clip(RoundedCornerShape(10.dp)),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.weight(1f).fillMaxHeight().background(darkPalette.surfaceBase).padding(horizontal = 7.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Spacer(Modifier.size(10.dp).background(darkPalette.defaultAccent, CircleShape))
+        }
+        Box(
+            Modifier.weight(1f).fillMaxHeight().background(lightPalette.surfaceBase).padding(horizontal = 7.dp),
+            contentAlignment = Alignment.CenterEnd,
+        ) {
+            Box(Modifier.size(18.dp).background(lightPalette.defaultAccent, CircleShape), Alignment.Center) {
+                if (checked) Icon(Icons.Rounded.Check, null, Modifier.size(12.dp), lightPalette.defaultAccent.contrastingInk())
             }
         }
     }
@@ -441,7 +436,9 @@ private fun AccentSectionCard(appearance: AppearanceSettings, onChange: (Appeara
 private fun AppIconSectionCard(
     appearance: AppearanceSettings,
     systemDark: Boolean,
+    pendingIconRestart: Boolean,
     onChange: (AppearanceSettings) -> Unit,
+    onRestartForIcon: () -> Unit,
 ) {
     val activeIcon = appearance.activeIcon(systemDark)
     SettingsSectionCard(
@@ -451,6 +448,33 @@ private fun AppIconSectionCard(
         ToggleRow(stringResource(R.string.icon_match_theme), appearance.matchIconToTheme, {
             onChange(appearance.copy(matchIconToTheme = !appearance.matchIconToTheme))
         })
+        if (pendingIconRestart) {
+            Row(
+                Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(AccentSoft)
+                    .border(1.dp, Accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                    .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Rounded.RestartAlt, null, Modifier.size(20.dp), tint = Accent)
+                Text(
+                    stringResource(R.string.icon_restart_required),
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextPrimary,
+                )
+                TextButton(onClick = onRestartForIcon) {
+                    Text(
+                        stringResource(R.string.restart_app),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Accent,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
         Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             AppIcon.entries.chunked(4).forEach { icons ->
                 Row(Modifier.fillMaxWidth()) {

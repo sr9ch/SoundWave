@@ -25,26 +25,24 @@ enum class ThemeMode(@get:StringRes val label: Int) {
     SYSTEM(R.string.theme_system),
 }
 
-enum class DarkPalette(@get:StringRes val label: Int, val icon: AppIcon) {
-    CLASSIC(R.string.palette_classic_dark, AppIcon.DEFAULT),
-    VANTABLACK(R.string.theme_vantablack, AppIcon.VANTABLACK),
-    GRUVBOX_DARK(R.string.theme_gruvbox_dark, AppIcon.GRUVBOX),
-    CATPPUCCIN_MOCHA(R.string.theme_catppuccin_mocha, AppIcon.CATPPUCCIN),
-    TOKYO_NIGHT(R.string.theme_tokyo_night, AppIcon.TOKYO_NIGHT),
-    NORD(R.string.theme_nord, AppIcon.NORD),
-    DRACULA(R.string.theme_dracula, AppIcon.DRACULA),
-    ROSE_PINE(R.string.theme_rose_pine, AppIcon.ROSE_PINE),
-}
+enum class AppThemeFamily(
+    @get:StringRes val familyLabel: Int,
+    @get:StringRes val darkLabel: Int,
+    @get:StringRes val lightLabel: Int,
+    val darkIcon: AppIcon,
+    val lightIcon: AppIcon,
+) {
+    CLASSIC(R.string.palette_classic, R.string.palette_classic_dark, R.string.palette_classic_light, AppIcon.DEFAULT, AppIcon.WHITE),
+    VANTA(R.string.theme_vanta, R.string.theme_vantablack, R.string.theme_vantawhite, AppIcon.VANTABLACK, AppIcon.VANTAWHITE),
+    GRUVBOX(R.string.theme_gruvbox, R.string.theme_gruvbox_dark, R.string.theme_gruvbox_light, AppIcon.GRUVBOX, AppIcon.GRUVBOX_LIGHT),
+    CATPPUCCIN(R.string.icon_catppuccin, R.string.theme_catppuccin_mocha, R.string.theme_catppuccin_latte, AppIcon.CATPPUCCIN, AppIcon.CATPPUCCIN),
+    TOKYO_NIGHT(R.string.theme_tokyo_night, R.string.theme_tokyo_night, R.string.theme_tokyo_night_day, AppIcon.TOKYO_NIGHT, AppIcon.TOKYO_NIGHT),
+    NORD(R.string.theme_nord, R.string.theme_nord, R.string.theme_nord_light, AppIcon.NORD, AppIcon.NORD);
 
-enum class LightPalette(@get:StringRes val label: Int, val icon: AppIcon) {
-    CLASSIC(R.string.palette_classic_light, AppIcon.WHITE),
-    VANTAWHITE(R.string.theme_vantawhite, AppIcon.VANTAWHITE),
-    GRUVBOX_LIGHT(R.string.theme_gruvbox_light, AppIcon.GRUVBOX_LIGHT),
-    CATPPUCCIN_LATTE(R.string.theme_catppuccin_latte, AppIcon.CATPPUCCIN),
-    ROSE_PINE_DAWN(R.string.theme_rose_pine_dawn, AppIcon.ROSE_PINE),
-    TOKYO_NIGHT_DAY(R.string.theme_tokyo_night_day, AppIcon.TOKYO_NIGHT),
-    NORD_LIGHT(R.string.theme_nord_light, AppIcon.NORD),
-    SOLARIZED_LIGHT(R.string.theme_solarized_light, AppIcon.DEFAULT),
+    @StringRes
+    fun variantLabel(dark: Boolean): Int = if (dark) darkLabel else lightLabel
+
+    fun icon(dark: Boolean): AppIcon = if (dark) darkIcon else lightIcon
 }
 
 enum class AccentGroup(@get:StringRes val label: Int) {
@@ -79,8 +77,7 @@ enum class AccentColor(@get:StringRes val label: Int, val group: AccentGroup? = 
 data class AppearanceSettings(
     val language: AppLanguage = AppLanguage.RUSSIAN,
     val themeMode: ThemeMode = ThemeMode.DARK,
-    val darkPalette: DarkPalette = DarkPalette.CLASSIC,
-    val lightPalette: LightPalette = LightPalette.CLASSIC,
+    val themeFamily: AppThemeFamily = AppThemeFamily.CLASSIC,
     val accent: AccentColor = AccentColor.ORANGE,
     // Keep the original RGB, not the shade adjusted for a particular background.
     val customAccentRgb: Int = DEFAULT_CUSTOM_RGB,
@@ -95,7 +92,7 @@ data class AppearanceSettings(
 
     fun activeIcon(systemDark: Boolean): AppIcon {
         if (!matchIconToTheme) return appIcon
-        return if (isDark(systemDark)) darkPalette.icon else lightPalette.icon
+        return themeFamily.icon(isDark(systemDark))
     }
 
     // Keep the manual choice so turning off theme matching restores it.
@@ -103,14 +100,9 @@ data class AppearanceSettings(
 
     fun selectMode(mode: ThemeMode) = copy(themeMode = mode)
 
-    fun selectDarkPalette(palette: DarkPalette) = copy(
-        darkPalette = palette,
-        accent = if (palette == DarkPalette.CLASSIC) accent else AccentColor.THEME,
-    )
-
-    fun selectLightPalette(palette: LightPalette) = copy(
-        lightPalette = palette,
-        accent = if (palette == LightPalette.CLASSIC) accent else AccentColor.THEME,
+    fun selectTheme(family: AppThemeFamily) = copy(
+        themeFamily = family,
+        accent = if (family == AppThemeFamily.CLASSIC) accent else AccentColor.THEME,
     )
 
     fun save(context: Context) {
@@ -123,8 +115,9 @@ data class AppearanceSettings(
         with(editor) {
             putString(LANGUAGE, language.tag)
             putString(THEME_MODE, themeMode.name)
-            putString(DARK_PALETTE, darkPalette.name)
-            putString(LIGHT_PALETTE, lightPalette.name)
+            putString(THEME_FAMILY, themeFamily.name)
+            remove(LEGACY_DARK_PALETTE)
+            remove(LEGACY_LIGHT_PALETTE)
             putString(ACCENT, accent.name)
             putInt(CUSTOM_RGB, customAccentRgb)
             putString(ICON, appIcon.name)
@@ -136,8 +129,9 @@ data class AppearanceSettings(
         internal const val LANGUAGE = "app_language"
         private const val LEGACY_THEME = "app_theme"
         private const val THEME_MODE = "app_theme_mode"
-        private const val DARK_PALETTE = "app_dark_palette"
-        private const val LIGHT_PALETTE = "app_light_palette"
+        private const val THEME_FAMILY = "app_theme_family"
+        private const val LEGACY_DARK_PALETTE = "app_dark_palette"
+        private const val LEGACY_LIGHT_PALETTE = "app_light_palette"
         private const val ACCENT = "app_accent"
         private const val CUSTOM_RGB = "app_custom_accent_rgb"
         private const val ICON = "app_icon"
@@ -152,23 +146,22 @@ data class AppearanceSettings(
             val language = values[LANGUAGE] as? String
             val accent = values[ACCENT] as? String
             val rawMode = values[THEME_MODE] as? String
-            val rawDark = values[DARK_PALETTE] as? String
-            val rawLight = values[LIGHT_PALETTE] as? String
-            val hasNewTheme = rawMode != null || rawDark != null || rawLight != null
-            val (mode, dark, light) = if (hasNewTheme) {
-                Triple(
-                    ThemeMode.entries.find { it.name == rawMode } ?: ThemeMode.DARK,
-                    DarkPalette.entries.find { it.name == rawDark } ?: DarkPalette.CLASSIC,
-                    LightPalette.entries.find { it.name == rawLight } ?: LightPalette.CLASSIC,
-                )
+            val rawFamily = values[THEME_FAMILY] as? String
+            val rawDark = values[LEGACY_DARK_PALETTE] as? String
+            val rawLight = values[LEGACY_LIGHT_PALETTE] as? String
+            val hasNewKeys = rawMode != null || rawFamily != null || rawDark != null || rawLight != null
+            val (mode, family) = if (hasNewKeys) {
+                val resolvedMode = ThemeMode.entries.find { it.name == rawMode } ?: ThemeMode.DARK
+                val resolvedFamily = AppThemeFamily.entries.find { it.name == rawFamily }
+                    ?: migrateLegacyPalettePair(resolvedMode, rawDark, rawLight)
+                resolvedMode to resolvedFamily
             } else {
                 migrateLegacyTheme(values[LEGACY_THEME] as? String)
             }
             return AppearanceSettings(
                 language = AppLanguage.entries.find { it.tag == language } ?: AppLanguage.RUSSIAN,
                 themeMode = mode,
-                darkPalette = dark,
-                lightPalette = light,
+                themeFamily = family,
                 accent = AccentColor.entries.find { it.name == accent } ?: AccentColor.ORANGE,
                 appIcon = AppIcon.entries.find { it.name == values[ICON] } ?: AppIcon.DEFAULT,
                 matchIconToTheme = values[MATCH_ICON] as? Boolean ?: false,
@@ -176,18 +169,33 @@ data class AppearanceSettings(
             )
         }
 
-        private fun migrateLegacyTheme(legacy: String?): Triple<ThemeMode, DarkPalette, LightPalette> = when (legacy) {
-            "WHITE" -> Triple(ThemeMode.LIGHT, DarkPalette.CLASSIC, LightPalette.CLASSIC)
-            "SYSTEM" -> Triple(ThemeMode.SYSTEM, DarkPalette.CLASSIC, LightPalette.CLASSIC)
-            "VANTABLACK" -> Triple(ThemeMode.DARK, DarkPalette.VANTABLACK, LightPalette.CLASSIC)
-            "GRUVBOX" -> Triple(ThemeMode.DARK, DarkPalette.GRUVBOX_DARK, LightPalette.CLASSIC)
-            "CATPPUCCIN_MOCHA" -> Triple(ThemeMode.DARK, DarkPalette.CATPPUCCIN_MOCHA, LightPalette.CLASSIC)
-            "CATPPUCCIN_LATTE" -> Triple(ThemeMode.LIGHT, DarkPalette.CLASSIC, LightPalette.CATPPUCCIN_LATTE)
-            "TOKYO_NIGHT" -> Triple(ThemeMode.DARK, DarkPalette.TOKYO_NIGHT, LightPalette.CLASSIC)
-            "NORD" -> Triple(ThemeMode.DARK, DarkPalette.NORD, LightPalette.CLASSIC)
-            "DRACULA" -> Triple(ThemeMode.DARK, DarkPalette.DRACULA, LightPalette.CLASSIC)
-            "ROSE_PINE" -> Triple(ThemeMode.DARK, DarkPalette.ROSE_PINE, LightPalette.CLASSIC)
-            else -> Triple(ThemeMode.DARK, DarkPalette.CLASSIC, LightPalette.CLASSIC)
+        private fun migrateLegacyPalettePair(mode: ThemeMode, rawDark: String?, rawLight: String?): AppThemeFamily {
+            val primary = if (mode == ThemeMode.LIGHT) rawLight else rawDark
+            val secondary = if (mode == ThemeMode.LIGHT) rawDark else rawLight
+            return mapLegacyPalette(primary) ?: mapLegacyPalette(secondary) ?: AppThemeFamily.CLASSIC
+        }
+
+        private fun mapLegacyPalette(raw: String?): AppThemeFamily? = when (raw) {
+            "CLASSIC" -> AppThemeFamily.CLASSIC
+            "VANTABLACK", "VANTAWHITE" -> AppThemeFamily.VANTA
+            "GRUVBOX_DARK", "GRUVBOX_LIGHT" -> AppThemeFamily.GRUVBOX
+            "CATPPUCCIN_MOCHA", "CATPPUCCIN_LATTE" -> AppThemeFamily.CATPPUCCIN
+            "TOKYO_NIGHT", "TOKYO_NIGHT_DAY" -> AppThemeFamily.TOKYO_NIGHT
+            "NORD", "NORD_LIGHT" -> AppThemeFamily.NORD
+            "DRACULA", "ROSE_PINE", "ROSE_PINE_DAWN", "SOLARIZED_LIGHT" -> AppThemeFamily.CLASSIC
+            else -> null
+        }
+
+        private fun migrateLegacyTheme(legacy: String?): Pair<ThemeMode, AppThemeFamily> = when (legacy) {
+            "WHITE" -> ThemeMode.LIGHT to AppThemeFamily.CLASSIC
+            "SYSTEM" -> ThemeMode.SYSTEM to AppThemeFamily.CLASSIC
+            "VANTABLACK" -> ThemeMode.DARK to AppThemeFamily.VANTA
+            "GRUVBOX" -> ThemeMode.DARK to AppThemeFamily.GRUVBOX
+            "CATPPUCCIN_MOCHA" -> ThemeMode.DARK to AppThemeFamily.CATPPUCCIN
+            "CATPPUCCIN_LATTE" -> ThemeMode.LIGHT to AppThemeFamily.CATPPUCCIN
+            "TOKYO_NIGHT" -> ThemeMode.DARK to AppThemeFamily.TOKYO_NIGHT
+            "NORD" -> ThemeMode.DARK to AppThemeFamily.NORD
+            else -> ThemeMode.DARK to AppThemeFamily.CLASSIC
         }
     }
 }

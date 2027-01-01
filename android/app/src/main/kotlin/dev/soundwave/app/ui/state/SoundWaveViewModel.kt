@@ -182,6 +182,7 @@ data class SoundWaveUiState(
     val autoplayRadio: Boolean = true,
     val playerSettings: PlayerSettings = PlayerSettings(),
     val appearance: AppearanceSettings = AppearanceSettings(),
+    val pendingIconRestart: Boolean = false,
     val audioLab: AudioLabConfig = AudioLabConfig(),
     // Navigation & Overlays
     val isNowPlayingOpen: Boolean = false,
@@ -392,8 +393,23 @@ class SoundWaveViewModel(
     private val nowMs: () -> Long = System::currentTimeMillis,
 ) : ViewModel() {
 
+    private fun isSystemDark(context: Context): Boolean =
+        (context.resources.configuration.uiMode and
+            android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
+
+    // Track the launcher alias actually enabled in PackageManager so changing icon
+    // never kills/restarts the running app mid-session.
+    private val initialInstalledIcon: AppIcon? =
+        appContext?.let { ctx -> runCatching { AppIconManager.current(ctx) }.getOrDefault(AppIcon.DEFAULT) }
+    private var appliedLauncherIcon: AppIcon? = initialInstalledIcon
+
     private val _uiState = MutableStateFlow(
-        SoundWaveUiState(appearance = appContext?.let(AppearanceSettings::load) ?: AppearanceSettings()),
+        run {
+            val loaded = appContext?.let(AppearanceSettings::load) ?: AppearanceSettings()
+            val pending = appContext != null && initialInstalledIcon != null &&
+                loaded.activeIcon(isSystemDark(appContext)) != initialInstalledIcon
+            SoundWaveUiState(appearance = loaded, pendingIconRestart = pending)
+        },
     )
     val uiState: StateFlow<SoundWaveUiState> = _uiState.asStateFlow()
 
@@ -3034,31 +3050,72 @@ class SoundWaveViewModel(
 
     fun updateAppearance(settings: AppearanceSettings) {
         val previous = _uiState.value.appearance
-        _uiState.update { it.copy(appearance = settings) }
-        val context = appContext ?: return
+        val context = appContext
+        if (context == null) {
+            _uiState.update { it.copy(appearance = settings) }
+            return
+        }
         settings.save(context)
-        val systemDark = (context.resources.configuration.uiMode and
-            android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
-        val previousIcon = previous.activeIcon(systemDark)
+        val systemDark = isSystemDark(context)
         val targetIcon = settings.activeIcon(systemDark)
-        if (previousIcon != targetIcon) {
-            viewModelScope.launch {
-                try {
-                    withContext(iconDispatcher) { AppIconManager.apply(context, targetIcon) }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (failure: RuntimeException) {
-                    android.util.Log.w("SoundWave", "Launcher icon change failed", failure)
-                    // Keep unrelated edits and allow retrying the failed selection.
-                    val current = _uiState.value.appearance
-                    if (current.activeIcon(systemDark) != targetIcon) return@launch
-                    val restored = current.copy(appIcon = previousIcon, matchIconToTheme = false)
-                    restored.save(context)
-                    _uiState.update {
-                        it.copy(appearance = restored, snackbarMessage = UiMessage(R.string.icon_change_failed))
-                    }
+        val installed = appliedLauncherIcon ?: runCatching { AppIconManager.current(context) }.getOrDefault(AppIcon.DEFAULT).also {
+            appliedLauncherIcon = it
+        }
+        val needsRestart = targetIcon != installed
+        val iconChoiceChanged = settings.appIcon != previous.appIcon ||
+            settings.matchIconToTheme != previous.matchIconToTheme ||
+            settings.activeIcon(systemDark) != previous.activeIcon(systemDark)
+        _uiState.update { state ->
+            state.copy(
+                appearance = settings,
+                pendingIconRestart = needsRestart,
+                snackbarMessage = if (needsRestart && iconChoiceChanged) UiMessage(R.string.icon_restart_required)
+                    else state.snackbarMessage,
+            )
+        }
+    }
+
+    /** Applies any queued launcher icon change without restarting. Safe to call when backgrounded/exiting. */
+    suspend fun applyPendingIconIfNeeded(): AppIcon? {
+        val context = appContext ?: return null
+        val targetIcon = _uiState.value.appearance.activeIcon(isSystemDark(context))
+        val installed = appliedLauncherIcon ?: runCatching { AppIconManager.current(context) }.getOrDefault(AppIcon.DEFAULT).also {
+            appliedLauncherIcon = it
+        }
+        if (targetIcon == installed) {
+            _uiState.update { it.copy(pendingIconRestart = false) }
+            return targetIcon
+        }
+        return try {
+            withContext(iconDispatcher) { AppIconManager.apply(context, targetIcon) }
+            appliedLauncherIcon = targetIcon
+            _uiState.update { it.copy(pendingIconRestart = false) }
+            targetIcon
+        } catch (e: CancellationException) {
+            throw e
+        } catch (failure: RuntimeException) {
+            android.util.Log.w("SoundWave", "Launcher icon change failed", failure)
+            val current = _uiState.value.appearance
+            if (current.activeIcon(isSystemDark(context)) == targetIcon) {
+                val restored = current.copy(appIcon = installed, matchIconToTheme = false)
+                restored.save(context)
+                _uiState.update {
+                    it.copy(
+                        appearance = restored,
+                        pendingIconRestart = false,
+                        snackbarMessage = UiMessage(R.string.icon_change_failed),
+                    )
                 }
             }
+            null
+        }
+    }
+
+    /** Explicit user-requested restart to apply the pending launcher icon immediately. */
+    fun restartForIconChange(onRestart: (AppIcon) -> Unit) {
+        viewModelScope.launch {
+            val applied = applyPendingIconIfNeeded()
+            if (applied != null) onRestart(applied)
         }
     }
 

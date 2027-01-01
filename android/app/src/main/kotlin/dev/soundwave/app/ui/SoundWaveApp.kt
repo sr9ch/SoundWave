@@ -148,7 +148,7 @@ fun SoundWaveApp(
         factory = remember(application) { SoundWaveViewModel.Factory(application) },
     )
     DisposableEffect(application, viewModel) {
-        application.attachClient()
+        application.attachClient(viewModel)
         onDispose { application.detachClient(viewModel) }
     }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -167,7 +167,23 @@ private fun SoundWaveHost(
     onPlaybackStarted: () -> Unit,
 ) {
     val context = LocalContext.current
+    val activity = androidx.activity.compose.LocalActivity.current
     val resources = LocalResources.current
+    val onRestartForIcon = remember(viewModel, activity, context) {
+        {
+            viewModel.restartForIconChange { applied ->
+                val component = dev.soundwave.app.ui.state.AppIconManager.component(context, applied)
+                val restartIntent = runCatching { android.content.Intent.makeRestartActivityTask(component) }
+                    .getOrNull()
+                    ?: context.packageManager.getLaunchIntentForPackage(context.packageName)
+                if (restartIntent != null) {
+                    restartIntent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                    runCatching { (activity ?: context).startActivity(restartIntent) }
+                }
+                activity?.finishAffinity()
+            }
+        }
+    }
     val includePreviews by remember(updates) {
         updates.state.map { it.includePreviews }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = false)
@@ -198,16 +214,26 @@ private fun SoundWaveHost(
         lastPlayingState.value = state.isPlaying
     }
 
-    LaunchedEffect(state.snackbarMessage, state.snackbarTrackUrl, resources) {
+    LaunchedEffect(state.snackbarMessage, state.snackbarTrackUrl, state.pendingIconRestart, resources) {
         val msg = state.snackbarMessage
         if (msg != null) {
             val url = state.snackbarTrackUrl
+            val isIconRestart = url == null &&
+                msg == dev.soundwave.app.ui.state.UiMessage(R.string.icon_restart_required) &&
+                state.pendingIconRestart
             val result = snackbarHostState.showSnackbar(
                 message = msg.resolve(resources),
-                actionLabel = if (url != null) resources.getString(R.string.open_soundcloud) else null,
-                duration = if (url == null) SnackbarDuration.Short else SnackbarDuration.Long,
+                actionLabel = when {
+                    url != null -> resources.getString(R.string.open_soundcloud)
+                    isIconRestart -> resources.getString(R.string.restart_app)
+                    else -> null
+                },
+                duration = if (url == null && !isIconRestart) SnackbarDuration.Short else SnackbarDuration.Long,
             )
-            if (url != null && result == SnackbarResult.ActionPerformed) context.openSoundCloudTrack(url, resources)
+            when {
+                url != null && result == SnackbarResult.ActionPerformed -> context.openSoundCloudTrack(url, resources)
+                isIconRestart && result == SnackbarResult.ActionPerformed -> onRestartForIcon()
+            }
             viewModel.clearSnackbar()
         }
     }
@@ -265,6 +291,7 @@ private fun SoundWaveHost(
             onToggleAutoplay = viewModel::toggleAutoplayRadio,
             onPlayerSettingsChange = viewModel::updatePlayerSettings,
             onAppearanceChange = viewModel::updateAppearance,
+            onRestartForIcon = onRestartForIcon,
             onSelectFeedFilter = viewModel::setFeedFilter,
             onFeedPreview = viewModel::toggleFeedPreview,
             onDiscoverFollow = viewModel::toggleDiscoverFollow,
@@ -380,6 +407,7 @@ fun SoundWaveContent(
     onToggleAutoplay: () -> Unit = {},
     onPlayerSettingsChange: (PlayerSettings) -> Unit = {},
     onAppearanceChange: (AppearanceSettings) -> Unit = {},
+    onRestartForIcon: () -> Unit = {},
     onSelectFeedFilter: (dev.soundwave.app.domain.FeedFilter) -> Unit = {},
     onFeedPreview: (String?) -> Unit = {},
     onDiscoverFollow: (String) -> Unit = {},
@@ -470,6 +498,7 @@ fun SoundWaveContent(
                 onToggleAutoplay = onToggleAutoplay,
                 onSettingsChange = onPlayerSettingsChange,
                 onAppearanceChange = onAppearanceChange,
+                onRestartForIcon = onRestartForIcon,
                 onAudioLab = { onOpenSheet(ActiveModalSheet.AUDIO_LAB) },
                 onExport = onExportDownloads,
                 onClearSearch = onClearSearch,
